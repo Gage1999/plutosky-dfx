@@ -1,0 +1,6 @@
+[submodule "third_party/adi-hdl"]
+	path = third_party/adi-hdl
+	url = https://github.com/analogdevicesinc/hdl.git
+[submodule "third_party/adi-linux"]
+	path = third_party/adi-linux
+	url = https://github.com/analogdevicesinc/linux.git

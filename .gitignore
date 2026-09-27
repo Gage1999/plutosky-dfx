@@ -1,0 +1,25 @@
+# Generated output, machine-specific settings and local notes stay out of git
+/build/
+/backups/
+/notes/
+.env
+
+# Vivado project output, generated in place by ADI's project make
+hw/**/*.cache/
+hw/**/*.gen/
+hw/**/*.hw/
+hw/**/*.ip_user_files/
+hw/**/*.runs/
+hw/**/*.srcs/
+hw/**/*.sdk/
+hw/**/*.sim/
+hw/**/*.xpr
+hw/**/*.log
+hw/**/*.jou
+hw/**/*.str
+hw/**/.Xil/
+hw/**/reference.dcp
+hw/**/mem_init_sys.txt
+
+__pycache__/
+*.pyc
