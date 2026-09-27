@@ -34,8 +34,9 @@ def main():
              if p.is_file() and p.name != "manifest.json"}
     submodules = {}
     for line in git("submodule", "status").splitlines():
-        commit, path = line[1:].split()[:2]
-        submodules[path] = commit
+        # each line starts with a status flag (space, +, - or U) glued to the hash
+        commit, path = line.split()[:2]
+        submodules[path] = commit.lstrip("+-U")
     manifest = {
         "repo": git("describe", "--always", "--dirty"),
         "submodules": submodules,
