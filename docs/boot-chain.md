@@ -1,0 +1,160 @@
+# PlutoSky boot chain
+
+How the board boots from SD, what each boot artifact is, where it comes from,
+and the rules that keep kernel, device tree and bitstream consistent.
+
+## Stages
+
+| Stage | File on the SD FAT partition | Selected by | Source |
+|---|---|---|---|
+| FSBL and U-Boot | `BOOT.bin` | boot mode pins | vendor binaries, repackaged by `tools/make-boot.sh` |
+| PL bitstream | inside `BOOT.bin` | FSBL loads it before U-Boot starts | `hw/plutosky/` |
+| Kernel | `uImage-plutosky` | `kernel_image` in `uEnv.txt` | ADI Linux 6.1 + `sw/linux/plutosky_dfx_defconfig` |
+| Device tree | `devicetree-plutosky.dtb` | `devicetree_image` | `sw/devicetree/plutosky.dts` |
+| Root filesystem | `uramdisk.image.gz` | `ramdisk_image` | vendor binary, unmodified |
+| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the two selectors above rewritten |
+
+`make bundle` produces this whole set in `build/sd/`.  Only the FSBL, U-Boot and
+the ramdisk are still vendor code.
+
+This differs from ADI's plutosdr-fw flow, which puts the kernel and bitstream
+into a FIT image and keeps `boot.bin` to the FSBL and U-Boot.  The PlutoSky
+vendor firmware boots from SD with separate files, and this project keeps that
+layout.
+
+U-Boot environment on this board: `bootcmd=run $modeboot`, `modeboot=sdboot`.
+A QSPI fallback exists (`run qspiboot_verbose` reads a FIT image at offset
+0x200000 of a 16 MiB W25Q128BV), but nothing in this project writes QSPI.
+
+U-Boot writes `uboot.env` to the FAT partition on every normal boot, so the
+card is mutable while booting.  Do not remove power while U-Boot runs; an
+interrupted write is the suspected cause of one wedged SD controller.
+
+## BOOT.bin
+
+Contains the FSBL, the PL bitstream and U-Boot, in that partition order.  The
+FSBL and U-Boot are carved from the vendor `BOOT.bin`, whose SHA-256 is pinned
+in `third_party/downloads.lock`:
+
+| Payload | Source offset | Bytes | Load / entry |
+|---|---|---|---|
+| FSBL | `0x1700` | 98312 | `0x00000000` / `0x00000000` |
+| U-Boot | `0x26af00` | 416660 | `0x04000000` / `0x04000000` |
+
+Two packaging traps, both handled in `tools/make-boot.sh`:
+
+- Given the raw FSBL binary as `[bootloader]`, bootgen reports success but
+  writes `fsbl_length=0` into the boot header, which will not boot.  The FSBL
+  is wrapped in an ARM ELF with one LOAD segment at address zero instead.  This
+  adds only metadata; the FSBL code is unchanged.  The script checks the
+  header field after packaging, because a successful bootgen run is not
+  sufficient evidence.
+- bootgen records partition file basenames in the image header, so the
+  bitstream is staged as `system_top.bit` to keep the output reproducible.
+
+A bad `BOOT.bin` leaves no U-Boot prompt, but the card stays rewritable from
+another machine.  Keep the previous `BOOT.bin` available before replacing it.
+
+## Kernel
+
+Source: ADI Linux at `v6.1-23073-gf3da30df6004`, pinned as
+`third_party/adi-linux`.  Built out of tree so the submodule stays clean.
+Toolchain: Linaro GCC 7.3.1 2018.05, the external toolchain ADI's buildroot
+selects.
+
+The complete configuration is `sw/linux/plutosky_dfx_defconfig`, a
+`savedefconfig` output.  A savedefconfig file is itself a valid minimal
+`.config`, which is why the build copies it and runs `olddefconfig` rather than
+adding a file to `arch/arm/configs`.  `make check-defconfig` confirms it is
+stable.
+
+Build stamps (`KBUILD_BUILD_TIMESTAMP`, user, host, version) and the uImage
+header time are pinned to the kernel source commit, so rebuilding the same
+inputs gives the same image.
+
+`mkimage -C none` is correct: `zImage` is already self-decompressing.  Load and
+entry are both `0x8000`.
+
+### Options relative to ADI's zynq_pluto_defconfig
+
+Platform options, needed by any PlutoSky kernel:
+
+| Option | Why |
+|---|---|
+| `CONFIG_MMC`, `MMC_SDHCI`, `MMC_SDHCI_PLTFM`, `MMC_SDHCI_OF_ARASAN` | SD card support.  ADI's Pluto boots from QSPI and has no SD slot; without these the board cannot read its own boot medium |
+| `CONFIG_MACB`, `CONFIG_REALTEK_PHY` | Ethernet: Cadence GEM plus the RTL8211F PHY |
+| `# CONFIG_IPV6 is not set` | deliberately removed |
+| `# CONFIG_RANDOM_TRUST_BOOTLOADER is not set` | deliberately removed |
+
+DFX options:
+
+| Option | Purpose |
+|---|---|
+| `CONFIG_FPGA_BRIDGE` | bridge abstraction |
+| `CONFIG_FPGA_REGION` | region core |
+| `CONFIG_OF_FPGA_REGION` | binds a region to a DT node, gives `fpga-full` |
+| `CONFIG_OF_OVERLAY` | apply DT overlays at runtime |
+| `CONFIG_OF_DYNAMIC` | add and remove DT nodes at runtime |
+| `CONFIG_OF_RESOLVE` | resolve overlay phandles |
+| `CONFIG_OF_CONFIGFS` | the `/sys/kernel/config` overlay interface |
+| `CONFIG_XILINX_PR_DECOUPLER` | isolates a PR region during reconfiguration |
+| `CONFIG_SPI_DYNAMIC` | pulled in by `OF_DYNAMIC` |
+| `CONFIG_FPGA_MGR_DEBUG_FS` | `/sys/kernel/debug/fpga/fpga0/`: configuration readback through PCAP, so what landed in the fabric can be verified rather than inferred |
+
+The FPGA manager itself was already in the platform configuration; the DFX
+options add about 14 KB.
+
+## Device tree
+
+`sw/devicetree/plutosky.dts` is the vendor `devicetree.dtb` decompiled, plus
+four edited lines.  No vendor DTS source exists.
+
+| File | Role |
+|---|---|
+| `vendor-decompiled.dts` | pristine decompilation, reference only, never edited |
+| `plutosky.dts` | working source |
+
+`make check-dts` recompiles the pristine file and requires it to match the
+vendor DTB byte for byte, so any difference in the output is attributable to
+the edits alone.  The edits:
+
+| Edit | Why |
+|---|---|
+| `en_agc-gpios` 66 -> 98 | match the fmcomms2 EMIO layout this design uses; inert in this kernel, fixed for consistency |
+| `reset-gpios` 67 -> 100 | the AD9363 hardware reset; the wrong line leaves the chip unreset and calibration times out |
+| `i2c@41600000` disabled | not implemented in this design |
+| `mwipcore@43c00000` disabled | not implemented in this design |
+
+Nodes are disabled rather than deleted, so phandles keep their values and
+re-enabling is a one-word edit.
+
+Compile without `-@`.  Decompiling discards labels, and `-@` builds
+`__symbols__` from labels, so it would emit an empty node and silently break
+overlays.  The vendor `__symbols__` node is carried through as literal data.
+
+The tree declares `model = "FISH Ball PlutoSDR Rev.A (Z7020/AD9361)"`.  Deploy
+it under its own filename and point `devicetree_image` at it; never overwrite
+the vendor `devicetree.dtb` name.
+
+## Root filesystem
+
+Vendor `uramdisk.image.gz`, Buildroot 2023.02.5, unmodified.  Mounted as a RAM
+root, so runtime changes do not persist.  No source is available.  Building a
+root filesystem from source is future work, needed once the device service is
+packaged.
+
+## Runtime DFX interfaces
+
+Verified on hardware 2026-09-07:
+
+| Interface | State |
+|---|---|
+| `/sys/class/fpga_manager/fpga0/` | present, exposes `firmware`, `flags`, `state` |
+| `/sys/kernel/config/device-tree/overlays/` | present and empty, the idle state |
+| `/sys/firmware/devicetree/base/__symbols__` | present, so overlays can resolve phandles |
+| `/sys/class/fpga_region/region0` | bound to the `fpga-full` node |
+
+Overlay use: `mkdir` a directory under `overlays/` to create a slot, write the
+compiled `.dtbo` into its `dtbo` file to apply it, `rmdir` to remove it.  When
+the overlay targets an FPGA region, that write also loads the bitstream,
+unbinds departing drivers and probes new ones in order.

@@ -1,0 +1,137 @@
+# PlutoSky bring-up log
+
+Dated engineering record of board bring-up: what changed, what failed, the root
+cause and how each result was verified.  Newest first.
+
+## 2026-09-27: repository restructure
+
+The work below was done in a scratch workspace inside ADI's plutosdr-fw tree
+with prose build recipes.  It moved into this repository with pinned
+submodules, hash-locked downloads and `make` targets.  Reproduction results are
+in `build.md`.
+
+## 2026-09-07: first locally built PL design deployed
+
+`BOOT.bin` repackaged with the vendor FSBL and U-Boot plus the bitstream from
+`hw/plutosky/`, and booted from SD.  First persistent PL change on this board.
+No QSPI write at any point; the vendor image was kept for rollback.
+
+Residual risks flagged before deployment, and how each resolved on hardware:
+
+| Risk | Result |
+|---|---|
+| Linux hangs on PL addresses | No hang.  Earlier hangs happened with an empty PL, where AXI transactions never return; a configured PL returns a decode error.  The prediction held |
+| Interrupt numbering (`IRQ_F2P_MODE DIRECT`, DMAs on `ps-13` and `ps-12`) | Correct: both `axi_dmac` instances bind and transfers complete; a mismatch would stall them |
+| IP versions differ from the vendor bitstream | Accepted: `ADI AIM (10.03. )` and `CF_AXI_DDS_DDS MASTER (9.02.b)` against the vendor `9.01.b`; both drivers probed |
+
+A hazard not on that list did bite: the AD9363 control GPIOs, below.
+
+Verified end to end (procedures in `verification.md`):
+
+- AD9363 internal digital loopback: a 2 MHz DDS tone returned at +1.9997 MHz,
+  108.3 dB over the noise floor, at exactly the requested 0.25 of full scale.
+  This covers `util_upack2`, `axi_ad9361` in both directions, `util_cpack2`,
+  `axi_dmac` and the HP ports into DDR
+- PN checker `In Sync : OK` on all four channels with RX PRBS injection, which
+  validates the LVDS interface and `ADC_INIT_DELAY 23` bit for bit
+
+### Packaging failure caught by verification
+
+The first `BOOT.bin` candidate passed the raw FSBL binary to bootgen.  Bootgen
+reported success and emitted a correctly sized FSBL partition, but the boot
+header held `fsbl_length=0` and `fsbl_total_length=0`.  It was never
+installed.  The fix wraps the FSBL bytes in an ELF (see `boot-chain.md`), and
+`tools/make-boot.sh` now checks the header field on every build.  Lesson: a
+successful tool exit is not verification.
+
+## 2026-09-07: AD9363 reset GPIO fix
+
+Symptom with the new bitstream and the vendor device tree:
+
+    ad9361 spi0.0: Calibration TIMEOUT (0x244, 0x80)
+    ad9361: probe of spi0.0 failed with error -110
+    platform 79020000.cf-ad9361-lpc: deferred probe pending
+    platform 79024000.cf-ad9361-dds-core-lpc: deferred probe pending
+
+`0x244` is `REG_RX_CAL_STATUS` and `0x80` is `CP_CAL_VALID`: RX charge-pump
+calibration.  The vendor device tree carried Pluto's EMIO assignment while this
+design uses ADI's fmcomms2 assignment:
+
+| Signal | Pluto | fmcomms2 and this design | EMIO bit |
+|---|---|---|---|
+| `en_agc` | 66 | 98 | 44 |
+| `sync` | not declared | 99 | 45 |
+| `reset` | 67 | 100 | 46 |
+| `enable` | not declared | 101 | 47 |
+| `txnrx` | not declared | 102 | 48 |
+
+Root cause: `ad9361_reset` drives whatever GPIO the device tree names and
+returns success without checking anything is connected, so the chip was never
+reset and calibration ran from an unknown power-on state.  SPI worked
+throughout, which is why probe reached calibration and why the failure did not
+look like a wiring problem.
+
+Fix: `reset-gpios` 67 -> 100 and `en_agc-gpios` 66 -> 98 in
+`sw/devicetree/plutosky.dts`.  Removing `reset-gpios` is not a fix: the SPI
+soft-reset fallback returns `-ENODEV` on purpose, and its comment states a
+hardware reset GPIO is required.  `en_agc-gpios` is inert in this kernel (no
+lookup exists in `drivers/iio/adc/ad9361*.c`) and was corrected for
+consistency.
+
+Verified after reboot:
+
+- clean probe, no calibration timeout and no deferred probes
+- `gpioinfo gpiochip0` shows line 100 as `"reset" output [used]`, lines 66 and
+  67 back to unused inputs
+- all four IIO devices enumerate: `ad9361-phy`, `xadc`, `cf-ad9361-lpc`,
+  `cf-ad9361-dds-core-lpc`
+
+## 2026-09-07: device tree nodes for absent PL disabled
+
+`i2c@41600000` and `mwipcore@43c00000` set to `status = "disabled"` so no driver
+probes addresses this design does not implement.  Verified: neither address
+appears in `/sys/bus/platform/devices/`, no `xiic-i2c` probe in dmesg, and the
+rest of the system boots unchanged including the `axi_ad9361` cores and the DFX
+stack.  This removed the address-map hazard blocking a Linux boot against the
+new bitstream.
+
+## 2026-09-07: FPGA manager debugfs kernel
+
+One option added to the DFX kernel: `CONFIG_FPGA_MGR_DEBUG_FS=y`.  The
+savedefconfig diff was exactly one line, since `CONFIG_FPGA` and
+`CONFIG_DEBUG_FS` were already set.  Gives `/sys/kernel/debug/fpga/fpga0/` with
+configuration readback through PCAP.  The path is `fpga`, not `fpga_manager`.
+Readback can be refused if the bitstream disabled it.  Verified: boots, debugfs
+entry present.
+
+## 2026-09-06: PL design reproduced from source
+
+Scripted Vivado project built from ADI's fmcomms2 datapath plus a PS7 carrier
+extracted from the vendor hand-off.  0 errors, timing met at WNS +0.293 ns.
+Module comparison against the vendor example XSA: all 14 functional modules
+match; the only difference is `axi_interconnect` in place of `smartconnect`.
+
+## 2026-07-29: Linux 6.1 DFX kernel
+
+The vendor Linux 5.15 kernel has no available source or config.  A Linux 6.1
+kernel was built from ADI's tree starting from the running PlutoSky
+configuration, and booted with the vendor `BOOT.bin`, device tree and ramdisk.
+
+A control build with no DFX options was kept, so the DFX delta could be stated
+exactly: the FPGA region, bridge, overlay and PR decoupler options listed in
+`boot-chain.md`, costing about 14 KB.
+
+Verified: AD9363 and IIO, ADI DMA, SD storage and USB RNDIS operational;
+`/sys/kernel/config/device-tree/overlays` present; the vendor `fpga-full` node
+binds as `/sys/class/fpga_region/region0`.
+
+Kernel identity is by checksum, not size: two different builds in this series
+came out byte-identical in size.
+
+## 2026-07-26: vendor firmware baseline
+
+The original vendor SD firmware booted by loading its files manually in U-Boot:
+Linux 5.15.0, Buildroot 2023.02.5, `AD936x Rev 0 successfully initialized`,
+ADI ADC and DDS cores at `0x79020000` and `0x79024000`, USB network up.  The
+vendor `uEnv.txt` sets `bootcmd=run $modeboot` without defining `modeboot`, so
+the bundle depends on U-Boot's built-in default for automatic boot.

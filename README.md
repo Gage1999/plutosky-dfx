@@ -1,0 +1,78 @@
+# PlutoSky DFX
+
+A browser-controlled software-defined radio on a Zynq-7020 + AD9363 board
+(PlutoSky / Fishball), built to swap FPGA signal-processing modules at runtime
+with Dynamic Function eXchange while Linux and the radio keep running.
+
+The project owns the whole platform: a PL design reproduced from ADI's HDL and
+retargeted to this board, the boot image, a Linux 6.1 kernel with FPGA region
+and overlay support, and the device tree that ties them together.  Every
+artifact on the SD card is rebuilt from this repository, pinned upstream
+sources and hash-checked vendor binaries.
+
+## Status
+
+| Phase | State |
+|---|---|
+| Linux 6.1 kernel with DFX support | done, verified on hardware |
+| Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA |
+| Reproducible build from this repo | done, see `docs/build.md` |
+| Static shell with stream gates and `null-v1` partial module | next |
+| Web control plane, spectrum, NBFM and IQ recorder modes | planned |
+
+The full plan and exit criteria are in `docs/project-definition.md`.
+
+## Architecture
+
+```text
+Laptop browser  <-- USB Ethernet / LAN -->  Zynq PS: Linux, API service, DFX manager
+                                                  |  AXI-Lite, DMA
+                                                  v
+                     AD9363 <-> static PL shell -> [ reconfigurable partition ] -> DMA -> DDR
+```
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, top level, constraints |
+| `hw/ip/` | custom RTL (static shell and reconfigurable modules), upcoming |
+| `sw/linux/` | kernel configuration |
+| `sw/devicetree/` | device tree source and its pristine vendor decompilation |
+| `tools/` | fetch, boot packaging, manifest, SD backup and Vivado report scripts |
+| `third_party/` | ADI HDL and Linux submodules, `downloads.lock` for pinned binaries |
+| `docs/` | project definition, hardware design, boot chain, build, verification, bring-up log |
+
+## Building
+
+Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
+`curl`, Python 3.
+
+    git clone --recurse-submodules <repo-url>
+    cd plutosky-dfx
+    cp .env.example .env        # set VIVADO_SETTINGS and MKIMAGE
+    make fetch                  # pinned vendor files and toolchain, hash checked
+    make bitstream              # about 30 minutes on a 4-core host
+    make bundle                 # BOOT.bin, kernel, DTB, uEnv.txt, manifest in build/sd
+    make check                  # device tree and kernel config checks
+
+Details, individual targets and reproducibility results are in `docs/build.md`.
+
+## Documentation
+
+- `docs/project-definition.md`: goal, scope, architecture outline, phased plan
+- `docs/hardware-design.md`: part identification, PL design, address map, GPIO contract, safety rules
+- `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
+- `docs/build.md`: build system and reproducibility
+- `docs/verification.md`: build-time and on-board checks
+- `docs/bring-up-log.md`: dated record of failures, root causes and fixes
+
+## License
+
+Original work in this repository is MIT licensed (`LICENSE`).  Files derived
+from ADI sources keep their ADI license:
+`hw/plutosky/system_datapath_bd.tcl` (ADI BSD, stated in its header) and
+`hw/plutosky/system_top.v` (GPL-2.0 or ADI BSD, stated in its header).
+`hw/plutosky/system_constr.xdc` is the vendor's constraint file from
+OpenSourceSDRLab's Apache-2.0 repository.  Vendor firmware binaries are fetched
+from that repository at a pinned commit and are not redistributed here.
