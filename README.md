@@ -24,12 +24,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 
 ## Architecture
 
-```text
-Laptop browser  <-- USB Ethernet / LAN -->  Zynq PS: Linux, API service, DFX manager
-                                                  |  AXI-Lite, DMA
-                                                  v
-                     AD9363 <-> static PL shell -> [ reconfigurable partition ] -> DMA -> DDR
-```
+![PlutoSky DFX architecture](docs/img/architecture.svg)
 
 ## Repository layout
 

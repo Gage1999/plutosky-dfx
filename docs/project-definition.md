@@ -54,25 +54,7 @@ multiple users, internet access and desktop SDR plug-in compatibility.
 
 ## Architecture outline
 
-```text
-Laptop browser
-  |- HTTP: static single-page UI
-  |- WebSocket: telemetry, FFT rows, status, command replies
-        |
-        | USB Ethernet or LAN
-        v
-ARM Cortex-A9, Linux
-  web server + API service + IIO control + DFX manager + capture storage
-        |
-        | AXI-Lite control, DMA buffer ownership
-        v
-Static PL shell, never swapped while running
-  AD9363 interface + ADI ADC core -> stream gate -> DFX partition -> stream gate -> DMA
-                                  |-> optional static diagnostic counter or sink
-        |
-        v
-AD9363 RFIC
-```
+![PlutoSky DFX architecture](img/architecture.svg)
 
 The AD9363 interface, ADI ADC core, clocks and resets, AXI interconnect,
 interrupt controller, DMA engines, memory interfaces and a small stream gate
@@ -113,10 +95,26 @@ failure surface.
 The API service, not browser JavaScript, owns partial bitstream loading.  A
 mode switch is a state machine:
 
-```text
-RUNNING -> STOP_INGRESS -> DRAIN -> QUIESCED -> LOAD_RM -> APPLY_OVERLAY
-        -> PROBE_AND_SELF_TEST -> CONFIGURE -> RUNNING
-any failure -> ROLLBACK to null-v1 or the previous RM -> ERROR
+```mermaid
+stateDiagram-v2
+    [*] --> RUNNING
+    RUNNING --> SWITCHING: mode request, no capture or transition active
+
+    state SWITCHING {
+        direction LR
+        [*] --> STOP_INGRESS
+        STOP_INGRESS --> DRAIN
+        DRAIN --> QUIESCED
+        QUIESCED --> LOAD_RM
+        LOAD_RM --> APPLY_OVERLAY
+        APPLY_OVERLAY --> PROBE_AND_SELF_TEST
+        PROBE_AND_SELF_TEST --> CONFIGURE
+        CONFIGURE --> [*]
+    }
+
+    SWITCHING --> RUNNING: new stream epoch
+    SWITCHING --> ROLLBACK: any failure
+    ROLLBACK --> ERROR: null-v1 or previous RM loaded
 ```
 
 1. Reject a request while a capture or transition is active.
@@ -179,17 +177,23 @@ Most development happens with the board permanently attached to a Linux build
 host, which also runs Vivado and the cross toolchain.  The developer works from
 a remote laptop.
 
-```text
-Laptop browser, SSH
-  |
-  | private VPN (authenticated, encrypted)
-  v
-Build host: Vivado, cross toolchain, UI dev server, mock backend
-  |- DEBUG USB-C: FT2232 channel A JTAG, channel B PS console UART
-  |- OTG USB-C:   USB RNDIS network to the board
-        |
-        v
-PlutoSky board: device service, iiod, DFX manager
+```mermaid
+flowchart LR
+    laptop["Laptop: browser, SSH"]
+
+    subgraph host["Build host"]
+        tools["Vivado, cross toolchain"]
+        dev["UI dev server, mock backend"]
+    end
+
+    subgraph board["PlutoSky board"]
+        svc["Device service, iiod, DFX manager"]
+        ftdi["FT2232: JTAG, PS console UART"]
+    end
+
+    laptop <-->|"private VPN"| host
+    host <-->|"OTG USB-C: RNDIS network"| svc
+    host <-->|"DEBUG USB-C"| ftdi
 ```
 
 | Link | Carries | Used for |

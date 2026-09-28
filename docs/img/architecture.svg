@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="555" viewBox="0 0 1010 555" font-family="Helvetica, Arial, sans-serif">
+  <title>PlutoSky DFX architecture</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#44546a"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1010" height="555" rx="12" fill="#ffffff"/>
+
+  <rect x="390" y="16" width="220" height="50" rx="8" fill="#fbe9ef" stroke="#9c4668" stroke-width="1.2"/>
+  <g font-size="13" fill="#1f2933" text-anchor="middle">
+    <text x="500" y="37">Laptop browser</text>
+    <text x="500" y="55">static single-page UI</text>
+  </g>
+
+  <rect x="155" y="115" width="740" height="425" rx="12" fill="#f7f8fa" stroke="#8a94a6" stroke-width="1.2"/>
+  <text x="170" y="137" font-size="13" font-weight="bold" fill="#1f2933">Zynq-7020 SoC (xc7z020)</text>
+
+  <rect x="250" y="154" width="500" height="124" rx="10" fill="#e3ebf6" stroke="#3d5a80" stroke-width="1.2"/>
+  <text x="264" y="174" font-size="13" font-weight="bold" fill="#1f2933">Zynq PS: ARM Cortex-A9, Linux</text>
+  <rect x="360" y="186" width="280" height="80" rx="8" fill="#ffffff" stroke="#44546a" stroke-width="1.2"/>
+  <g font-size="13" fill="#1f2933" text-anchor="middle">
+    <text x="500" y="212">Device service</text>
+    <text x="500" y="231">web server, API, IIO control,</text>
+    <text x="500" y="249">DFX manager, capture storage</text>
+  </g>
+
+  <rect x="170" y="330" width="710" height="195" rx="10" fill="#ece8f6" stroke="#5b4b8a" stroke-width="1.2"/>
+  <text x="865" y="350" font-size="13" font-weight="bold" fill="#1f2933" text-anchor="end">PL: static shell, never swapped while running</text>
+
+  <g fill="#ffffff" stroke="#44546a" stroke-width="1.2">
+    <rect x="340" y="360" width="200" height="50" rx="8"/>
+    <rect x="190" y="442" width="140" height="56" rx="8"/>
+    <rect x="360" y="442" width="80" height="56" rx="8"/>
+    <rect x="690" y="442" width="80" height="56" rx="8"/>
+    <rect x="800" y="442" width="60" height="56" rx="8"/>
+  </g>
+  <rect x="470" y="442" width="190" height="56" rx="8" fill="#e8f4ec" stroke="#2e7d4f" stroke-width="2" stroke-dasharray="6 4"/>
+  <rect x="10" y="442" width="90" height="56" rx="8" fill="#fdf1e3" stroke="#9a6a2f" stroke-width="1.2"/>
+
+  <g font-size="13" fill="#1f2933" text-anchor="middle">
+    <text x="440" y="381">SPI and reset GPIO</text>
+    <text x="440" y="399">EMIO pass-through</text>
+    <text x="260" y="466">AD9363 interface</text>
+    <text x="260" y="484">ADI ADC core</text>
+    <text x="400" y="466">Stream</text>
+    <text x="400" y="484">gate</text>
+    <text x="565" y="466">Reconfigurable partition</text>
+    <text x="565" y="484">one active RM</text>
+    <text x="730" y="466">Stream</text>
+    <text x="730" y="484">gate</text>
+    <text x="830" y="475">DMA</text>
+    <text x="55" y="466">AD9363</text>
+    <text x="55" y="484">RFIC</text>
+  </g>
+
+  <g fill="#e6e8eb" stroke="#5f6b7a" stroke-width="1.2">
+    <path d="M910,448 V492 A40,8 0 0,0 990,492 V448"/>
+    <ellipse cx="950" cy="448" rx="40" ry="8"/>
+  </g>
+  <text x="950" y="478" font-size="13" fill="#1f2933" text-anchor="middle">DDR</text>
+
+  <g fill="none" stroke="#44546a" stroke-width="1.4">
+    <path d="M500,66 V186" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path d="M440,266 V360" marker-end="url(#arrow)"/>
+    <path d="M55,442 V385 H340" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+    <path d="M100,470 H190" marker-end="url(#arrow)"/>
+    <path d="M330,470 H360" marker-end="url(#arrow)"/>
+    <path d="M440,470 H470" marker-end="url(#arrow)"/>
+    <path d="M660,470 H690" marker-end="url(#arrow)"/>
+    <path d="M770,470 H800" marker-end="url(#arrow)"/>
+    <path d="M860,470 H910" marker-end="url(#arrow)"/>
+    <path d="M950,440 V226 H640" marker-end="url(#arrow)"/>
+  </g>
+
+  <g font-size="12" fill="#3e4c59">
+    <text x="512" y="88">HTTP and WebSocket</text>
+    <text x="512" y="103">USB Ethernet or LAN</text>
+    <text x="450" y="302">AXI-Lite control,</text>
+    <text x="450" y="317">SPI and reset GPIO</text>
+    <text x="63" y="422">SPI, reset</text>
+    <text x="106" y="462">LVDS</text>
+    <text x="762" y="219">DMA buffers</text>
+  </g>
+</svg>
