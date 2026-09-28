@@ -29,9 +29,10 @@ can grow over time.
 | Board | PlutoSky (Fishball) with `xc7z020clg400-2` and AD9363, 1 GB DDR3.  Part identification evidence is in `hardware-design.md` |
 | RF range | AD9363 guarantees 325 MHz to 3.8 GHz and 20 MHz channel bandwidth; settings outside that are allowed but flagged as unguaranteed |
 | Platform baseline | Locally built PL design, Linux 6.1 ADI kernel with DFX support, locally edited device tree.  Vendor FSBL, U-Boot and ramdisk.  See `boot-chain.md` |
-| Network UX | The board serves the application; the laptop needs only a modern browser, over the USB RNDIS link or Ethernet |
+| Network UX, deployed | The board serves the application; the laptop needs only a modern browser, over the USB RNDIS link or Ethernet |
+| Network UX, development | The board stays attached to a build host; a remote laptop reaches the application through that host.  See "Development setup" |
 | DFX scope | Reconfigure PL only.  The PS, Linux, networking, web service, AD9363 control and static FPGA shell stay alive |
-| Trust boundary | Local-network, single-user appliance at first.  Do not expose the control API on an untrusted LAN without authentication and a bitstream-signing plan |
+| Trust boundary | Local-network, single-user appliance at first.  Do not expose the control API on an untrusted LAN without authentication and a bitstream-signing plan.  In development the only remote path is an authenticated private VPN to the build host; the board is never placed on the LAN or the VPN directly |
 | Baseline hygiene | No dependence on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI).  Earlier custom firmware showed bitstream and device tree mismatches around them |
 
 ## Version 1 scope
@@ -138,10 +139,22 @@ switching state and resets the waterfall and audio buffers.
 
 ## Web application and device service
 
-A small native service in C or Rust is the single hardware authority.  It
-serves the bundled UI, talks to libiio and `/dev` interfaces, owns DMA buffers
-and capture files, runs the DFX transaction and streams already-decimated
-results.
+A small native service in C is the single hardware authority.  It serves the
+bundled UI, talks to libiio and `/dev` interfaces, owns DMA buffers and capture
+files, runs the DFX transaction and streams already-decimated results.
+
+The UI is a static bundle with no server-side rendering, so the same files work
+in both setups:
+
+| Setup | Serves the UI | Serves the API |
+|---|---|---|
+| Deployed | device service on the board | device service on the board |
+| Development | dev server on the build host, reloaded on edit | device service on the board, reached through the dev server's proxy |
+| Offline development | dev server on the build host | mock backend on the build host |
+
+The mock backend implements the same endpoints with synthetic data.  It lets UI
+work continue while the board is rebooting or its boot firmware is changing,
+and it doubles as an API contract test.
 
 | Endpoint | Meaning |
 |---|---|
@@ -160,6 +173,51 @@ AD9361-rate samples, which protects DDR, the ARM CPU and network bandwidth.
 The service validates RF settings, RM parameters, capture limits and profile
 names; the browser never supplies a filesystem path to a partial bitstream.
 
+## Development setup
+
+Most development happens with the board permanently attached to a Linux build
+host, which also runs Vivado and the cross toolchain.  The developer works from
+a remote laptop.
+
+```text
+Laptop browser, SSH
+  |
+  | private VPN (authenticated, encrypted)
+  v
+Build host: Vivado, cross toolchain, UI dev server, mock backend
+  |- DEBUG USB-C: FT2232 channel A JTAG, channel B PS console UART
+  |- OTG USB-C:   USB RNDIS network to the board
+        |
+        v
+PlutoSky board: device service, iiod, DFX manager
+```
+
+| Link | Carries | Used for |
+|---|---|---|
+| Laptop -> build host | VPN | SSH, browser access to the UI, Vivado GUI over a tunnel |
+| Build host -> board, OTG USB | USB RNDIS network | SSH, service deployment, API and WebSocket traffic, SD backups |
+| Build host -> board, DEBUG USB | JTAG and console UART | Boot and kernel debugging, recovering a hung PS |
+
+Browser access in development:
+
+- the build host publishes the UI dev server on the VPN only, over HTTPS
+- the dev server proxies `/api` and `/ws` to the board over the RNDIS link
+- nothing on the board is published beyond the build host
+
+Device service build and deployment:
+
+- cross-compiled on the build host with the pinned Linaro GCC 7.3 toolchain,
+  which matches the vendor ramdisk's C library
+- the kernel toolchain may change independently (see `build.md`); the service
+  follows the root filesystem's toolchain, not the kernel's
+- deployed with a script over SSH, which also installs the UI bundle so the
+  board-served path is exercised through the build host
+
+When the build host is not available, the board runs as the deployed appliance
+with the laptop connected directly.  Work that can leave the board unbootable
+(`BOOT.bin`, U-Boot environment, device tree, kernel) is done only with the
+build host and its console attached, and a known-good SD image to restore.
+
 ## Artifact traceability
 
 Every runtime artifact traces to one Vivado implementation.  A build emits a
@@ -177,7 +235,7 @@ image (see `build.md`).
 | Pre-1. DFX kernel | Linux 6.1 with FPGA manager, ConfigFS overlays, bridge, PR decoupler, FPGA region | Boots with radio, SD and USB network working; overlay and region interfaces present | Done 2026-07-29 |
 | 0. Owned baseline | Locally built PL design in `BOOT.bin`, matching device tree, reproducible build | Radio probes, PRBS bit exact, DDS loopback tone through DMA; ten cold boots | PL design done 2026-09-07; cold-boot run not yet recorded |
 | 1. Static shell | Radio path plus stream gates, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Next |
-| 2. Control plane | Service, API, static browser page, radio controls, status telemetry | Laptop configures RX and receives live status over USB Ethernet | Not started |
+| 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB Ethernet | Not started |
 | 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Not started |
 | 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |
 | 5. Hardening | Rollback, compatibility gate, RF safety defaults, local authentication, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |
@@ -209,6 +267,8 @@ before.
 | Browser or network overload | Send derived frames, bound recordings, backpressure and drop counters |
 | Regulatory or RF harm | RX-only default, conservative gain and bandwidth controls, no transmit in version 1 |
 | Bitstream and device tree mismatch | Build bitstream, overlay, manifest and software together; reject unmatched artifacts at runtime |
+| RAM root filesystem loses the deployed service on every reboot | Scripted redeploy over SSH at first; a root filesystem built from source that packages the service before Phase 2 exits |
+| Development path differs from the deployed path | Same UI bundle and API in both setups; the Phase 2 exit criterion also requires a direct laptop-to-board run |
 
 ## References
 
