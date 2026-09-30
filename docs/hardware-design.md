@@ -166,7 +166,7 @@ radio reaches charge-pump calibration and times out there.  See
 | Block | Why |
 |---|---|
 | HDMI, SPDIF audio | ZC702 carrier peripherals with no counterpart on this board |
-| `axi_sysid` | 0x45000000 is absent from the running device tree, so omitting it is safe.  Worth adding back for a readable build ID register; needs a generated `mem_init_sys.txt` |
+| `axi_sysid` | 0x45000000 is absent from the running device tree, so omitting it is safe.  Planned for Phase 1 as the readable build ID register; needs a generated `mem_init_sys.txt` |
 | `axi_iic` | The vendor example top level exposes no IIC ports.  The shipped vendor bitstream did contain one; its device tree node is disabled instead (see below) |
 
 ## Three different PL designs
@@ -292,4 +292,4 @@ ARM debug port, which cannot accept a bitstream.
 - No device tree is generated from this project's XSA.  The hand-edited vendor
   tree works; a generated one would carry node coverage and interrupt numbering
   by construction.
-- `axi_sysid` not yet added back.
+- `axi_sysid` not yet added back; planned for Phase 1.

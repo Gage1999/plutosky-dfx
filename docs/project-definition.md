@@ -7,7 +7,7 @@ runtime.
 ## Purpose
 
 Build a self-contained web SDR served by a PlutoSky (Fishball) Zynq-7020 board.
-A nearby laptop connects over the board's USB Ethernet or LAN interface and uses
+A nearby laptop connects over the board's USB RNDIS network link and uses
 a browser to configure the AD9363, select a signal-processing personality, and
 view live results.
 
@@ -29,10 +29,10 @@ can grow over time.
 | Board | PlutoSky (Fishball) with `xc7z020clg400-2` and AD9363, 1 GB DDR3.  Part identification evidence is in `hardware-design.md` |
 | RF range | AD9363 guarantees 325 MHz to 3.8 GHz and 20 MHz channel bandwidth; settings outside that are allowed but flagged as unguaranteed |
 | Platform baseline | Locally built PL design, Linux 6.1 ADI kernel with DFX support, locally edited device tree.  Vendor FSBL, U-Boot and ramdisk.  See `boot-chain.md` |
-| Network UX, deployed | The board serves the application; the laptop needs only a modern browser, over the USB RNDIS link or Ethernet |
-| Network UX, development | The board stays attached to a build host; a remote laptop reaches the application through that host.  See "Development setup" |
+| Network UX, deployed | The board serves the application; the laptop (Ubuntu Linux primarily) needs only a modern browser, over the USB RNDIS link only |
+| Network UX, development | The board stays attached to a build host; a remote laptop reaches the application through that host.  See `concept-of-operations.md` |
 | DFX scope | Reconfigure PL only.  The PS, Linux, networking, web service, AD9363 control and static FPGA shell stay alive |
-| Trust boundary | Local-network, single-user appliance at first.  Do not expose the control API on an untrusted LAN without authentication and a bitstream-signing plan.  In development the only remote path is an authenticated private VPN to the build host; the board is never placed on the LAN or the VPN directly |
+| Trust boundary | Single-user appliance on a point-to-point USB link, so the API has no authentication and is never bridged onto another network.  In development the only remote path is an authenticated private VPN to the build host; the board is never placed on the LAN or the VPN directly |
 | Baseline hygiene | No dependence on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI).  Earlier custom firmware showed bitstream and device tree mismatches around them |
 
 ## Version 1 scope
@@ -93,47 +93,11 @@ failure surface.
 ## Runtime DFX transaction
 
 The API service, not browser JavaScript, owns partial bitstream loading.  A
-mode switch is a state machine:
-
-```mermaid
-stateDiagram-v2
-    [*] --> RUNNING
-    RUNNING --> SWITCHING: mode request, no capture or transition active
-
-    state SWITCHING {
-        direction LR
-        [*] --> STOP_INGRESS
-        STOP_INGRESS --> DRAIN
-        DRAIN --> QUIESCED
-        QUIESCED --> LOAD_RM
-        LOAD_RM --> APPLY_OVERLAY
-        APPLY_OVERLAY --> PROBE_AND_SELF_TEST
-        PROBE_AND_SELF_TEST --> CONFIGURE
-        CONFIGURE --> [*]
-    }
-
-    SWITCHING --> RUNNING: new stream epoch
-    SWITCHING --> ROLLBACK: any failure
-    ROLLBACK --> ERROR: null-v1 or previous RM loaded
-```
-
-1. Reject a request while a capture or transition is active.
-2. Close the static ingress gate and ask the RM to quiesce, with a short
-   explicit timeout.  Mark the current WebSocket stream discontinuous.
-3. Stop the affected DMA stream and remove the old RM's device tree overlay
-   and driver before programming the new partial bitstream.
-4. Load only an allow-listed partial image through the Linux FPGA manager over
-   PCAP, then apply the matching hashed overlay when the RM needs a driver node.
-5. Read the fixed identity register and verify module ID, ABI version and
-   bitstream hash; run a short self-test with a known pattern.
-6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
-   stream epoch to clients.
-7. On any failure, gate the stream, report the failing stage and kernel log
-   reference, and load `null-v1` or the prior known-good module.  Never leave
-   DMA running against an unknown PL configuration.
-
-Partial reconfiguration causes an intentional data gap.  The UI shows a
-switching state and resets the waterfall and audio buffers.
+mode switch gates the streams, quiesces and unloads the old module, loads an
+allow-listed partial image over PCAP, verifies identity and self-test, then
+reopens the streams.  Any failure rolls back to `null-v1` or the prior module.
+The full sequence and state machine are in `concept-of-operations.md`
+(scenario S3).
 
 ## Web application and device service
 
@@ -142,17 +106,9 @@ bundled UI, talks to libiio and `/dev` interfaces, owns DMA buffers and capture
 files, runs the DFX transaction and streams already-decimated results.
 
 The UI is a static bundle with no server-side rendering, so the same files work
-in both setups:
-
-| Setup | Serves the UI | Serves the API |
-|---|---|---|
-| Deployed | device service on the board | device service on the board |
-| Development | dev server on the build host, reloaded on edit | device service on the board, reached through the dev server's proxy |
-| Offline development | dev server on the build host | mock backend on the build host |
-
-The mock backend implements the same endpoints with synthetic data.  It lets UI
-work continue while the board is rebooting or its boot firmware is changing,
-and it doubles as an API contract test.
+in the deployed, development and offline development setups described in
+`concept-of-operations.md`.  A mock backend implements the same endpoints with
+synthetic data and doubles as an API contract test.
 
 | Endpoint | Meaning |
 |---|---|
@@ -171,44 +127,7 @@ AD9361-rate samples, which protects DDR, the ARM CPU and network bandwidth.
 The service validates RF settings, RM parameters, capture limits and profile
 names; the browser never supplies a filesystem path to a partial bitstream.
 
-## Development setup
-
-Most development happens with the board permanently attached to a Linux build
-host, which also runs Vivado and the cross toolchain.  The developer works from
-a remote laptop.
-
-```mermaid
-flowchart LR
-    laptop["Laptop: browser, SSH"]
-
-    subgraph host["Build host"]
-        tools["Vivado, cross toolchain"]
-        dev["UI dev server, mock backend"]
-    end
-
-    subgraph board["PlutoSky board"]
-        svc["Device service, iiod, DFX manager"]
-        ftdi["FT2232: JTAG, PS console UART"]
-    end
-
-    laptop <-->|"private VPN"| host
-    host <-->|"OTG USB-C: RNDIS network"| svc
-    host <-->|"DEBUG USB-C"| ftdi
-```
-
-| Link | Carries | Used for |
-|---|---|---|
-| Laptop -> build host | VPN | SSH, browser access to the UI, Vivado GUI over a tunnel |
-| Build host -> board, OTG USB | USB RNDIS network | SSH, service deployment, API and WebSocket traffic, SD backups |
-| Build host -> board, DEBUG USB | JTAG and console UART | Boot and kernel debugging, recovering a hung PS |
-
-Browser access in development:
-
-- the build host publishes the UI dev server on the VPN only, over HTTPS
-- the dev server proxies `/api` and `/ws` to the board over the RNDIS link
-- nothing on the board is published beyond the build host
-
-Device service build and deployment:
+## Device service build and deployment
 
 - cross-compiled on the build host with the pinned Linaro GCC 7.3 toolchain,
   which matches the vendor ramdisk's C library
@@ -217,18 +136,16 @@ Device service build and deployment:
 - deployed with a script over SSH, which also installs the UI bundle so the
   board-served path is exercised through the build host
 
-When the build host is not available, the board runs as the deployed appliance
-with the laptop connected directly.  Work that can leave the board unbootable
-(`BOOT.bin`, U-Boot environment, device tree, kernel) is done only with the
-build host and its console attached, and a known-good SD image to restore.
+The development topology, links and browser access are in
+`concept-of-operations.md`.
 
 ## Artifact traceability
 
 Every runtime artifact traces to one Vivado implementation.  A build emits a
 manifest pairing board and part, static design build ID, static full bitstream
 hash, RM ID and version, partial bitstream hash, overlay hash and ABI version.
-The service loads only a bundle whose static build ID matches the booted static
-shell, which prevents the bitstream and device tree mismatch class already seen
+The static shell reports its build ID through `axi_sysid`.  The service loads
+only a bundle whose static build ID matches the booted static shell, which prevents the bitstream and device tree mismatch class already seen
 on this board.  `make bundle` already writes a first manifest for the static
 image (see `build.md`).
 
@@ -238,11 +155,11 @@ image (see `build.md`).
 |---|---|---|---|
 | Pre-1. DFX kernel | Linux 6.1 with FPGA manager, ConfigFS overlays, bridge, PR decoupler, FPGA region | Boots with radio, SD and USB network working; overlay and region interfaces present | Done 2026-07-29 |
 | 0. Owned baseline | Locally built PL design in `BOOT.bin`, matching device tree, reproducible build | Radio probes, PRBS bit exact, DDS loopback tone through DMA; ten cold boots | PL design done 2026-09-07; cold-boot run not yet recorded |
-| 1. Static shell | Radio path plus stream gates, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Next |
-| 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB Ethernet | Not started |
+| 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Next |
+| 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | Not started |
 | 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Not started |
 | 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |
-| 5. Hardening | Rollback, compatibility gate, RF safety defaults, local authentication, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |
+| 5. Hardening | Rollback, compatibility gate, RF safety defaults, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |
 
 ## Measurements
 
