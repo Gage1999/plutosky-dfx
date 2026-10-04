@@ -129,7 +129,11 @@ Cold-boot run, one power cycle per iteration:
 
 The `uptime_s` field in each record confirms the board really rebooted.
 
+The board is powered from the DEBUG USB-C port, so a power cycle also drops
+the console UART.  Log the console with a loop that reopens the port when it
+returns, e.g. `picocom -q -b 115200 -g <log> <port>` restarted in a shell
+loop; the first second of each boot, often the U-Boot banner, may be missed.
+
 ## Planned
 
-- ten-cold-boot run for the Phase 0 exit criterion
 - simulation testbenches for the static shell stream gate and `null-v1`

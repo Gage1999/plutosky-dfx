@@ -3,6 +3,26 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-10-04: ten cold boots, Phase 0 complete
+
+PLT-04 run on the 2026-10-04 bundle (`fc794f6`): ten consecutive power
+cycles, each by unplugging the DEBUG USB-C, which powers the board, for about
+10 s.
+
+| Check | Result |
+|---|---|
+| `make smoke` records | 10 of 10 pass on all four steps, 23:12 to 23:22 UTC |
+| Fresh boot | `uptime_s` 10 to 19 s at each run |
+| Kernel | `6.1.0-23073-gf3da30df6004 #1` every run |
+| Console log | 10 `Linux version` banners, 10 `AD936x Rev 0 successfully initialized`, both `cf_axi` cores every boot; no calibration timeout, deferred probe, oops or panic |
+| TX attenuation | printed after each run by the run loop; -89.750000 dB on both channels confirmed on the final boot |
+
+The console port reappears about a second after power returns, so the U-Boot
+banner is missing from one or two boots in the log; every kernel boot was
+captured in full.  The earlier warm `reboot` is kept apart and not counted.
+
+With this, every Phase 0 exit criterion is met.
+
 ## 2026-10-04: TX left active
 
 Found while writing the smoke test: the board had transmitted since the
@@ -27,6 +47,24 @@ Changes:
   built DTB SHA-256 `9109b807...`, not yet deployed
 - `tools/smoke-test.py` mutes TX during the loopback step and always leaves
   the DDS scales at 0
+
+Deployed the same day as the full `make bundle` set from `fc794f6`: new
+device tree, and `uImage-plutosky` replacing `uImage-6.1-dfx2`.  The two
+kernels share source, config and compiler; they differ in build stamps and
+embedded source paths, so this was the reproducible kernel's first boot.
+
+Verified after a warm `reboot` with the console attached:
+
+- U-Boot read `uImage-plutosky` and `devicetree-plutosky.dtb`; the banner
+  reads `plutosky@build` `#1`
+- `AD936x Rev 0 successfully initialized`, both `cf_axi` cores probed, no
+  calibration timeout or deferred probe
+- `make smoke`: all four steps pass, tone 2000157 Hz, 0.250 FS, SNR 57.0 dB
+- `out_voltage0_hardwaregain` and `out_voltage1_hardwaregain` read
+  -89.750000 dB with no manual setup
+
+A warm reboot resets the PS but not the AD9363, so it does not count toward
+the ten cold boots of PLT-04.
 
 Remaining for RAD-05: TX LO powerdown needs a boot-time writer, which the
 vendor ramdisk only offers from QSPI (forbidden by PLT-07), so it waits for

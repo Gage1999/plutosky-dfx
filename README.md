@@ -15,7 +15,7 @@ sources and hash-checked vendor binaries.
 | Phase | State |
 |---|---|
 | Linux 6.1 kernel with DFX support | done, verified on hardware |
-| Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA |
+| Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
 | Reproducible build from this repo | done, see `docs/build.md` |
 | Static shell with stream gates and `null-v1` partial module | next |
 | Web control plane, spectrum, NBFM and IQ recorder modes | planned |
