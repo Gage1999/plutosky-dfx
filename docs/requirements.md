@@ -1,0 +1,278 @@
+# PlutoSky DFX requirements
+
+Numbered, verifiable requirements for the PlutoSky DFX web SDR, derived from
+the project definition and the concept of operations, with phase, verification
+method, status and traceability.
+
+Sources: `project-definition.md` (goal, scope, architecture),
+`concept-of-operations.md` (users, states, scenarios S1 to S10, limits),
+`hardware-design.md` and `boot-chain.md` (hardware facts and safety rules).
+Where this document and a source disagree, fix the source or this document in
+the same commit.
+
+## Conventions
+
+| Term | Meaning |
+|---|---|
+| shall | mandatory for the phase listed |
+| should | goal; a shortfall is recorded, not a failure |
+| Phase | the phase whose exit depends on the requirement: Pre-1, 0 to 5, as in the phased plan in `project-definition.md` |
+| Status | `met` (verified, evidence in the last column or `bring-up-log.md`), `open` (not yet verified), `TBD` (value not yet chosen) |
+
+Verification methods:
+
+| Code | Method | Example |
+|---|---|---|
+| T | Test | run a check with a pass condition, on the board or in the build |
+| D | Demonstration | operate the system through a scenario and observe the outcome |
+| I | Inspection | read source, config, manifest or a log |
+| A | Analysis | compute from reports, measurements or design data |
+
+IDs are stable: a removed requirement keeps its number, marked `deleted`.
+New requirements take the next free number in their group.
+
+## Scope
+
+Version 1 is receive only, single user, one active DFX personality at a time.
+
+Out of scope for version 1:
+
+- transmit and full duplex
+- arbitrary protocol decoding
+- multiple simultaneous users
+- internet access, or any network other than the point-to-point USB link
+- desktop SDR plug-in compatibility
+- laptop platforms other than Ubuntu Linux (Windows is not planned)
+- reconfiguring the PS, or more than one reconfigurable partition
+
+## Platform and boot (PLT)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| PLT-01 | The system shall run on the PlutoSky (Fishball) board with an `xc7z020clg400-2`, an AD9363 and 1 GB DDR3 | 0 | I | met: part evidence in `hardware-design.md` |
+| PLT-02 | The kernel shall be ADI Linux 6.1 built with FPGA manager, FPGA region, FPGA bridge, PR decoupler, runtime DT overlay and ConfigFS overlay support | Pre-1 | I, T | met 2026-07-29 |
+| PLT-03 | The board shall boot unattended from its SD card into Linux with the AD9363, SD storage and USB RNDIS network working | Pre-1 | T | met 2026-07-29 |
+| PLT-04 | The board shall complete ten consecutive cold boots, each passing on-board checks 1 to 3 in `verification.md` | 0 | T | open |
+| PLT-05 | The FSBL shall load the static design with `null-v1` in the reconfigurable partition from `BOOT.bin` on every reset | 1 | T | open |
+| PLT-06 | A power cycle shall return the board to BOOTING with the boot design restored and no repair step | 0 | T | met: PL configuration is volatile |
+| PLT-07 | No part of the system shall write the QSPI flash | 0 | I | met |
+| PLT-08 | The PL baseline shall not depend on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI) | 0 | I | met |
+| PLT-09 | The root filesystem shall package the device service and UI bundle so they survive a reboot without redeployment | 2 | T | open |
+
+## Build and artifact traceability (BLD)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| BLD-01 | Every artifact on the SD card shall be built from this repository, pinned submodules and hash-checked vendor binaries | 0 | I | met: `build.md` |
+| BLD-02 | The fetch step shall reject any download whose SHA-256 does not match `third_party/downloads.lock` | 0 | T | met: `make fetch` |
+| BLD-03 | Rebuilding the same inputs from the same checkout path shall produce byte-identical `BOOT.bin`, device tree, `uEnv.txt` and kernel image | 0 | T | met: `build.md`, Reproducibility |
+| BLD-04 | `make bundle` shall write a manifest with the SHA-256 of every bundle file and the bitstream, plus the repository and submodule revisions | 0 | I | met |
+| BLD-05 | The build shall write a manifest pairing board and part, static build ID, static full bitstream hash, RM ID and version, partial bitstream hash, overlay hash and RM ABI version | 1 | I | open |
+| BLD-06 | The build shall fail if the packaged `BOOT.bin` header does not carry the expected `fsbl_length` | 0 | T | met: `tools/make-boot.sh` |
+| BLD-07 | The pristine vendor device tree decompilation shall recompile to the vendor DTB byte for byte | 0 | T | met: `make check-dts` |
+| BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |
+| BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.293 ns |
+| BLD-10 | Machine-specific paths and hosts shall come from `.env`, which is not committed | 0 | I | met |
+| BLD-11 | The device service shall be cross-compiled with the toolchain matching the root filesystem's C library, independent of the kernel toolchain | 2 | I | open |
+
+## Static shell (STA)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| STA-01 | The static design shall contain the AD9363 interface, ADI ADC core, clocks and resets, AXI interconnect, interrupt controller, DMA engines, memory interfaces and the stream gates | 1 | I | open |
+| STA-02 | The design shall have exactly one reconfigurable partition, located between an ingress and an egress stream gate | 1 | I | open |
+| STA-03 | Software shall be able to close each stream gate, isolating the RP from the static capture and output paths | 1 | T | open |
+| STA-04 | The static shell shall report its build ID through an `axi_sysid` register readable from Linux | 1 | T | open |
+| STA-05 | PS7 configuration values (DDR delays, MIO, bank voltages, IRQ mode) shall come from the vendor hand-off for this board, not from ADI's pluto project | 0 | I | met |
+| STA-06 | `FCLK_CLK1` shall be 200 MHz, as the `IDELAYCTRL` reference | 0 | I | met |
+| STA-07 | The AD9363 control GPIO EMIO assignment shall match the contract in `hardware-design.md`, and the device tree shall name the same lines | 0 | I, T | met 2026-09-07 |
+| STA-08 | Every enabled device tree node at a PL address shall correspond to a peripheral in the booted design | 0 | I, T | met 2026-09-07 |
+| STA-09 | A utilization budget for the RP Pblock shall be set before a second processing personality is added | 3 | A | TBD |
+
+## Reconfigurable module contract (RM)
+
+Every reconfigurable module (RM) shall satisfy all of these.
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | TBD: values set in Phase 1 |
+| RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | TBD: format set in Phase 1 |
+| RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | open |
+| RM-04 | The identity registers shall report module ID and ABI version | 1 | T | open |
+| RM-05 | Clocks and resets shall enter the RP only through declared partition pins; no RM shall create a clock or change static timing constraints | 1 | I | open |
+| RM-06 | On reset or quiesce an RM shall stop accepting input, drain or abort output deterministically, assert `idle`, and keep all outputs validly driven | 1 | T | open |
+| RM-07 | An RM shall support a short self-test with a known pattern that the service can run after load | 1 | T | open |
+
+## DFX transaction (DFX)
+
+Scenario S3 in `concept-of-operations.md`.
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | open |
+| DFX-02 | The service shall reject a mode request while a capture or another transition is active | 2 | T | open |
+| DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | open |
+| DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | open |
+| DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | open |
+| DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | open |
+| DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | open |
+| DFX-08 | A completed switch shall apply user settings, re-arm DMA, open the ingress gate and publish a new stream epoch; the previous stream shall be marked discontinuous | 2 | T | open |
+| DFX-09 | On any failure the service shall gate the stream, report the failing stage and a kernel log reference, and load `null-v1` or the prior known-good module | 5 | T | open |
+| DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | open |
+| DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | open |
+| DFX-12 | Every driver bound to a PL address shall be unbound before the PL is reprogrammed; the PL shall never be programmed over JTAG while Linux runs | 1 | I | open |
+| DFX-13 | Loading `null-v1` as a partial image shall leave SSH, the network and IIO alive, with RM counters and a DMA test passing | 1 | T | open |
+| DFX-14 | 100 consecutive switches between `null-v1` and `spectrum-v1` shall complete with no kernel fault and no DMA hang | 3 | T | open |
+| DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | open |
+
+## Radio control (RAD)
+
+Scenario S2.
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| RAD-01 | The operator shall be able to set center frequency, sample rate, RF bandwidth, gain mode and gain, and antenna port, applied through the AD9363 IIO interface | 2 | D | open |
+| RAD-02 | The service shall reject an invalid radio setting with a reason, without changing the radio | 2 | T | open |
+| RAD-03 | Settings outside 325 MHz to 3.8 GHz, or above 20 MHz RF bandwidth, shall be accepted but flagged as unguaranteed | 2 | T | open |
+| RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | open |
+| RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | open |
+| RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open |
+
+## Device service and API (SVC)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| SVC-01 | A single native C service shall be the only hardware authority: IIO, `/dev` interfaces, DMA buffers, capture files and DFX transactions | 2 | I | open |
+| SVC-02 | The service shall serve the UI as a static bundle with no server-side rendering | 2 | I | open |
+| SVC-03 | The service shall implement the `/api/v1` endpoints and `/ws` listed in `project-definition.md` | 2 | T | open |
+| SVC-04 | The control plane shall use JSON; sample-derived data shall use binary WebSocket payloads | 2 | I | open |
+| SVC-05 | The browser shall receive only derived data (spectrum rows, audio, bounded captures), never raw AD936x-rate samples | 2 | I, T | open |
+| SVC-06 | The service shall validate RF settings, RM parameters, capture limits and personality names, and shall never accept a filesystem path from a client | 2 | T | open |
+| SVC-07 | Status shall report firmware and build IDs, loaded RM with version and hash, DFX state, FPGA manager state, radio state, capabilities and counters | 2 | T | open |
+| SVC-08 | Counters shall include input samples, output frames, dropped frames, overruns, DMA errors, switch failures and recoverable errors | 2 | T | open |
+| SVC-09 | Under overload the service shall apply backpressure or drop and count frames, never buffer without bound | 2 | T | open |
+| SVC-10 | A mock backend shall implement the same endpoints with synthetic data and serve as an API contract test | 2 | T | open |
+| SVC-11 | A script shall deploy the service and UI bundle to the board over SSH | 2 | D | open |
+
+## Browser UI (UI)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| UI-01 | The UI shall work in a current browser on Ubuntu Linux with nothing else installed on the laptop | 2 | D | open |
+| UI-02 | The same UI bundle shall run unchanged in the deployed, development and offline development environments | 2 | D | open |
+| UI-03 | The UI shall show the status fields in SVC-07 and the counters in SVC-08 | 2 | D | open |
+| UI-04 | The UI shall offer Spectrum, Narrowband FM and IQ recorder as selectable modes | 3 | D | open |
+| UI-05 | During a switch the UI shall show a switching state, and on a new stream epoch shall reset waterfall and audio buffers | 3 | D | open |
+| UI-06 | In DEGRADED the UI shall show the failing stage and the kernel log reference | 5 | D | open |
+
+## Personalities (NULL, SPEC, NBFM, IQ)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | open |
+| NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | open |
+| SPEC-01 | `spectrum-v1` shall window, FFT, compute magnitude with log scaling, and decimate frames | 3 | T | open |
+| SPEC-02 | Spectrum mode shall deliver live spectrum and waterfall rows at a bounded rate (provisional 10 rows per second) | 3 | T | open |
+| NBFM-01 | `nbfm-v1` shall apply a channel filter and decimator, an FM discriminator and an audio decimator | 4 | T | open |
+| NBFM-02 | NBFM mode shall show an audio level and optionally play audio in the browser (provisional 16 kHz, mono, 16 bit) | 4 | D | open |
+| NBFM-03 | Audio underruns shall be counted and shown | 4 | T | open |
+| IQ-01 | `iq-record-v1` shall offer selectable decimation, framing and pass-through | 4 | T | open |
+| IQ-02 | The operator shall be able to start a bounded capture, stop it early, and download it | 4 | D | open |
+| IQ-03 | A capture shall download as an IQ file plus JSON metadata with frequency, rate, gain, module and build hashes, and counters | 4 | I | open |
+| IQ-04 | A capture request exceeding a limit in "Limits" shall be rejected before it starts | 4 | T | open |
+| IQ-05 | Captures shall be staged on the board only until downloaded; permanent storage is the laptop's | 4 | I | open |
+
+## Network and trust (NET)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| NET-01 | In deployment the laptop shall connect over USB RNDIS only; the board's Ethernet port shall not be used | 2 | I | open |
+| NET-02 | The deployed API shall need no login or pairing step | 2 | D | open |
+| NET-03 | The board shall never be bridged or routed onto another network, including the LAN and the development VPN | 2 | I | open |
+| NET-04 | In development the only remote path shall be an authenticated private VPN to the build host | 2 | I | open |
+| NET-05 | The build host shall publish the UI dev server on the VPN only, over HTTPS, proxying `/api` and `/ws` to the board | 2 | D | open |
+| NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | open |
+| NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | open: feasibility unverified |
+
+## Operations and maintenance (OPS)
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| OPS-01 | Boot files (`BOOT.bin`, kernel, device tree, `uEnv.txt`) shall be replaced together as one bundle, never one file alone | 0 | I | met: procedure S10 |
+| OPS-02 | A boot-file change shall be preceded by a read-only SD snapshot and made with the console attached | 0 | I | met: `make backup` |
+| OPS-03 | The project device tree shall deploy under its own filename and never overwrite the vendor `devicetree.dtb` | 0 | I | met |
+| OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
+| OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | open |
+| OPS-06 | A smoke test shall run the on-board checks in `verification.md` over SSH and report pass or fail per step | 1 | T | open |
+| OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open |
+
+## Performance and measurement (PRF)
+
+Acceptance targets are set after the first stable data path is measured, not
+before.  Until then the values below are TBD and the provisional limits apply.
+
+| ID | Requirement | Phase | Ver | Status |
+|---|---|---|---|---|
+| PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | open |
+| PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | TBD |
+| PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | TBD |
+| PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | open |
+| PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | open |
+
+## Limits
+
+Provisional values from `concept-of-operations.md`.  Changing one updates both
+documents.
+
+| Limit | Value | Requirements |
+|---|---|---|
+| Capture duration | 10 s | IQ-04 |
+| Capture size | 64 MiB | IQ-04 |
+| Staged captures | 1 | IQ-04, IQ-05 |
+| RAM filesystem free-space reserve | 128 MiB | IQ-04 |
+| Spectrum output rate | 10 rows per second | SPEC-02 |
+| Audio format | 16 kHz, mono, 16 bit | NBFM-02 |
+| Quiesce timeout | 1 s | DFX-03 |
+
+## Open items
+
+| Item | Blocks | Resolve by |
+|---|---|---|
+| RM stream widths, signedness, channel order and `tlast` policy | RM-01 | Phase 1 design |
+| Output frame header format | RM-02, SVC-04 | Phase 1 design |
+| IQ capture file format and sample width | IQ-03 | Phase 4 design |
+| Drop and latency acceptance limits, long-run duration | PRF-02, PRF-03 | Phase 3 measurements |
+| mDNS feasibility in the vendor ramdisk or a source-built root filesystem | NET-07 | Phase 2 or 5 |
+| Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
+
+## Traceability: scenarios
+
+| Scenario | Requirements |
+|---|---|
+| S1 power up and connect | PLT-03, PLT-05, NET-01, NET-02, NET-06, NET-07, UI-01, UI-03, SVC-07 |
+| S2 configure the radio | RAD-01 to RAD-06, SVC-06 |
+| S3 switch personality | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05 |
+| S4 watch a spectrum | SPEC-01, SPEC-02, SVC-05, SVC-09 |
+| S5 listen to narrowband FM | NBFM-01 to NBFM-03 |
+| S6 record IQ | IQ-01 to IQ-05, DFX-02 |
+| S7 recover from a failed switch | DFX-09, NULL-02, UI-06, OPS-07 |
+| S8 recover a hung board | OPS-04, PLT-06, DFX-12 |
+| S9 develop and deploy a change | SVC-10, SVC-11, OPS-05, BLD-11, NET-04, NET-05, UI-02 |
+| S10 update or roll back boot files | OPS-01 to OPS-03, BLD-04 |
+
+## Traceability: existing checks
+
+Checks already defined in `verification.md`.  Requirements not listed here
+have no automated check yet.
+
+| Check | Requirements |
+|---|---|
+| `make fetch` | BLD-02 |
+| `make check-dts` | BLD-07 |
+| `make check-defconfig` | BLD-08 |
+| `make boot` header check | BLD-06 |
+| `make bitstream` error and timing check | BLD-09 |
+| On-board check 1: everything probed | PLT-03, STA-07, STA-08 |
+| On-board check 2: PRBS bit exact | PLT-03, STA-06 |
+| On-board check 3: DDS loopback through DMA | PLT-03 |
+| DFX kernel checks | PLT-02 |

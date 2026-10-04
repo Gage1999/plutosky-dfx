@@ -211,10 +211,12 @@ stateDiagram-v2
    explicit timeout.  Mark the current WebSocket stream discontinuous.
 3. Stop the affected DMA stream and remove the old RM's device tree overlay
    and driver before programming the new partial bitstream.
-4. Load only an allow-listed partial image through the Linux FPGA manager over
-   PCAP, then apply the matching hashed overlay when the RM needs a driver node.
-5. Read the fixed identity register and verify module ID, ABI version and
-   bitstream hash; run a short self-test with a known pattern.
+4. Check the partial image and overlay hashes against the manifest, and
+   refuse a mismatch before anything is programmed.  Load only the allow-listed
+   image through the Linux FPGA manager over PCAP, then apply the matching
+   overlay when the RM needs a driver node.
+5. Read module ID and ABI version from the fixed identity register and compare
+   them with the manifest; run a short self-test with a known pattern.
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
    stream epoch to clients.
 7. On any failure, gate the stream, report the failing stage and kernel log

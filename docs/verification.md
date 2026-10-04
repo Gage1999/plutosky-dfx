@@ -1,8 +1,8 @@
 # PlutoSky verification
 
 How a build and a booted board are checked.  This is the seed of the project
-verification plan; requirement traceability will be added alongside the
-requirements document.
+verification plan; the mapping from these checks to requirements is in
+`requirements.md`.
 
 ## Build-time checks
 
