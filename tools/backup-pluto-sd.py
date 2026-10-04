@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Archive Pluto's mounted SD boot files over SSH; never modify the board."""
+"""Archive Pluto's SD boot files over SSH; never modify the board.
+
+Uses the card where it is already mounted, otherwise mounts it read-only for
+the run and unmounts it afterwards.
+"""
 
 import datetime
 import hashlib
@@ -16,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST = os.environ.get("PLUTO_HOST", "pluto")
 BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", ROOT / "backups"))
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HOST]
+CARD_DEVICE = "/dev/mmcblk0p1"
+AUTO_MOUNT_POINT = "/tmp/pluto-sd-backup"
 
 
 def remote(command):
@@ -23,18 +29,33 @@ def remote(command):
 
 
 def card_mountpoint(mounts):
-    """Return where /dev/mmcblk0p1 is mounted as vfat, from /proc/mounts text.
-
-    Raises if the card is not mounted, so the run cannot silently archive the
-    RAM filesystem in its place.
-    """
+    """Return where the card is mounted as vfat, from /proc/mounts text, or None."""
     for line in mounts.splitlines():
         fields = line.split()
-        if fields[:1] == ["/dev/mmcblk0p1"] and fields[2:3] == ["vfat"]:
+        if fields[:1] == [CARD_DEVICE] and fields[2:3] == ["vfat"]:
             return fields[1]
-    raise RuntimeError(
-        "/dev/mmcblk0p1 is not mounted as vfat on the board. Mount it first, "
-        "for example: ssh pluto mount /dev/mmcblk0p1 /mnt")
+    return None
+
+
+def mount_card():
+    """Return (/proc/mounts text, card mountpoint, whether this run mounted it).
+
+    Mounts the card read-only at AUTO_MOUNT_POINT if it is not mounted yet.
+    Raises if it still does not appear as vfat, so the run cannot silently
+    archive the RAM filesystem in its place.
+    """
+    mounts = remote("cat /proc/mounts").decode()
+    mount = card_mountpoint(mounts)
+    if mount:
+        return mounts, mount, False
+    print(f"Mounting {CARD_DEVICE} read-only at {AUTO_MOUNT_POINT}", flush=True)
+    remote(f"mkdir -p {AUTO_MOUNT_POINT} && "
+           f"mount -t vfat -o ro {CARD_DEVICE} {AUTO_MOUNT_POINT}")
+    mounts = remote("cat /proc/mounts").decode()
+    mount = card_mountpoint(mounts)
+    if mount != AUTO_MOUNT_POINT:
+        raise RuntimeError(f"{CARD_DEVICE} did not appear as vfat at {AUTO_MOUNT_POINT}")
+    return mounts, mount, True
 
 
 def selected_boot_files(uenv):
@@ -67,9 +88,8 @@ def inventory(mount):
     return dict(sorted(files.items()))
 
 
-def main():
-    mounts = remote("cat /proc/mounts").decode()
-    mount = card_mountpoint(mounts)
+def snapshot_card(mounts, mount):
+    """Archive the card mounted at mount into a new verified snapshot directory."""
     before = inventory(mount)
     if "./uEnv.txt" not in before:
         raise RuntimeError("No uEnv.txt on the card; inspect it before archiving")
@@ -115,7 +135,7 @@ def main():
             digest.update(block)
     (snapshot / "ARCHIVE.sha256").write_text(f"{digest.hexdigest()}  sd-files.tar\n")
     (snapshot / "manifest.json").write_text(json.dumps({
-        "created_utc": stamp, "host": HOST, "device": "/dev/mmcblk0p1",
+        "created_utc": stamp, "host": HOST, "device": CARD_DEVICE,
         "mount": mount, "kind": "file backup, not a raw disk or QSPI image",
         "selected": sorted(required), "files": before,
         "archive_sha256": digest.hexdigest(),
@@ -123,6 +143,17 @@ def main():
     (snapshot / "STATUS").write_text("VERIFIED: archive and before/after remote hashes match\n")
     print(f"VERIFIED: {len(before)} files, {len(required)} selected by uEnv.txt; "
           f"{archive.stat().st_size} archive bytes")
+
+
+def main():
+    mounts, mount, mounted_here = mount_card()
+    try:
+        snapshot_card(mounts, mount)
+    finally:
+        # only undo a mount this run made; a card mounted by hand stays mounted
+        if mounted_here:
+            remote(f"umount {AUTO_MOUNT_POINT}")
+            print(f"Unmounted {AUTO_MOUNT_POINT}")
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ lists them.
 | `make bundle` | `build/sd/` | the five SD files plus `uEnv.txt` and `manifest.json` |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make reports` | `build/hw/reports/` | utilization and timing from the built project |
-| `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH |
+| `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
