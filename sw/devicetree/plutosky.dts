@@ -278,7 +278,7 @@
 				adi,rx-rf-port-input-select-lock-enable;
 				adi,tx-rf-port-input-select = <0x00>;
 				adi,tx-rf-port-input-select-lock-enable;
-				adi,tx-attenuation-mdB = <0x2710>;
+				adi,tx-attenuation-mdB = <0x15e96>;
 				adi,tx-lo-powerdown-managed-enable;
 				adi,rf-rx-bandwidth-hz = <0x112a880>;
 				adi,rf-tx-bandwidth-hz = <0x112a880>;

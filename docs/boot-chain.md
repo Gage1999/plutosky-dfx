@@ -124,6 +124,7 @@ the edits alone.  The edits:
 | `reset-gpios` 67 -> 100 | the AD9363 hardware reset; the wrong line leaves the chip unreset and calibration times out |
 | `i2c@41600000` disabled | not implemented in this design |
 | `mwipcore@43c00000` disabled | not implemented in this design |
+| `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
 
 Nodes are disabled rather than deleted, so phandles keep their values and
 re-enabling is a one-word edit.

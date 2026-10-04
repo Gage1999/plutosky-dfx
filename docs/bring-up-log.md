@@ -3,6 +3,35 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-10-04: TX left active
+
+Found while writing the smoke test: the board had transmitted since the
+2026-09-07 loopback check.
+
+| Item | State found |
+|---|---|
+| ENSM | `fdd`, so the TX chain is always powered |
+| TX LO | 2400 MHz, not powered down |
+| TX attenuation | 10 dB on both channels, from `adi,tx-attenuation-mdB` |
+| TX1 DDS | 2.000186 MHz complex tone at 0.25 FS, left on by the manual loopback check |
+
+At a fresh boot the DDS is silent (`adi,axi-dds-default-scale = <0x00>`), but
+the 2.4 GHz LO still leaks at 10 dB attenuation.  Output power was not
+measured.
+
+Changes:
+
+- the TX1 tone was zeroed and both TX outputs set to 89.75 dB live; a reboot
+  undoes the live attenuation until the new tree is deployed
+- `adi,tx-attenuation-mdB` 10000 -> 89750 in `sw/devicetree/plutosky.dts`;
+  built DTB SHA-256 `9109b807...`, not yet deployed
+- `tools/smoke-test.py` mutes TX during the loopback step and always leaves
+  the DDS scales at 0
+
+Remaining for RAD-05: TX LO powerdown needs a boot-time writer, which the
+vendor ramdisk only offers from QSPI (forbidden by PLT-07), so it waits for
+the Phase 2 service or a source-built root filesystem.
+
 ## 2026-09-27: repository restructure
 
 The work below was done in a scratch workspace inside ADI's plutosdr-fw tree
