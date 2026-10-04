@@ -203,7 +203,7 @@ Scenario S2.
 | OPS-03 | The project device tree shall deploy under its own filename and never overwrite the vendor `devicetree.dtb` | 0 | I | met |
 | OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
 | OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | open |
-| OPS-06 | A smoke test shall run the on-board checks in `verification.md` over SSH and report pass or fail per step | 1 | T | open |
+| OPS-06 | A smoke test shall run the on-board checks in `verification.md` over SSH and report pass or fail per step | 1 | T | met: `make smoke` |
 | OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open |
 
 ## Performance and measurement (PRF)
@@ -276,3 +276,4 @@ have no automated check yet.
 | On-board check 2: PRBS bit exact | PLT-03, STA-06 |
 | On-board check 3: DDS loopback through DMA | PLT-03 |
 | DFX kernel checks | PLT-02 |
+| `make smoke` | OPS-06; runs on-board checks 1 to 3 and the DFX kernel checks |

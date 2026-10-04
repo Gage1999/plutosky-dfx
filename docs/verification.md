@@ -53,8 +53,10 @@ failure at step 2 points at LVDS timing or `ADC_INIT_DELAY`.
    little-endian int16.  Want the tone at the requested frequency and
    amplitude.
 
-The board has no `sftp-server`, so copy captures with
-`ssh <board> 'cat /tmp/cap.bin' > cap.bin` rather than `scp`.
+The board has no `sftp-server`, and OpenSSH 9 `scp` uses SFTP by default, so
+plain `scp` fails with `Connection closed`.  Use `scp -O` (legacy SCP
+protocol), e.g. `scp -O <board>:/tmp/cap.bin .`, or
+`ssh <board> 'cat /tmp/cap.bin' > cap.bin`.
 
 Writing to a sysfs path that does not exist reports `Permission denied`, not
 `No such file`, because sysfs will not create files.  A stale `iio:deviceN`
@@ -67,9 +69,67 @@ index is the usual cause.
     ls /sys/kernel/config/device-tree/overlays/
     ls /sys/class/fpga_region/
 
+## Smoke test
+
+`make smoke` (`tools/smoke-test.py`) runs on-board checks 1 to 3 and the DFX
+kernel checks over SSH to `PLUTO_HOST`, and prints pass or fail per step.
+
+| Step | Pass condition |
+|---|---|
+| `probe` | check 1 markers in dmesg, all four IIO devices present |
+| `prbs` | check 2: `In Sync : OK` on all four channels |
+| `loopback` | check 3: tone within 1 kHz of the DDS frequency, amplitude within 5 % of 0.25 FS, SNR at least 40 dB |
+| `dfx` | `fpga0` debugfs, overlays directory and `region0` present |
+
+| Exit status | Meaning |
+|---|---|
+| 0 | every step passed |
+| 1 | at least one step failed |
+| 2 | board not reachable over SSH |
+
+Options, passed through `SMOKE_ARGS` when run from make:
+
+- `--wait SECONDS`: retry SSH until the board answers, for use right after
+  power-on
+- `--log FILE`: append one JSON line per run with time, kernel, uptime and
+  per-step results
+
+Behavior and limits:
+
+- the board needs only SSH, busybox and `iio_readdev`; the tone is analyzed
+  on the host in plain Python
+- `bist_prbs`, `loopback`, TX attenuation and the four TX1 DDS channels are
+  saved before the run and restored afterwards, even when a step fails
+- the TX1 DDS scales are the exception: every run ends with them at 0, and
+  the `loopback` line notes when a tone was on before the run
+- both TX outputs sit at 89.75 dB attenuation during the `loopback` step, so
+  the test tone stays off the air
+- loopback mode 1 is the AD9363 data port loop test, ahead of the analog TX
+  path: it passes at full attenuation, verified 2026-10-04
+- the `probe` step reads dmesg, so after very long uptimes the ring buffer may
+  have dropped the probe lines; run it after a boot for a meaningful result
+- baseline on 2026-10-04: 2000157 Hz against a DDS readback of 2000186 Hz,
+  0.250 FS, SNR 57 to 58 dB, about 19 s per run
+- offline checks of the tone analysis: dropped samples give an SNR near 0 dB,
+  swapped I/Q a negative frequency, sparse bit errors an SNR near 17 dB
+
+Use it:
+
+- after every `make bundle` deployed to the card, before relying on the new
+  image
+- for each boot of the ten-cold-boot run (PLT-04), with `--wait` and `--log`
+- before and after any kernel, device tree or bitstream change, including
+  every Phase 1 static shell build
+- when the board behaves oddly, to separate LVDS (`prbs`) from DMA and
+  packing (`loopback`) faults
+
+Cold-boot run, one power cycle per iteration:
+
+    make smoke SMOKE_ARGS="--wait 180 --log build/cold-boot.jsonl"
+
+The `uptime_s` field in each record confirms the board really rebooted.
+
 ## Planned
 
-- `tools/smoke-test.sh`: run the on-board checks above over SSH and report pass
-  or fail per step
 - ten-cold-boot run for the Phase 0 exit criterion
 - simulation testbenches for the static shell stream gate and `null-v1`

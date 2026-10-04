@@ -34,7 +34,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `hw/ip/` | custom RTL (static shell and reconfigurable modules), upcoming |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
-| `tools/` | fetch, boot packaging, manifest, SD backup and Vivado report scripts |
+| `tools/` | fetch, boot packaging, manifest, SD backup, smoke test and Vivado report scripts |
 | `third_party/` | ADI HDL and Linux submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, boot chain, build, verification, bring-up log |
 

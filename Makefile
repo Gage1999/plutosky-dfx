@@ -38,7 +38,7 @@ KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH)
 KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE)
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig reports backup clean distclean help
+	check-dts check-defconfig reports backup smoke clean distclean help
 
 all: bundle
 
@@ -52,6 +52,7 @@ help:
 	@echo "check      device tree round trip and defconfig drift checks"
 	@echo "reports    Vivado utilization and timing reports into build/hw/reports"
 	@echo "backup     snapshot the board's SD FAT partition (read only)"
+	@echo "smoke      run the on-board checks over SSH, pass or fail per step"
 
 fetch: $(BUILD)/.fetched
 
@@ -145,6 +146,9 @@ reports:
 
 backup:
 	tools/backup-pluto-sd.py
+
+smoke:
+	tools/smoke-test.py $(SMOKE_ARGS)
 
 clean:
 	rm -rf $(BUILD)/hw $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(SD_DIR)
