@@ -3,6 +3,30 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-10-05: first make flash deployment
+
+`make bundle` at `c0b25f9` re-ran Vivado because `system_bd.tcl` and
+`system_ps_bd.tcl` were newer than the bitstream; both differ from the
+deployed sources only in comments.
+
+| Artifact | Result |
+|---|---|
+| Timing | WNS +0.292 ns, WHS +0.045 ns, as before |
+| `system_top.bit` | SHA-256 `cf0be800...` against `875c538d...`; only the `.bit` header date differs, which bootgen drops |
+| Bundle files | all byte identical to the `fc794f6` deployment: `BOOT.bin` `e66c18d8...`, kernel `71d150ec...`, device tree `9109b807...`, `uEnv.txt` `b8ba4a0a...` |
+
+`make flash` then replaced the card contents, its first use on hardware.  The
+pre-flash snapshot `20261005T035616Z` verified.  Every boot file was unchanged;
+the flash deleted `uImage-6.1-dfx2` and a `System Volume Information`
+directory and added `manifest.json`.  The final read-only check found exactly
+the bundle on the card.
+
+Verified after a warm `reboot`: `make smoke` passes all four steps.  A warm
+reboot does not reset the AD9363, so this adds no cold boot to PLT-04; the boot
+files are the ones that passed the ten cold boots.
+
+This is the Linaro GCC 7.3 baseline ahead of the kernel toolchain change.
+
 ## 2026-10-04: ten cold boots, Phase 0 complete
 
 PLT-04 run on the 2026-10-04 bundle (`fc794f6`): ten consecutive power
