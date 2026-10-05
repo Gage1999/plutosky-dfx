@@ -17,8 +17,9 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-HOST = os.environ.get("PLUTO_HOST", "pluto")
-BACKUP_DIR = Path(os.environ.get("BACKUP_DIR", ROOT / "backups"))
+# make exports unset variables as empty strings, so empty means unset
+HOST = os.environ.get("PLUTO_HOST") or "pluto"
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR") or ROOT / "backups")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HOST]
 CARD_DEVICE = "/dev/mmcblk0p1"
 AUTO_MOUNT_POINT = "/tmp/pluto-sd-backup"

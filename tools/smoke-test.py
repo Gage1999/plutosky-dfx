@@ -20,7 +20,8 @@ import sys
 import time
 
 
-HOST = os.environ.get("PLUTO_HOST", "pluto")
+# make exports unset variables as empty strings, so empty means unset
+HOST = os.environ.get("PLUTO_HOST") or "pluto"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HOST]
 # busybox on the board has no timeout, so a hung DMA read is bounded here
 COMMAND_TIMEOUT = 60
