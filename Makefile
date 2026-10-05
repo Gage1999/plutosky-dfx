@@ -46,7 +46,7 @@ KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH)
 KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE)
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig reports backup smoke clean distclean help FORCE
+	check-dts check-defconfig reports backup flash smoke clean distclean help FORCE
 
 all: bundle
 
@@ -64,6 +64,7 @@ help:
 	@echo "check-defconfig  committed defconfig is stable under olddefconfig"
 	@echo "reports          Vivado utilization and timing reports into build/hw/reports"
 	@echo "backup           snapshot the board's SD FAT partition (read only)"
+	@echo "flash            back up, then replace the SD card contents with build/sd"
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
@@ -167,6 +168,10 @@ reports:
 
 backup:
 	tools/backup-pluto-sd.py
+
+# deliberately not dependent on bundle: it flashes what make bundle last built
+flash:
+	tools/flash-pluto-sd.py $(FLASH_ARGS)
 
 smoke:
 	tools/smoke-test.py $(SMOKE_ARGS)

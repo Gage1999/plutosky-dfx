@@ -90,7 +90,10 @@ def inventory(mount):
 
 
 def snapshot_card(mounts, mount):
-    """Archive the card mounted at mount into a new verified snapshot directory."""
+    """Archive the card mounted at mount into a new verified snapshot directory.
+
+    Returns the snapshot directory; raises unless the archive is verified.
+    """
     before = inventory(mount)
     if "./uEnv.txt" not in before:
         raise RuntimeError("No uEnv.txt on the card; inspect it before archiving")
@@ -144,12 +147,14 @@ def snapshot_card(mounts, mount):
     (snapshot / "STATUS").write_text("VERIFIED: archive and before/after remote hashes match\n")
     print(f"VERIFIED: {len(before)} files, {len(required)} selected by uEnv.txt; "
           f"{archive.stat().st_size} archive bytes")
+    return snapshot
 
 
 def main():
+    """Take one verified snapshot of the card and return its directory."""
     mounts, mount, mounted_here = mount_card()
     try:
-        snapshot_card(mounts, mount)
+        return snapshot_card(mounts, mount)
     finally:
         # only undo a mount this run made; a card mounted by hand stays mounted
         if mounted_here:
