@@ -15,15 +15,34 @@ The board fits an `xc7z020clg400-2`.  Evidence, strongest first:
 | The vendor XDC constrains pins U18, U19, V18, N18 | clg225 is a 15x15 grid (rows A-R, columns 1-15) so those pins cannot exist; clg400 is 20x20 |
 | Vivado reports 53200 LUTs, 106400 FF, 140 BRAM, 125 IOB | 7z020 values; a 7z010 would be 17600 / 35200 / 60 |
 | JTAG `get_hw_devices` returns `xc7z020_1` | IDCODE 0x23727093 |
+| Package top marking `XC7Z020` over `CLG400ABX2529` | read 2026-10-05; device and package as above, date code 2025 week 29 |
 | `PART="xc7z020clg400-2"` | `sysdef.xml` inside the vendor `system_top.xsa` |
+| Vendor block diagram names `XC7Z020-2CLG400I` | "Functional framework" image on the vendor product page |
 | The vendor bitstream programs successfully | configuration logic rejects an IDCODE mismatch |
 
 Package geometry was checked against the BSDL files shipped with Vivado.
 
-The `-2` speed grade is the weakest link.  It comes only from the vendor XSA,
-and speed grade is a binning attribute that cannot be read over JTAG.  If the
-fitted part were `-1`, timing analysis would be optimistic, and the design
-closes with only 0.29 ns of slack.
+The `-2` speed grade is the weakest link.  Both sources for it are vendor
+statements, and the same product page also names the wrong RF chip (AD9361).
+The fitted part cannot confirm it:
+
+- speed grade is a binning attribute; `-1` and `-2` share one JTAG IDCODE
+- AMD dropped the speed and temperature line from the Zynq-7000 top marking
+  in 2017 (XCN16014); it is now readable only through the 2D barcode lookup
+- the `I` suffix is the industrial temperature range; Vivado uses the same
+  `-2` timing models for every temperature grade
+
+If the fitted part were `-1`, timing analysis would be optimistic.  Re-timing
+the deployed routed design with `-1` models on 2026-10-05:
+
+| Clock | WNS at `-2` | WNS at `-1` | Failing endpoints at `-1` |
+|---|---|---|---|
+| `clk_fpga_0`, 100 MHz | +0.841 ns | -1.013 ns | 26 |
+| `rx_clk`, 4 ns constraint | +0.292 ns | -0.475 ns | 85 |
+
+The `clk_fpga_0` failures are one `axi_ad9361` path, `up_wdata` to the DAC
+`up_timer`, with 85 % of its delay in routing.  `rx_clk` is constrained at the
+interface maximum; at 30.72 MSPS in 2R2T the interface clock is about 123 MHz.
 
 Do not copy the part from ADI upstream: `projects/pluto/system_project.tcl`
 targets `xc7z010clg225-1`, a different die, package and speed grade.
@@ -45,6 +64,55 @@ AD9361, AD9363 and AD9364.  The vendor sells SKUs with either chip.
 The driver can tune outside that range.  FM broadcast reception at 88 to 108
 MHz has worked on this board, which shows useful operation there but not
 datasheet-grade performance.
+
+### TX state at boot
+
+Version 1 is receive only, but the TX chain is not off.  State after a cold
+boot with the current device tree:
+
+| Item | State | Set by |
+|---|---|---|
+| ENSM | `fdd`, so the TX chain stays powered | `adi,frequency-division-duplex-mode-enable` |
+| TX LO | 2400 MHz, powered | driver default; nothing powers it down yet |
+| TX attenuation | 89.75 dB on both outputs, the driver maximum | `adi,tx-attenuation-mdB` |
+| TX1 DDS | silent | `adi,axi-dds-default-scale = <0x00>` |
+
+The LO leaks at that attenuation; output power has not been measured.
+Powering the LO down at boot is open under RAD-05.  See `bring-up-log.md`,
+2026-10-04.
+
+### TX power amplifier variant
+
+The vendor sells the board with and without a TX power amplifier.  Its block
+diagram places a PA after the balun on TX1 and TX2, none on RX.  This board is
+believed to be the variant without the PA; not yet confirmed.  A PA board has
+extra parts between the RFIC and the TX SMA connectors that the RX paths lack.
+
+| Vendor measurement at 2.4 GHz | Maximum output |
+|---|---|
+| With PA | 18 dBm |
+| PA bypassed | 7.1 dBm |
+| ADALM-PLUTO, for reference | 4.9 dBm |
+
+On a PA board the LO leakage above sees about 11 dB more gain.  How the PA is
+enabled or bypassed is not documented; the header's `PTT OUT (5V)` pin is a
+likely related control.
+
+Linux cannot tell whether a PA is fitted.  Read-only checks on 2026-10-05
+found nothing configured to control one:
+
+| Possible control | State |
+|---|---|
+| Device tree | no PA, PTT or GPO entries |
+| Linux GPIO | only `led0` and the AD9363 `reset` claimed |
+| Vendor init scripts | nothing PA related |
+| AD9363 GPO pins | unconfigured: no manual mode, none slaved to TX |
+| AD9363 AuxDACs | both disabled; the 306 mV readback is the driver floor, not an output |
+
+A PA wired to a fixed supply with no enable would look the same, so only
+inspecting the TX paths settles it.  An over-the-air or cabled TX-to-RX
+comparison cannot resolve 11 dB against RX gain calibration error, and a
+cabled test needs at least 30 dB of attenuation.
 
 ## Lineage
 
@@ -206,7 +274,7 @@ First build, 2026-09-07, Vivado 2023.2:
 
 | Metric | Value |
 |---|---|
-| Timing | met, WNS +0.293 ns, TNS 0.000, WHS +0.045 ns |
+| Timing | met, WNS +0.292 ns, TNS 0.000, WHS +0.045 ns |
 | Slice LUTs | 11658 / 53200 (21.9%) |
 | Slice registers | 19908 / 106400 (18.7%) |
 | Block RAM | 8.5 / 140 (6.1%) |
@@ -268,6 +336,9 @@ The DEBUG USB-C port carries JTAG and the PS console on one FT2232HL: channel A
 is JTAG, channel B is UART1 at 115200 8N1.  The other USB-C port is the PS USB
 OTG gadget providing the RNDIS network.
 
+Either USB-C port powers the board on its own.  The vendor diagram also shows a
+`5V IN/OUT` pin on the expansion header; it has not been tried as an input.
+
 The FT2232HL reports `Manufacturer: Digilent`, so Vivado's shipped cable udev
 rules match with no custom rule.  Install the cable drivers before plugging in,
 since udev rules apply only at device-add time.  When `hw_server` opens the
@@ -279,9 +350,12 @@ ARM debug port, which cannot accept a bitstream.
 
 ## Open items
 
-- Speed grade `-2` is unverified and margin is 0.29 ns.  The design has run on
-  hardware at 30.72 MSPS with a bit-exact PN check, which is evidence but not a
-  temperature or voltage margin test.
+- Speed grade `-2` is vendor stated, not verified, and margin is 0.29 ns; the
+  current routing fails at `-1` (see "Target part").  Implementing for `-1`
+  would hold on either grade.  The design has run on hardware at 30.72 MSPS
+  with a bit-exact PN check, which is evidence but not a temperature or
+  voltage margin test.
+- PA variant of this board not confirmed; see "TX power amplifier variant".
 - `Performance_Explore` has no effect: `system_project.tcl` sets it after
   `adi_project_run` has already launched the runs.  Moving the line before
   `adi_project_run` changes the bitstream, so it is a separate, verified change.
@@ -293,3 +367,4 @@ ARM debug port, which cannot accept a bitstream.
   tree works; a generated one would carry node coverage and interrupt numbering
   by construction.
 - `axi_sysid` not yet added back; planned for Phase 1.
+- TX LO stays powered after boot; see "TX state at boot".

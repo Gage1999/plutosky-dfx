@@ -39,7 +39,8 @@ lists them.
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig` |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
-| `make bundle` | `build/sd/` | the five SD files plus `uEnv.txt` and `manifest.json` |
+| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE` |
+| `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make reports` | `build/hw/reports/` | utilization and timing from the built project |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
@@ -48,7 +49,15 @@ lists them.
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
 expects; all of it is gitignored.  `make bitstream` always defers to ADI's
 make, which decides what to rebuild.  Other targets rebuild only when their
-inputs change.
+inputs change:
+
+- `boot` and `bundle` re-run ADI's make when a file in `hw/plutosky/` or the
+  `third_party/adi-hdl` pin is newer than `build/hw/system_top.bit`
+- `kernel` rebuilds when the defconfig or the `third_party/adi-linux` pin
+  changes
+- `uenv` regenerates on every run, so `KERNEL_IMAGE` and `DTB_IMAGE` given on
+  the command line take effect, but the file is replaced only when its content
+  changes
 
 `build/sd/manifest.json` records the SHA-256 of each bundle file and of the
 bitstream, plus the repo and submodule revisions, so a card traces back to its

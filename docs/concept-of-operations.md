@@ -49,7 +49,8 @@ continue while boot firmware is changing and doubles as an API contract test.
 ### Deployed
 
 - the board is powered and boots unattended from its SD card
-- the laptop connects to the OTG USB-C port; the link is USB RNDIS only
+- the laptop connects to the OTG USB-C port, which also powers the board;
+  the link is USB RNDIS only
 - the laptop opens the UI in a browser by a friendly name (see "Board
   naming"); nothing else is required on it
 - no login or pairing step: plugged in, it works
@@ -342,13 +343,18 @@ laptop configuration.
 | Fallback | the fixed board address on the RNDIS link, kept working |
 | Development | unchanged: the build host proxies to the fixed address |
 
-Feasibility is unverified: it needs an mDNS responder in the root filesystem,
-an address the laptop obtains without setup on the RNDIS link, and laptop
-operating systems that bring up the USB network.  On Ubuntu the kernel
-handles RNDIS and the desktop is expected to resolve `.local` names; confirm
-on the target laptop.  Check what the vendor
-ramdisk provides before committing; a root filesystem built from source
-(see S9) would make this straightforward.
+Feasibility needs three things, all confirmed 2026-10-05 with the vendor
+ramdisk:
+
+| Need | State |
+|---|---|
+| mDNS responder on the board | present: `avahi-daemon` announces `pluto.local` and `_iio._tcp`; a unicast query from the build host returns the board's fixed RNDIS address |
+| Laptop address with no setup | present: `udhcpd` on `usb0` leases one fixed address, a pool of one |
+| Laptop resolves `.local` over the USB link | confirmed: `ping pluto.local` from the Ubuntu laptop on the OTG port answers, with no laptop configuration |
+
+The vendor name is `pluto`; a custom `<board-name>` needs the hostname changed,
+which the RAM root filesystem does not keep across reboots until a root
+filesystem built from source (see S9) packages it.
 
 ## Provisional limits
 
@@ -384,7 +390,5 @@ Download before power-off.
 
 ## Open questions
 
-- whether the vendor ramdisk can serve the friendly name, or whether it waits
-  for a root filesystem built from source
 - whether Windows support is ever added, and what its RNDIS and mDNS behavior
   requires

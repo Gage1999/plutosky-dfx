@@ -107,7 +107,7 @@ options add about 14 KB.
 ## Device tree
 
 `sw/devicetree/plutosky.dts` is the vendor `devicetree.dtb` decompiled, plus
-four edited lines.  No vendor DTS source exists.
+five edited lines.  No vendor DTS source exists.
 
 | File | Role |
 |---|---|

@@ -123,7 +123,7 @@ synthetic data and doubles as an API contract test.
 
 JSON on the control plane, binary WebSocket payloads for sample-derived data.
 The browser receives FFT rows, audio or bounded IQ captures, never raw
-AD9361-rate samples, which protects DDR, the ARM CPU and network bandwidth.
+AD936x-rate samples, which protects DDR, the ARM CPU and network bandwidth.
 The service validates RF settings, RM parameters, capture limits and profile
 names; the browser never supplies a filesystem path to a partial bitstream.
 
@@ -145,8 +145,9 @@ Every runtime artifact traces to one Vivado implementation.  A build emits a
 manifest pairing board and part, static design build ID, static full bitstream
 hash, RM ID and version, partial bitstream hash, overlay hash and ABI version.
 The static shell reports its build ID through `axi_sysid`.  The service loads
-only a bundle whose static build ID matches the booted static shell, which prevents the bitstream and device tree mismatch class already seen
-on this board.  `make bundle` already writes a first manifest for the static
+only a bundle whose static build ID matches the booted static shell, which
+prevents the bitstream and device tree mismatch class already seen on this
+board.  `make bundle` already writes a first manifest for the static
 image (see `build.md`).
 
 ## Phased plan

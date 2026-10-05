@@ -71,7 +71,7 @@ Out of scope for version 1:
 | BLD-06 | The build shall fail if the packaged `BOOT.bin` header does not carry the expected `fsbl_length` | 0 | T | met: `tools/make-boot.sh` |
 | BLD-07 | The pristine vendor device tree decompilation shall recompile to the vendor DTB byte for byte | 0 | T | met: `make check-dts` |
 | BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |
-| BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.293 ns |
+| BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.292 ns |
 | BLD-10 | Machine-specific paths and hosts shall come from `.env`, which is not committed | 0 | I | met |
 | BLD-11 | The device service shall be cross-compiled with the toolchain matching the root filesystem's C library, independent of the kernel toolchain | 2 | I | open |
 
@@ -192,7 +192,7 @@ Scenario S2.
 | NET-04 | In development the only remote path shall be an authenticated private VPN to the build host | 2 | I | open |
 | NET-05 | The build host shall publish the UI dev server on the VPN only, over HTTPS, proxying `/api` and `/ws` to the board | 2 | D | open |
 | NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | open |
-| NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | open: feasibility unverified |
+| NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; a source-built root filesystem must keep the responder |
 
 ## Operations and maintenance (OPS)
 
@@ -242,8 +242,9 @@ documents.
 | Output frame header format | RM-02, SVC-04 | Phase 1 design |
 | IQ capture file format and sample width | IQ-03 | Phase 4 design |
 | Drop and latency acceptance limits, long-run duration | PRF-02, PRF-03 | Phase 3 measurements |
-| mDNS feasibility in the vendor ramdisk or a source-built root filesystem | NET-07 | Phase 2 or 5 |
+| Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
+| TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |
 
 ## Traceability: scenarios
 

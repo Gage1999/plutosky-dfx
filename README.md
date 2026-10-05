@@ -45,7 +45,7 @@ Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
 
     git clone --recurse-submodules <repo-url>
     cd plutosky-dfx
-    cp .env.example .env        # set VIVADO_SETTINGS and MKIMAGE
+    cp .env.example .env        # set VIVADO_SETTINGS, MKIMAGE, PLUTO_HOST, BACKUP_DIR
     make fetch                  # pinned vendor files and toolchain, hash checked
     make bitstream              # about 30 minutes on a 4-core host
     make bundle                 # BOOT.bin, kernel, DTB, uEnv.txt, manifest in build/sd
