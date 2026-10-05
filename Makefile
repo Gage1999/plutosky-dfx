@@ -24,12 +24,20 @@ CROSS_COMPILE := $(BUILD)/toolchain/$(TOOLCHAIN_NAME)/bin/arm-linux-gnueabihf-
 HDL_PROJECT := $(REPO_ROOT)/hw/plutosky
 BITSTREAM := $(BUILD)/hw/system_top.bit
 XSA := $(BUILD)/hw/system_top.xsa
+HW_SOURCES := $(wildcard $(HDL_PROJECT)/*.tcl $(HDL_PROJECT)/*.v $(HDL_PROJECT)/*.xdc) \
+	$(HDL_PROJECT)/Makefile
+
+# a submodule's HEAD file is rewritten on checkout, so it keys rebuilds to the pinned commit
+submodule_head = $(shell git -C $(1) rev-parse --absolute-git-dir 2>/dev/null)/HEAD
+ADI_HDL_HEAD := $(call submodule_head,$(ADI_HDL_DIR))
+LINUX_HEAD := $(call submodule_head,$(LINUX_SRC))
 
 KERNEL_OUT := $(BUILD)/linux
 KERNEL_IMAGE ?= uImage-plutosky
 KERNEL_TITLE ?= Linux 6.1 PlutoSky DFX
 DTB_IMAGE ?= devicetree-plutosky.dtb
 SD_DIR := $(BUILD)/sd
+UENV := $(BUILD)/uenv/uEnv.txt
 
 # pin every kernel build stamp to the source commit so rebuilds are reproducible
 SOURCE_DATE_EPOCH := $(shell git -C $(LINUX_SRC) log -1 --format=%ct 2>/dev/null)
@@ -38,21 +46,27 @@ KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH)
 KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE)
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig reports backup smoke clean distclean help
+	check-dts check-defconfig reports backup smoke clean distclean help FORCE
 
 all: bundle
 
 help:
-	@echo "fetch      download and verify pinned vendor files and toolchain"
-	@echo "bitstream  build the Vivado project, copy .bit and .xsa to build/hw"
-	@echo "boot       package BOOT.bin (vendor FSBL + bitstream + vendor U-Boot)"
-	@echo "kernel     build the Linux uImage from sw/linux/plutosky_dfx_defconfig"
-	@echo "dtb        compile sw/devicetree/plutosky.dts"
-	@echo "bundle     assemble the SD card file set and manifest in build/sd"
-	@echo "check      device tree round trip and defconfig drift checks"
-	@echo "reports    Vivado utilization and timing reports into build/hw/reports"
-	@echo "backup     snapshot the board's SD FAT partition (read only)"
-	@echo "smoke      run the on-board checks over SSH, pass or fail per step"
+	@echo "fetch            download and verify pinned vendor files and toolchain"
+	@echo "toolchain        extract the pinned cross toolchain into build/toolchain"
+	@echo "bitstream        build the Vivado project, copy .bit and .xsa to build/hw"
+	@echo "boot             package BOOT.bin (vendor FSBL + bitstream + vendor U-Boot)"
+	@echo "kernel           build the Linux uImage from sw/linux/plutosky_dfx_defconfig"
+	@echo "dtb              compile sw/devicetree/plutosky.dts"
+	@echo "uenv             generate uEnv.txt selecting KERNEL_IMAGE and DTB_IMAGE"
+	@echo "bundle           assemble the SD card file set and manifest in build/sd"
+	@echo "check            check-dts and check-defconfig"
+	@echo "check-dts        vendor device tree round trip, then diff against plutosky.dts"
+	@echo "check-defconfig  committed defconfig is stable under olddefconfig"
+	@echo "reports          Vivado utilization and timing reports into build/hw/reports"
+	@echo "backup           snapshot the board's SD FAT partition (read only)"
+	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
+	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
+	@echo "distclean        remove build/ and the Vivado project output"
 
 fetch: $(BUILD)/.fetched
 
@@ -80,7 +94,8 @@ bitstream:
 	cp $(HDL_PROJECT)/plutosky.runs/impl_1/system_top.bit $(BITSTREAM)
 	cp $(HDL_PROJECT)/plutosky.sdk/system_top.xsa $(XSA)
 
-$(BITSTREAM):
+# an edit under hw/ or a new ADI HDL pin re-runs ADI's make, which decides what to rebuild
+$(BITSTREAM): $(HW_SOURCES) $(ADI_HDL_HEAD)
 	$(MAKE) bitstream
 
 boot: $(BUILD)/boot/BOOT.bin
@@ -91,7 +106,8 @@ $(BUILD)/boot/BOOT.bin: $(BITSTREAM) $(BUILD)/toolchain/.extracted tools/make-bo
 
 kernel: $(BUILD)/kernel/$(KERNEL_IMAGE)
 
-$(BUILD)/kernel/$(KERNEL_IMAGE): sw/linux/plutosky_dfx_defconfig $(BUILD)/toolchain/.extracted
+$(BUILD)/kernel/$(KERNEL_IMAGE): sw/linux/plutosky_dfx_defconfig $(BUILD)/toolchain/.extracted \
+		$(LINUX_HEAD)
 	mkdir -p $(KERNEL_OUT) $(BUILD)/kernel
 	cp sw/linux/plutosky_dfx_defconfig $(KERNEL_OUT)/.config
 	$(KERNEL_MAKE) olddefconfig
@@ -108,17 +124,22 @@ $(BUILD)/dt/$(DTB_IMAGE): sw/devicetree/plutosky.dts
 	mkdir -p $(BUILD)/dt
 	dtc -q -I dts -O dtb -o $@ $<
 
-uenv: $(BUILD)/sd/uEnv.txt
+uenv: $(UENV)
 
-$(BUILD)/sd/uEnv.txt: $(BUILD)/.fetched
-	mkdir -p $(SD_DIR)
+# regenerated every run because KERNEL_IMAGE and DTB_IMAGE can change on the command
+# line; replaced only when the content differs, so its timestamp tracks real changes
+$(UENV): $(BUILD)/.fetched FORCE
+	mkdir -p $(@D)
 	sed -e 's/^kernel_image=.*/kernel_image=$(KERNEL_IMAGE)/' \
 		-e 's/^devicetree_image=.*/devicetree_image=$(DTB_IMAGE)/' \
-		$(DOWNLOADS)/vendor/uEnv.txt > $@
+		$(DOWNLOADS)/vendor/uEnv.txt > $@.new
+	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
+# emptied first: the manifest hashes every file present, so leftovers would be listed
 bundle: boot kernel dtb uenv
+	rm -rf $(SD_DIR) && mkdir -p $(SD_DIR)
 	cp $(BUILD)/boot/BOOT.bin $(BUILD)/kernel/$(KERNEL_IMAGE) $(BUILD)/dt/$(DTB_IMAGE) \
-		$(DOWNLOADS)/vendor/uramdisk.image.gz $(SD_DIR)/
+		$(DOWNLOADS)/vendor/uramdisk.image.gz $(UENV) $(SD_DIR)/
 	tools/write-manifest.py $(SD_DIR) $(BITSTREAM)
 
 check: check-dts check-defconfig
@@ -151,8 +172,10 @@ smoke:
 	tools/smoke-test.py $(SMOKE_ARGS)
 
 clean:
-	rm -rf $(BUILD)/hw $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(SD_DIR)
+	rm -rf $(BUILD)/hw $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)
 	-$(VIVADO_ENV) $(MAKE) -C $(HDL_PROJECT) clean
+
+FORCE:
