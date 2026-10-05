@@ -198,8 +198,8 @@ Scenario S2.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| OPS-01 | Boot files (`BOOT.bin`, kernel, device tree, `uEnv.txt`) shall be replaced together as one bundle, never one file alone | 0 | I | met: procedure S10 |
-| OPS-02 | A boot-file change shall be preceded by a read-only SD snapshot and made with the console attached | 0 | I | met: `make backup` |
+| OPS-01 | Boot files (`BOOT.bin`, kernel, device tree, `uEnv.txt`) shall be replaced together as one bundle, never one file alone | 0 | I | met: procedure S10, `make flash` |
+| OPS-02 | A boot-file change shall be preceded by a read-only SD snapshot and made with the console attached | 0 | I | met: `make flash` snapshots first; console per S10 |
 | OPS-03 | The project device tree shall deploy under its own filename and never overwrite the vendor `devicetree.dtb` | 0 | I | met |
 | OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
 | OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | open |

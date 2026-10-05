@@ -141,9 +141,8 @@ may take over as the boot module; the state table then changes accordingly.
 
 Power removal is destructive only to a mode selection: PL configuration is
 volatile and the FSBL restores the boot design on every reset, so the board
-always comes back to BOOTING with nothing to repair.  Do not remove power while
-U-Boot is running; it writes its environment file to the SD card on every
-normal boot.
+always comes back to BOOTING with nothing to repair.  The SD card is written
+only while `make flash` runs; do not remove power then.
 
 ## Operational scenarios
 
@@ -310,14 +309,12 @@ root filesystem that packages it exists; until then redeploy after every boot.
 
 Applies to maintainers.
 
-1. Take a snapshot of the SD card first (`tools/backup-pluto-sd.py`, or
-   `make backup`).
-2. Build the bundle (`make bundle`) and check its manifest.
-3. Replace `BOOT.bin`, kernel, device tree and `uEnv.txt` together, never one
-   file alone: bitstream, kernel and device tree must match.
-4. Boot with the console attached and run the on-board checks in
-   `verification.md`.
-5. To roll back, restore the snapshot on another machine; a bad `BOOT.bin`
+1. Commit, then build the bundle (`make bundle`).
+2. Run `make flash`: it snapshots the card, shows the changes, and on `yes`
+   replaces the whole card with the bundle, so bitstream, kernel and device
+   tree always change together.  See "Flashing the SD card" in `build.md`.
+3. Reboot with the console attached and run `make smoke`.
+4. To roll back, restore the snapshot on another machine; a bad `BOOT.bin`
    leaves no U-Boot prompt but the card stays rewritable.
 
 ## Constraints on operation

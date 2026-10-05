@@ -26,9 +26,13 @@ U-Boot environment on this board: `bootcmd=run $modeboot`, `modeboot=sdboot`.
 A QSPI fallback exists (`run qspiboot_verbose` reads a FIT image at offset
 0x200000 of a 16 MiB W25Q128BV), but nothing in this project writes QSPI.
 
-U-Boot writes `uboot.env` to the FAT partition on every normal boot, so the
-card is mutable while booting.  Do not remove power while U-Boot runs; an
-interrupted write is the suspected cause of one wedged SD controller.
+U-Boot only reads the card: it imports `uEnv.txt` and saves no environment
+there.  No snapshot has held a `uboot.env`, and 19 logged boots show
+`Importing environment from SD` with no save.  The vendor ramdisk's
+`fw_env.config` places the environment in QSPI `mtd1`.  The card is written
+only by `make flash`.  The one wedged SD controller followed hard resets during
+recovery (see `hardware-design.md`); an interrupted U-Boot write, once
+suspected, does not fit this evidence.
 
 ## BOOT.bin
 

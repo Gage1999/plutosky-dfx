@@ -27,8 +27,8 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup` and `make smoke` |
-| `BACKUP_DIR` | where `make backup` writes SD snapshots |
+| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash` and `make smoke` |
+| `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 
 ## Targets
 
@@ -44,6 +44,7 @@ lists them.
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make reports` | `build/hw/reports/` | utilization and timing from the built project |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
+| `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
@@ -62,6 +63,28 @@ inputs change:
 `build/sd/manifest.json` records the SHA-256 of each bundle file and of the
 bitstream, plus the repo and submodule revisions, so a card traces back to its
 sources.
+
+## Flashing the SD card
+
+`make flash` (`tools/flash-pluto-sd.py`) writes the last `make bundle` output
+to the card over SSH.  It does not rebuild and does not reboot.
+
+1. Refuse unless `build/sd` matches its manifest, `uEnv.txt` selects only
+   bundle files, and the manifest names the current clean revision
+2. Take a verified snapshot, as `make backup`
+3. List what will be deleted, replaced and added; continue only on `yes`
+4. Mount the card read-write, upload every file as `<name>.new`, then re-read
+   each from the card with the page cache dropped and compare hashes
+5. Rename the staged files into place, `uEnv.txt` then `BOOT.bin` last, and
+   delete everything else on the card
+6. Remount read-only and require the card to hold exactly the bundle plus
+   `manifest.json`
+
+The card must not already be mounted.  `--yes` (`FLASH_ARGS=--yes`) skips the
+prompt.  A cut between steps 4 and 5 leaves the old files bootable; a cut
+during step 5 can pair the new kernel and tree with the old bitstream until
+the rename finishes.  After a failure, do not reboot: rerun `make flash` or
+restore the snapshot.
 
 ## Reproducibility
 
