@@ -3,6 +3,30 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-10-10: GCC 13.3 kernel deployed, warm boot verified
+
+`make flash` wrote the bundle from `1025e23`, the first kernel built with Arm
+GNU Toolchain 13.3.rel1 (see `build.md`).  Pre-flash snapshot
+`20261010T024249Z-jru93tjx` verified.  Only `uImage-plutosky` (`f88d7832...`)
+and `manifest.json` changed; `BOOT.bin`, device tree, `uEnv.txt` and ramdisk
+were byte identical.
+
+Warm `reboot` over SSH with the console logged from the build host:
+
+| Check | Result |
+|---|---|
+| `/proc/version` | `arm-none-linux-gnueabihf-gcc (Arm GNU Toolchain 13.3.Rel1 ...) 13.3.1` |
+| `make smoke` at 19 s uptime | PASS: 4 IIO devices, PRBS 4/4, loopback 2000156 Hz SNR 58.2 dB, DFX 3/3 |
+| DFX interfaces | `fpga0`, `region0`, ConfigFS overlays directory present |
+| TX attenuation | -89.75 dB on both channels |
+| Console and dmesg | `AD936x Rev 0 successfully initialized`, both `cf_axi` cores; no oops, panic, warning or deferred probe |
+
+`uname -v` matches the Linaro kernel because the build stamp is pinned to the
+source commit; only `/proc/version` names the compiler.
+
+Not yet done: ten cold boots for PLT-04 on this kernel binary.  PLT-04 stays
+met on the Linaro 7.3 kernel until they pass.
+
 ## 2026-10-05: first make flash deployment
 
 `make bundle` at `c0b25f9` re-ran Vivado because `system_bd.tcl` and

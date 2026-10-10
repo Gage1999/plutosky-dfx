@@ -149,8 +149,8 @@ New compiler warnings, none in this board's data path:
 
 Modules built later must use the same compiler and flags as the kernel.
 
-Not yet verified on hardware: the deployed card still runs the Linaro 7.3
-kernel `71d150ec...`.
+Deployed 2026-10-10 and passing `make smoke` after a warm boot; the ten cold
+boots for PLT-04 are still to run.  See `bring-up-log.md`.
 
 ## Adding sources and IP
 
