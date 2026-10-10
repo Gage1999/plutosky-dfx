@@ -63,8 +63,8 @@ another machine.  Keep the previous `BOOT.bin` available before replacing it.
 
 Source: ADI Linux at `v6.1-23073-gf3da30df6004`, pinned as
 `third_party/adi-linux`.  Built out of tree so the submodule stays clean.
-Toolchain: Linaro GCC 7.3.1 2018.05, the external toolchain ADI's buildroot
-selects.
+Toolchain: Arm GNU Toolchain 13.3.rel1 (GCC 13.3), chosen so no checkout path
+is compiled into the image (see `build.md`).
 
 The complete configuration is `sw/linux/plutosky_dfx_defconfig`, a
 `savedefconfig` output.  A savedefconfig file is itself a valid minimal

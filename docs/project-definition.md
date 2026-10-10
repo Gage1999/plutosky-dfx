@@ -131,7 +131,7 @@ names; the browser never supplies a filesystem path to a partial bitstream.
 
 - cross-compiled on the build host with the pinned Linaro GCC 7.3 toolchain,
   which matches the vendor ramdisk's C library
-- the kernel toolchain may change independently (see `build.md`); the service
+- the kernel uses Arm GCC 13.3 instead (see `build.md`); the service
   follows the root filesystem's toolchain, not the kernel's
 - deployed with a script over SSH, which also installs the UI bundle so the
   board-served path is exercised through the build host

@@ -5,5 +5,8 @@
 07d83b2719af18d002648b065c37980ddd8ce16359c6f990f9b665b9bec3429d vendor/uEnv.txt https://raw.githubusercontent.com/OpenSourceSDRLab/PlutoSky_7020_AD936X_SDR/f09b7353a0578dda2c4b6b2d17e6b4b7d884bb38/firmware/SD%20Card%20Firmware/uEnv.txt
 914494b25c0c6e6745601e31026b171334ca03e7c1a5d09749eebbe0c115d72f vendor/uramdisk.image.gz https://raw.githubusercontent.com/OpenSourceSDRLab/PlutoSky_7020_AD936X_SDR/f09b7353a0578dda2c4b6b2d17e6b4b7d884bb38/firmware/SD%20Card%20Firmware/uramdisk.image.gz
 # Linaro GCC 7.3.1 2018.05, the external toolchain ADI buildroot selects; hash matches buildroot's own
+# kept for userspace built against the vendor ramdisk's C library
 # Arm hosts Linaro's legacy toolchains since releases.linaro.org was retired
 7248bf105d0d468887a9b8a7120bb281ac8ad0223d9cb3d00dc7c2d498485d91 toolchain/gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf.tar.xz https://developer.arm.com/-/cdn-downloads/permalink/legacy-linaro-gnu-toolchains/7.3-2018.05/gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf.tar.xz
+# Arm GNU Toolchain 13.3.rel1 for the kernel and BOOT.bin packaging; hash matches Arm's published .sha256asc
+560267bdecf966b7a48467d0af6c81a85b906ef7b0a9b9dd91f506184b940281 toolchain/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf.tar.xz

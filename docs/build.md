@@ -10,7 +10,8 @@ how reproducibility was verified.
 | ADI HDL | submodule `third_party/adi-hdl` at `065c8f186` | IP library builds inside it; ADI's `.gitignore` covers the output |
 | ADI Linux | submodule `third_party/adi-linux` at `v6.1-23073-gf3da30df6004` | built out of tree into `build/linux` |
 | Vendor `BOOT.bin`, `uramdisk.image.gz`, `uEnv.txt`, `devicetree.dtb` | SHA-256 in `third_party/downloads.lock` | OpenSourceSDRLab repository at a pinned commit |
-| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
+| Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
+| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | fetched but not used by any target yet; kept for userspace built against the vendor ramdisk's C library.  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
 | `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
 
@@ -111,18 +112,45 @@ build therefore left both unset, like the original.
 builds are identical: a forced relink reproduced `uImage-plutosky` SHA-256
 `71d150ec...` exactly.
 
-### Known limitation: checkout path in the kernel
+### Kernel toolchain: Linaro GCC 7.3 -> Arm GCC 13.3
 
-Linaro GCC 7.3 lacks `-fmacro-prefix-map`, which the kernel adds only when the
-compiler supports it (`third_party/adi-linux/Makefile`, `cc-option`).  Absolute
-source paths from `__FILE__` therefore end up in the image.  Consequences:
+The results above were measured with Linaro GCC 7.3.  That compiler lacks
+`-fmacro-prefix-map`, which the kernel adds only when the compiler supports it
+(`third_party/adi-linux/Makefile`, `cc-option`), so absolute source paths from
+`__FILE__` ended up in the image:
 
-- the kernel reproduces byte for byte only from the same checkout path
-- the build machine's checkout path ships inside the kernel
+- the kernel reproduced byte for byte only from the same checkout path
+- the build machine's checkout path shipped inside the kernel
 
-A GCC 8 or newer toolchain removes both.  It is deferred so the current kernel
-stays equivalent to the one verified on hardware; switching needs a new
-hardware verification pass.
+The kernel now builds with Arm GNU Toolchain 13.3.rel1, which supports the
+flag.  `make kernel` also passes `-ffile-prefix-map=<repo>/=` through
+`KCFLAGS` and `KAFLAGS`: without it the absolute paths in `vmlinux` debug info
+change the 20-byte ELF build-ID note, which is copied into `zImage`, so two
+checkouts differed in exactly those bytes.
+
+Checked on 2026-10-09 with a clean `make fetch kernel`:
+
+| Check | Result |
+|---|---|
+| Version banner | `arm-none-linux-gnueabihf-gcc (Arm GNU Toolchain 13.3.Rel1 (Build arm-13.24)) 13.3.1 20240614` |
+| Checkout path in `Image` and `vmlinux` | 0 occurrences; `Image` had 486 with Linaro 7.3 |
+| `uImage-plutosky` | SHA-256 `f88d7832...` (`zImage` `875dd208...`), replacing `71d150ec...` |
+| Second checkout at another path | byte identical `zImage` and `uImage-plutosky` |
+| `BOOT.bin` | still `e66c18d8...`: the new `objcopy` and `ld` wrap the FSBL identically |
+| `make check-defconfig` | passes, defconfig unchanged |
+
+New compiler warnings, none in this board's data path:
+
+| Location | Warning | Assessment |
+|---|---|---|
+| `arch/arm/include/asm/memory.h`, inlined into `setup_arch` | `-Warray-bounds` on `virt_to_phys(__init_begin - 1)` (`arch/arm/kernel/setup.c`) | false positive: GCC 12+ treats a linker symbol as a sized array, so `- 1` reads as out of bounds |
+| `kernel/workqueue.c`, 3 sites | `-Wint-to-pointer-cast` | GCC 13 gives the `WORK_STRUCT_*` enum a 64-bit type; the cast keeps the correct low 32 bits on ARM.  Upstream later reworked these constants |
+| `drivers/staging/rtl8712/rtl871x_xmit.c` | `-Warray-bounds` | staging Wi-Fi driver, not used on this board |
+
+Modules built later must use the same compiler and flags as the kernel.
+
+Not yet verified on hardware: the deployed card still runs the Linaro 7.3
+kernel `71d150ec...`.
 
 ## Adding sources and IP
 

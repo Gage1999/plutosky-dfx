@@ -18,8 +18,8 @@ VIVADO_ENV := $(if $(VIVADO_SETTINGS),source $(VIVADO_SETTINGS) >/dev/null &&,)
 MKIMAGE ?= mkimage
 JOBS ?= $(shell nproc)
 
-TOOLCHAIN_NAME := gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf
-CROSS_COMPILE := $(BUILD)/toolchain/$(TOOLCHAIN_NAME)/bin/arm-linux-gnueabihf-
+TOOLCHAIN_NAME := arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf
+CROSS_COMPILE := $(BUILD)/toolchain/$(TOOLCHAIN_NAME)/bin/arm-none-linux-gnueabihf-
 
 HDL_PROJECT := $(REPO_ROOT)/hw/plutosky
 BITSTREAM := $(BUILD)/hw/system_top.bit
@@ -43,7 +43,11 @@ UENV := $(BUILD)/uenv/uEnv.txt
 SOURCE_DATE_EPOCH := $(shell git -C $(LINUX_SRC) log -1 --format=%ct 2>/dev/null)
 KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH) 2>/dev/null)" \
 	KBUILD_BUILD_USER=plutosky KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
-KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE)
+# vmlinux debug info feeds the build-ID note copied into zImage, so the checkout
+# path must be mapped out of it too or the image differs per checkout
+KERNEL_PREFIX_MAP := -ffile-prefix-map=$(REPO_ROOT)/=
+KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE) \
+	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig reports backup flash smoke clean distclean help FORCE
