@@ -129,6 +129,7 @@ the edits alone.  The edits:
 | `i2c@41600000` disabled | not implemented in this design |
 | `mwipcore@43c00000` disabled | not implemented in this design |
 | `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
+| `usb-phy` removed from `usb@e0002000`, `phy0` disabled | the ChipIdea driver then creates the ULPI PHY itself and first pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46); through `phy0` the PHY was never reset, and one cold boot came up with it misreporting ID and VBUS.  Needs `CONFIG_USB_ULPI`.  `dr_mode` stays `otg` |
 
 Nodes are disabled rather than deleted, so phandles keep their values and
 re-enabling is a one-word edit.
