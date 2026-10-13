@@ -95,8 +95,8 @@ Every reconfigurable module (RM) shall satisfy all of these.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | TBD: values set in Phase 1 |
-| RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | TBD: format set in Phase 1 |
+| RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | open: values in `rm-interface.md` |
+| RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | open: format in `rm-interface.md` |
 | RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | open |
 | RM-04 | The identity registers shall report module ID and ABI version | 1 | T | open |
 | RM-05 | Clocks and resets shall enter the RP only through declared partition pins; no RM shall create a clock or change static timing constraints | 1 | I | open |
@@ -137,6 +137,7 @@ Scenario S2.
 | RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | open |
 | RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | open |
 | RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open |
+| RAD-07 | Sample rates from 2.083 to 30.72 MSPS shall be supported; rates above 30.72 MSPS, up to 61.44 MSPS, shall be accepted but flagged as unguaranteed | 2 | T | open |
 
 ## Device service and API (SVC)
 
@@ -233,6 +234,7 @@ documents.
 | Spectrum output rate | 10 rows per second | SPEC-02 |
 | Audio format | 16 kHz, mono, 16 bit | NBFM-02 |
 | Quiesce timeout | 1 s | DFX-03 |
+| Supported sample rate | 2.083 to 30.72 MSPS | RAD-07 |
 
 ## Open items
 
@@ -251,7 +253,7 @@ documents.
 | Scenario | Requirements |
 |---|---|
 | S1 power up and connect | PLT-03, PLT-05, NET-01, NET-02, NET-06, NET-07, UI-01, UI-03, SVC-07 |
-| S2 configure the radio | RAD-01 to RAD-06, SVC-06 |
+| S2 configure the radio | RAD-01 to RAD-07, SVC-06 |
 | S3 switch personality | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05 |
 | S4 watch a spectrum | SPEC-01, SPEC-02, SVC-05, SVC-09 |
 | S5 listen to narrowband FM | NBFM-01 to NBFM-03 |

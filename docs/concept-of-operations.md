@@ -367,6 +367,7 @@ after the first stable data path is measured.
 | Spectrum output rate | 10 rows per second | S4 |
 | Audio format | 16 kHz, mono, 16 bit | S5 |
 | Quiesce timeout | 1 s | S3 |
+| Supported sample rate | 2.083 to 30.72 MSPS; higher rates up to 61.44 MSPS are accepted but flagged | S2 |
 
 Staged captures live in the board's RAM filesystem, so a reboot deletes them.
 Download before power-off.

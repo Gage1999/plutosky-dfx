@@ -36,7 +36,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and Vivado report scripts |
 | `third_party/` | ADI HDL and Linux submodules, `downloads.lock` for pinned binaries |
-| `docs/` | project definition, concept of operations, requirements, hardware design, boot chain, build, verification, bring-up log |
+| `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, boot chain, build, verification, bring-up log |
 
 ## Building
 
@@ -59,6 +59,7 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 - `docs/concept-of-operations.md`: users, environments, system states, operational scenarios
 - `docs/requirements.md`: numbered requirements with phase, verification method, status and traceability
 - `docs/hardware-design.md`: part identification, PL design, address map, GPIO contract, safety rules
+- `docs/rm-interface.md`: input and output stream ABI for reconfigurable modules
 - `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
 - `docs/build.md`: build system and reproducibility
 - `docs/verification.md`: build-time and on-board checks
