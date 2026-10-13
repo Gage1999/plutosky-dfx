@@ -339,6 +339,20 @@ OTG gadget providing the RNDIS network.
 Either USB-C port powers the board on its own.  The vendor diagram also shows a
 `5V IN/OUT` pin on the expansion header; it has not been tried as an input.
 
+### OTG port and USB PHY
+
+| Item | Fact |
+|---|---|
+| PHY | SMSC USB3320 over ULPI, ID `0x0424/0x0007` |
+| PHY reset | MIO 46, active low; pulsed by the ChipIdea driver (`xlnx,phy-reset-gpio`) |
+| VBUS | the board's own 5 V appears on the OTG port's VBUS, so a running board always sees VBUS valid, cable or not |
+| ID | reads 1 with no cable; whether a device attached through a USB-C cable pulls it low is untested |
+| Role | `dr_mode = "otg"`; device mode is chosen on every boot so far |
+
+Without the reset pulse the PHY once came up reporting ID 0 and no VBUS, and the
+controller started in host mode with no network.  See `bring-up-log.md`,
+2026-10-13.  Host mode on this port is untested.
+
 The FT2232HL reports `Manufacturer: Digilent`, so Vivado's shipped cable udev
 rules match with no custom rule.  Install the cable drivers before plugging in,
 since udev rules apply only at device-add time.  When `hw_server` opens the

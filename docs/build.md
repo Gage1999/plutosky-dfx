@@ -149,8 +149,8 @@ New compiler warnings, none in this board's data path:
 
 Modules built later must use the same compiler and flags as the kernel.
 
-Deployed 2026-10-10 and passing `make smoke` after a warm boot; the ten cold
-boots for PLT-04 are still to run.  See `bring-up-log.md`.
+Deployed 2026-10-10; passed the ten PLT-04 cold boots on 2026-10-13, with the
+USB PHY reset fix.  See `bring-up-log.md`.
 
 ## Adding sources and IP
 

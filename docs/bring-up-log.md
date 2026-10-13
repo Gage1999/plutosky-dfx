@@ -3,6 +3,73 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-10-13: USB PHY reset fix, ten cold boots on the GCC 13.3 kernel
+
+### Failure: no network after a cold boot
+
+First PLT-04 run on the GCC 13.3 kernel (`1025e23`): boots 1 to 7 passed,
+boot 8 failed.  Linux booted to the login prompt, but rain never saw the
+board's USB device, so SSH timed out.  The console showed the ChipIdea
+controller starting as `EHCI Host Controller`, which no earlier boot had done
+(0 in the 2026-10-04 and 2026-10-10 console logs).
+
+`OTGSC` (`0xE00021A4`) read over the console, compared with later boots:
+
+| State | `OTGSC` | `ID` | VBUS valid (`AVV`, `ASV`, `BSV`) | UDC |
+|---|---|---|---|---|
+| boot 8, OTG cable in | `0x01001020` | 0 | 0, 0, 0 (`BSE` = 1) | `not attached` |
+| good boot, OTG cable in | `0x09200F20` | 1 | 1, 1, 1 | `configured` |
+| DEBUG cable only, no OTG cable | `0x09200F20` | 1 | 1, 1, 1 | `suspended` |
+
+The board feeds its own 5 V onto the OTG port's VBUS, so a running board always
+sees VBUS, and ID reads 1 with no cable.  Boot 8's reading of no VBUS and ID 0
+was therefore wrong: the USB3320 PHY came up misreporting, and the driver chose
+host mode from it.  Ruled out:
+
+- a late or loose OTG cable: the cable was confirmed seated, and an OTG cable
+  plugged in 90 s after boot gave a normal link
+- the toolchain change: the cause below is the same in the Linaro kernel and
+  in ADI's `zynq_pluto_defconfig`
+
+### Cause: the PHY was never reset
+
+The ChipIdea driver pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46)
+only in `ci_hdrc_create_ulpi_phy` (`drivers/usb/chipidea/core.c`).  That code
+needs `CONFIG_USB_ULPI`, which was off, and runs only when the device tree
+gives no `usb-phy`.  U-Boot does not touch USB either, so the PHY relied on
+its own power-on state.
+
+### Fix
+
+| Commit | Change |
+|---|---|
+| `46fa35d` | `CONFIG_NOP_USB_XCEIV` and `CONFIG_USB_ULPI`, as in `xilinx_zynq_defconfig`.  This alone bound the `ulpi-phy` driver, which initialises the PHY over ULPI but does not reset it |
+| `034baf3` | `usb-phy` removed from `usb@e0002000` and `phy0` disabled, so the ChipIdea driver creates the PHY and pulses the reset first.  `dr_mode` stays `otg` |
+
+On boot, `/sys/kernel/debug/gpio` shows `gpio-952 (ulpi resetb) out hi` and
+dmesg shows `Found SMSC USB3320 ULPI transceiver` and `ULPI integrity check:
+passed`.
+
+### Ten cold boots
+
+Bundle `034baf3`, pre-flash snapshot `20261013T023142Z-s2vwjbi7`.  Each cycle
+unplugged both USB-C cables for about 10 s, then plugged in DEBUG, then OTG.
+
+| Check | Result |
+|---|---|
+| `make smoke` records | 10 of 10 pass, 02:51 to 03:00 UTC, `build/cold-boot-ulpi.jsonl` |
+| Fresh boot | `uptime_s` 10 at every run |
+| PHY reset | `ulpi resetb` claimed every boot; `OTGSC` `0x09200F20` or `0x09202F20` (ID 1, VBUS valid; bit 13 is a timer status bit) |
+| Console log | `ULPI integrity check: passed` and `AD936x Rev 0 successfully initialized` every boot; no `EHCI Host`, oops, panic, calibration timeout or deferred probe |
+| TX attenuation | -89.75 dB on both channels every boot |
+
+PLT-04 is met on this kernel.  The evidence for the PHY fault is weak at this
+sample size: it was seen once in about 18 cold boots, and a board with no fix
+would pass ten in a row about 56% of the time.  rain's USB hub reports per-port
+power switching but does not cut VBUS (`uhubctl` turned the ports off and the
+board stayed up), so a long unattended run needs a hub that really switches
+power, or a relay.
+
 ## 2026-10-10: GCC 13.3 kernel deployed, warm boot verified
 
 `make flash` wrote the bundle from `1025e23`, the first kernel built with Arm

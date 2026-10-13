@@ -52,7 +52,7 @@ Out of scope for version 1:
 | PLT-01 | The system shall run on the PlutoSky (Fishball) board with an `xc7z020clg400-2`, an AD9363 and 1 GB DDR3 | 0 | I | met: part evidence in `hardware-design.md` |
 | PLT-02 | The kernel shall be ADI Linux 6.1 built with FPGA manager, FPGA region, FPGA bridge, PR decoupler, runtime DT overlay and ConfigFS overlay support | Pre-1 | I, T | met 2026-07-29 |
 | PLT-03 | The board shall boot unattended from its SD card into Linux with the AD9363, SD storage and USB RNDIS network working | Pre-1 | T | met 2026-07-29 |
-| PLT-04 | The board shall complete ten consecutive cold boots, each passing on-board checks 1 to 3 in `verification.md` | 0 | T | met 2026-10-04 |
+| PLT-04 | The board shall complete ten consecutive cold boots, each passing on-board checks 1 to 3 in `verification.md` | 0 | T | met 2026-10-13 on the GCC 13.3 kernel with the USB PHY reset; first met 2026-10-04 |
 | PLT-05 | The FSBL shall load the static design with `null-v1` in the reconfigurable partition from `BOOT.bin` on every reset | 1 | T | open |
 | PLT-06 | A power cycle shall return the board to BOOTING with the boot design restored and no repair step | 0 | T | met: PL configuration is volatile |
 | PLT-07 | No part of the system shall write the QSPI flash | 0 | I | met |
