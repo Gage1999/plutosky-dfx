@@ -84,7 +84,7 @@ NULL_V1_MODULE_ID = 1
 NULL_V1_SIGNATURE = 0xD8E44FA1
 PAYLOAD_FORMAT_TEST_U64 = 1
 HEADER_BYTES = 32
-FLAG_FRAMES_DROPPED = 1 << 1
+FLAG_DISCONTINUITY = 1 << 0
 # one slot holds the largest frame the ABI allows
 SLOT_BYTES = 65536
 POISON = 0xDEADBEEF
@@ -241,7 +241,7 @@ def check_identity(_region, _args):
     return problems, f"self-test signature {regs['signature']:#010x}"
 
 
-def frame_problems(frame, index, frame_bytes):
+def frame_problems(frame, index, frame_bytes, expected_flags=0):
     """Check one null-v1 frame against the ABI header and the TEST_U64 payload."""
     (magic, abi_major, abi_minor, header_bytes, flags, module_id, payload_format, sequence,
      _first_sample_index, payload_bytes, samples_per_frame) = struct.unpack_from("<IBBBBHHIQII", frame)
@@ -252,7 +252,7 @@ def frame_problems(frame, index, frame_bytes):
     expect(problems, f"{label} magic", magic, FRAME_MAGIC)
     expect(problems, f"{label} abi", abi_major << 8 | abi_minor, ABI_1_0)
     expect(problems, f"{label} header_bytes", header_bytes, HEADER_BYTES)
-    expect(problems, f"{label} flags", flags, 0)
+    expect(problems, f"{label} flags", flags, expected_flags)
     expect(problems, f"{label} module_id", module_id, NULL_V1_MODULE_ID)
     expect(problems, f"{label} payload_format", payload_format, PAYLOAD_FORMAT_TEST_U64)
     expect(problems, f"{label} sequence", sequence, index)
@@ -336,7 +336,10 @@ w {DMA_CONTROL} 0
     last_index = 0
     for i in range(count):
         frame = read_memory(base + i * SLOT_BYTES, frame_bytes)
-        problems += frame_problems(frame, i, frame_bytes)
+        # the ingress gate opens just after frame 0 starts, and its first
+        # beat carries discontinuity into the next frame only
+        flags = FLAG_DISCONTINUITY if i == 1 else 0
+        problems += frame_problems(frame, i, frame_bytes, flags)
         index = struct.unpack_from("<Q", frame, 16)[0]
         if index < last_index:
             problems.append(f"frame {i}: first_sample_index went backwards")

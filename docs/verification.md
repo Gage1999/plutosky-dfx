@@ -144,7 +144,7 @@ region, whose address the script reads from the running device tree.
 | Step | Pass condition |
 |---|---|
 | `identity` | shell `MAGIC`, `VERSION`, `RM_ABI` and the DMA identification as documented; after `RM_RESET` is released the RM's `MAGIC`, `ABI_VERSION`, `MODULE_ID`, `SCRATCH` read-back and self-test signature are correct |
-| `frames` | 8 frames captured in the service start order; every header field and every payload word correct, `sequence` 0 to 7, `first_sample_index` rising; `EGRESS_FRAMES` and `FRAMES_OUT` equal the frames sent; RM `INPUT_BEATS` equals the shell's `INGRESS_BEATS`; nothing dropped, no framing error, no CDC overflow; the RM reaches `IDLE` and `EGRESS_ACTIVE` clears in the stop order |
+| `frames` | 8 frames captured in the service start order; every header field and every payload word correct, `sequence` 0 to 7, `first_sample_index` rising, `DISCONTINUITY` on frame 1 only, the first after the ingress gate opens; `EGRESS_FRAMES` and `FRAMES_OUT` equal the frames sent; RM `INPUT_BEATS` equals the shell's `INGRESS_BEATS`; nothing dropped, no framing error, no CDC overflow; the RM reaches `IDLE` and `EGRESS_ACTIVE` clears in the stop order |
 | `framing` | with `EGRESS_FRAME_BYTES` set to twice the RM's frame size: the DMA transfer still completes, the buffer holds the frame followed by zeros, `EGRESS_FRAMING_ERRORS` rises by 1, `EGRESS_FAULT` and the interrupt cause are set and `EGRESS_OPEN` reads 0 |
 
 Exit status is as for the smoke test.  Options, passed through
@@ -165,7 +165,8 @@ Behavior and limits:
 - interrupts are not checked: no driver is bound, so only the status
   registers are read
 - afterwards the DMA is disabled, both gates are closed and the RM is back
-  in reset, as after boot
+  in reset.  `STATUS.EGRESS_FAULT` stays set from the `framing` step until
+  the egress gate is next opened
 
 ## Static shell build checks
 
@@ -263,5 +264,5 @@ the xsim run.
 
 ## Planned
 
-- on-board checks of the static shell with `null-v1` instantiated directly:
-  registers, frames through the egress DMA, counters
+- on-board checks of the shell's interrupts and of a forced close inside a
+  frame

@@ -17,7 +17,7 @@ sources and hash-checked vendor binaries.
 | Linux 6.1 kernel with DFX support | done, verified on hardware |
 | Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
 | Reproducible build from this repo | done, see `docs/build.md` |
-| Static shell with stream gates and `null-v1` partial module | in progress: shell RTL simulated and built into the bitstream with `null-v1` instantiated directly, timing met; not yet run on the board, DFX flow not started |
+| Static shell with stream gates and `null-v1` partial module | in progress: shell RTL simulated and built into the bitstream with `null-v1` instantiated directly, timing met; registers, frames through the egress DMA and counters pass on the board (`make shell-test`); DFX flow not started |
 | Web control plane, spectrum, NBFM and IQ recorder modes | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.
