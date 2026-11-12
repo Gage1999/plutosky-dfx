@@ -43,6 +43,7 @@ lists them.
 | `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE` |
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
+| `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator` and `iverilog` |
 | `make reports` | `build/hw/reports/` | utilization and timing from the built project |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |

@@ -279,4 +279,5 @@ have no automated check yet.
 | On-board check 2: PRBS bit exact | PLT-03, STA-06 |
 | On-board check 3: DDS loopback through DMA | PLT-03 |
 | DFX kernel checks | PLT-02 |
+| `make sim` | RM-03, RM-04, RM-06, RM-07, NULL-01, in simulation only for `null-v1`; each stays open until checked on the board |
 | `make smoke` | OPS-06; runs on-board checks 1 to 3 and the DFX kernel checks |

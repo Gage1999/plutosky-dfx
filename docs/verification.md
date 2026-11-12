@@ -134,6 +134,39 @@ the console UART.  Log the console with a loop that reopens the port when it
 returns, e.g. `picocom -q -b 115200 -g <log> <port>` restarted in a shell
 loop; the first second of each boot, often the U-Boot banner, may be missed.
 
+## RTL simulation
+
+`make sim` lints the custom RTL in `hw/ip/` with Verilator and runs its
+self-checking test benches with Icarus Verilog.  No Vivado and no board
+needed.  Logs go to `build/sim/`.
+
+| Test bench | Covers |
+|---|---|
+| `hw/ip/null_v1/tb/null_v1_tb.sv` | `null_v1` with the common control block `rm_ctrl` |
+
+What the `null_v1` bench checks, against `rm-interface.md`:
+
+| Area | Checks |
+|---|---|
+| Identity and reset | every common and extension register's reset value |
+| Reserved space | reserved registers read 0 and ignore writes; offsets 0x1000 to 0xFFFF do not alias the common block or the extension |
+| Access rules | every access answers OKAY within 16 cycles, also when the write data arrives after the address |
+| Frames | all header fields, every payload word, `tlast` on the `FRAME_BYTES` boundary, `sequence` progression, output held stable under backpressure, a 65536-byte frame |
+| Timing | frame period equals `FRAME_PERIOD_US` |
+| Counters | `INPUT_BEATS` and `FRAMES_OUT` equal the bench's own counts, read by the high, low, high rule |
+| Stalled output | frames skipped whole, `FRAMES_DROPPED` counter, header flag on exactly the next frame, interrupt cause |
+| Quiesce (RM-06) | `s_axis_tready` drops in the cycle `RUN` clears, the frame in progress completes, no frame starts afterwards, `IDLE` and `IDLE_REACHED` |
+| Interrupt | line follows `IRQ_STATUS` AND `IRQ_ENABLE`; write-1-to-clear |
+| Self-test (RM-07) | pass, signature equal to an independent model, no activity on the streams, refused while running |
+| Errors | each invalid configuration gives `ERROR_CODE` 0x0001 and leaves the module idle |
+| Reset | `rm_resetn` restores every reset value and clears counters and errors; outputs quiet during reset |
+
+The bench stands in for the ingress gate: it offers a beat for one cycle and
+drops it when `s_axis_tready` is low.
+
+Requires `verilator` and `iverilog` on the build host (Verilator 5.020 and
+Icarus Verilog 12.0 used).
+
 ## Planned
 
-- simulation testbenches for the static shell stream gate and `null-v1`
+- simulation test benches for the static shell stream gates and decoupler

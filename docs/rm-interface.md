@@ -7,8 +7,8 @@ Status:
 
 | Part | State |
 |---|---|
-| Streams (RM-01, RM-02) | accepted 2026-10-13, not yet implemented |
-| Control registers (RM-03 to RM-07) | accepted 2026-11-12, not yet implemented |
+| Streams (RM-01, RM-02) | accepted 2026-10-13; RM side implemented in `null-v1`, simulated; static gates not yet implemented |
+| Control registers (RM-03 to RM-07) | accepted 2026-11-12; implemented in `hw/ip/rm_common/rm_ctrl.v`, simulated; decoupler not yet implemented |
 
 The decisions for each part are listed at the end.
 
@@ -228,7 +228,13 @@ New codes take the next free number and bump `abi_minor`.
 |---|---|
 | Input | holds `s_axis_tready` high and counts accepted beats; discards the data |
 | Output | `TEST_U64` frames; payload word `k` is `(sequence << 32) or k` |
+| Frame timing | first frame at `RUN` 0 -> 1, then one every `FRAME_PERIOD_US` |
+| `sequence` | restarts at 0 on every `RUN` 0 -> 1 |
+| `first_sample_index` | `sample_index` of the newest input beat accepted when the frame starts; 0 if none yet |
 | `input_samples_per_frame` | 0: frames are produced on a timer, not from input |
+| `payload_channels` | 0: the payload carries no RX samples |
+| Frames | always full; a quiesce completes the frame in progress with its normal payload |
+| Stalled output | a frame due while the previous one is still leaving is skipped whole, counted and flagged |
 | Check | the service checks every word, the `sequence` progression and the input beat count against the ingress gate counters |
 
 ## RM-03 and RM-04: control registers
@@ -334,8 +340,12 @@ losing one that arrived in between.
 | Bit | Name | Meaning |
 |---|---|---|
 | 0 | `RUN` | 1: process input and emit frames.  1 -> 0 is the quiesce request (RM-06) |
-| 1 | `SELFTEST_START` | write 1 to start the self-test; accepted only while `STATUS.IDLE` is 1; reads 0 |
+| 1 | `SELFTEST_START` | write 1 to start the self-test; accepted only while `STATUS.IDLE` is 1, `RUN` is 0 and no self-test is running; reads 0 |
 | 31:2 | reserved | 0 |
+
+`RUN` and `SELFTEST_START` may be set in one write: the self-test runs first,
+and the module starts when it finishes.  The same holds if `RUN` is set while
+`SELFTEST_BUSY` is 1.
 
 There is no reset bit.  Reset is the static `rm_resetn`, which works even when
 the RM is wedged, and keeps one reset path instead of two.
@@ -474,8 +484,35 @@ A new module takes the next free code.
 |---|---|
 | `MODULE_ID` | 0x0001 |
 | `CAPABILITIES` | `channels_supported` = 3, `TIMER_FLUSH` = 1, `EXTENSION` = 1 |
-| Extension | 0x104 `FRAME_PERIOD_US`, RW: time between frames.  0x108 `PAYLOAD_WORDS`, RW: `TEST_U64` words per frame, which sets `FRAME_BYTES` |
-| Self-test | builds one `TEST_U64` payload internally and signs it |
+| `MODULE_VERSION` | 0x010000 (1.0.0) |
+| `EXT_VERSION` | 0x0100 (1.0) |
+| Self-test | builds one `TEST_U64` payload internally and signs it; below |
+
+Extension registers:
+
+| Offset | Name | Access | Reset | Valid | Contents |
+|---|---|---|---|---|---|
+| 0x104 | `FRAME_PERIOD_US` | RW | 100000 | 1 to 2^32 - 1 | microseconds between frame starts |
+| 0x108 | `PAYLOAD_WORDS` | RW | 508 | 1 to 8188 | bits 15:0: `TEST_U64` words per frame; bits 31:16 reserved |
+
+- `FRAME_BYTES` = 32 + 8 x `PAYLOAD_WORDS`: 4096 at reset, 65536 at the
+  maximum
+- A value outside the valid range at `RUN` 0 -> 1 gives `ERROR_CODE` 0x0001
+  and the module stays idle
+- Both are sampled at `RUN` 0 -> 1; a write while running takes effect at the
+  next start
+
+Self-test:
+
+- generates 256 `TEST_U64` words with `sequence` = 0xA5A55A5A through the
+  same word generator the output uses
+- folds them into a 32-bit multiple-input signature register (MISR): each
+  step shifts the signature left by one, XORs in 0x04C11DB7 if the bit shifted
+  out was 1, then XORs in the high and low halves of the word
+- seed 0xFFFFFFFF, expected `SELFTEST_SIGNATURE` 0xD8E44FA1
+- takes 258 `rm_clk` cycles, about 2.6 us
+
+Source: `hw/ip/null_v1/null_v1.v`; test bench `hw/ip/null_v1/tb/null_v1_tb.sv`.
 
 ## Register map decisions
 

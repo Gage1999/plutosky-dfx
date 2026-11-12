@@ -50,7 +50,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig reports backup flash smoke clean distclean help FORCE
+	check-dts check-defconfig sim reports backup flash smoke clean distclean help FORCE
 
 all: bundle
 
@@ -66,6 +66,7 @@ help:
 	@echo "check            check-dts and check-defconfig"
 	@echo "check-dts        vendor device tree round trip, then diff against plutosky.dts"
 	@echo "check-defconfig  committed defconfig is stable under olddefconfig"
+	@echo "sim              lint and simulate the custom RTL in hw/ip"
 	@echo "reports          Vivado utilization and timing reports into build/hw/reports"
 	@echo "backup           snapshot the board's SD FAT partition (read only)"
 	@echo "flash            back up, then replace the SD card contents with build/sd"
@@ -164,6 +165,9 @@ check-defconfig: $(BUILD)/toolchain/.extracted
 	$(KERNEL_MAKE) olddefconfig savedefconfig >/dev/null
 	cmp $(KERNEL_OUT)/defconfig sw/linux/plutosky_dfx_defconfig
 	@echo "check-defconfig: committed defconfig is stable under olddefconfig"
+
+sim:
+	$(MAKE) -C hw/ip sim SIM_BUILD=$(BUILD)/sim
 
 reports:
 	mkdir -p $(BUILD)/hw/reports

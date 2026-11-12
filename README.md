@@ -31,7 +31,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | Path | Contents |
 |---|---|
 | `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, top level, constraints |
-| `hw/ip/` | custom RTL (static shell and reconfigurable modules), upcoming |
+| `hw/ip/` | custom RTL: common RM control block and `null-v1` so far, with test benches; static shell upcoming |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and Vivado report scripts |
@@ -50,6 +50,7 @@ Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
     make bitstream              # about 30 minutes on a 4-core host
     make bundle                 # BOOT.bin, kernel, DTB, uEnv.txt, manifest in build/sd
     make check                  # device tree and kernel config checks
+    make sim                    # lint and simulate the custom RTL (verilator, iverilog)
 
 Details, individual targets and reproducibility results are in `docs/build.md`.
 
