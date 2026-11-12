@@ -10,11 +10,15 @@ export ADI_HDL_DIR
 
 M_DEPS += system_ps_bd.tcl
 M_DEPS += system_datapath_bd.tcl
+M_DEPS += system_shell_bd.tcl
+M_DEPS += $(wildcard ../ip/common/*.v ../ip/shell/*.v ../ip/rm_common/*.v ../ip/null_v1/*.v)
 M_DEPS += $(ADI_HDL_DIR)/library/common/ad_iobuf.v
 M_DEPS += $(ADI_HDL_DIR)/library/axi_ad9361/axi_ad9361_delay.tcl
 
 LIB_DEPS += axi_ad9361
 LIB_DEPS += axi_dmac
+LIB_DEPS += axi_sysid
+LIB_DEPS += sysid_rom
 LIB_DEPS += util_pack/util_cpack2
 LIB_DEPS += util_pack/util_upack2
 LIB_DEPS += util_rfifo

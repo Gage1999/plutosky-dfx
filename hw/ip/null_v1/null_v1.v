@@ -11,6 +11,10 @@ module null_v1 #(
   parameter [31:0] BUILD_ID = 32'h00000000,
   parameter integer CLK_HZ = 100000000
 ) (
+  // Vivado block design reads these: without them it treats the three bus
+  // interfaces as clockless
+  (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 rm_clk CLK" *)
+  (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axis:m_axis:s_axil, ASSOCIATED_RESET rm_resetn" *)
   input             rm_clk,
   input             rm_resetn,
 

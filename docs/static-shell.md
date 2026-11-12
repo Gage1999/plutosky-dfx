@@ -3,10 +3,11 @@
 Register block and behavior for the static side of the
 reconfigurable partition: stream gates, RM reset, decoupler and counters.
 
-Status: accepted 2026-11-12; implemented in `hw/ip/shell/` and simulated
-(`verification.md`), not yet in the block design or on the board.  The
-decisions are listed at the end.  The RM's own registers are in `rm-interface.md`; this document
-covers everything that file calls "static".
+Status: accepted 2026-11-12; implemented in `hw/ip/shell/`, simulated
+(`verification.md`) and wired into the block design, with `null-v1`
+instantiated directly in place of the partition.  Not yet run on the board.
+The decisions are listed at the end.  The RM's own registers are in
+`rm-interface.md`; this document covers everything that file calls "static".
 
 ## Terms
 
@@ -30,6 +31,9 @@ covers everything that file calls "static".
 | `axi_dmac` with a stream source treats the programmed length as an upper limit: `TLAST` ends a transfer early, and it then stops accepting until the next transfer is queued | ADI `axi_dmac` documentation in the pinned HDL |
 | Used addresses: 0x79020000, 0x7C400000, 0x7C420000.  The vendor device tree also names 0x41600000 and 0x43C00000 (disabled) | `hardware-design.md` |
 | Used PL interrupts: ps-12 and ps-13 of 16 | `system_datapath_bd.tcl` |
+| The PS7 init code holds no writes for the HP ports already in use (HP1, HP2), so enabling HP0 needs nothing from the vendor FSBL | `ps7_init.c` generated for this design: its AFI sections are empty |
+| ADI's `axi_sysid` ROM generator stamps the wall-clock build time into the ROM | `sysid_gen_sys_init_file` in the pinned ADI HDL, `projects/scripts/adi_pd.tcl` |
+| ADI's `util_axis_fifo` ships no timing constraints of its own and accepts only power-of-two data widths | its `util_axis_fifo_ip.tcl` in the pinned ADI HDL |
 
 Not checked: what the Shutdown Manager returns as read data.  The design
 does not use that IP, so nothing depends on it.
@@ -52,13 +56,16 @@ flowchart LR
 
 | Block | Role |
 |---|---|
+| `ingress_cdc` | the CDC FIFO: carries each sample instant from the ADC sample clock to `rm_clk` |
 | `shell_ctrl` | the register block below; the service is its only user |
 | Bridge register | one register for the kernel's FPGA bridge driver; the kernel is its only user |
 | Decoupler | passes `s_axil` and `irq` when coupled; answers by itself when decoupled |
 | Ingress gate | builds `s_axis_tuser`, drops instead of stalling, counts |
 | Egress gate | checks framing, pads a broken frame, drives its own `tlast` to the DMA |
 
-All of it runs on `rm_clk` (100 MHz), the same clock as the AXI bus.
+`shell_ctrl`, the decoupler and both gates are wrapped in one module,
+`shell_top`.  All of it runs on `rm_clk` (100 MHz), the same clock as the
+AXI bus; only the write side of `ingress_cdc` runs on the ADC sample clock.
 
 ## Address map and interrupts
 
@@ -69,8 +76,8 @@ Additions to the map in `hardware-design.md`:
 | 0x44A00000 | 64 KiB reserved, 4 KiB used | `shell_ctrl` | service, through `uio_pdrv_genirq` |
 | 0x44A10000 | 4 KiB | bridge register | kernel FPGA bridge driver |
 | 0x44A20000 | 64 KiB | RM window (`rm-interface.md`) | service, through `uio_pdrv_genirq` |
-| 0x45000000 | 64 KiB | `axi_sysid`, the address ADI projects use | to be decided with the block design |
-| 0x7C440000 | 4 KiB | egress DMA, next to the two existing DMAs | to be decided with the block design |
+| 0x45000000 | 64 KiB | `axi_sysid`, the address ADI projects use | to be decided with the device tree |
+| 0x7C440000 | 4 KiB | egress DMA, next to the two existing DMAs | to be decided with the device tree |
 
 | PL interrupt | Source |
 |---|---|
@@ -199,7 +206,7 @@ address, reserved registers and bits read 0 and ignore writes, offsets above
 | 0x058 to 0x05C | reserved | | 0 | |
 | 0x060 | `DECOUPLED_ACCESSES` | RO | 0 | 32-bit: accesses to the RM window answered by the decoupler |
 | 0x064 | `EGRESS_FRAMING_ERRORS` | RO | 0 | 32-bit: framing errors |
-| 0x068 | `CDC_OVERFLOWS` | RO | 0 | 32-bit: sample instants lost ahead of the ingress gate |
+| 0x068 | `CDC_OVERFLOWS` | RO | 0 | 32-bit: overflow events ahead of the ingress gate; one event is a run of one or more lost sample instants |
 | 0x06C to 0xFFC | reserved | | 0 | |
 
 Counters count from power-on and are never cleared.  The service works with
@@ -249,7 +256,7 @@ Rules for the open bits:
 | 0 | `EGRESS_FRAMING_ERROR` | the egress gate detects a framing error |
 | 1 | `INGRESS_DROPPED` | the ingress gate drops a beat |
 | 2 | `DECOUPLED_ACCESS` | the decoupler answers an access |
-| 3 | `CDC_OVERFLOW` | a sample instant is lost ahead of the gate |
+| 3 | `CDC_OVERFLOW` | sample instants are lost ahead of the gate |
 | 4 | `RM_TIMEOUT` | the decoupler times out an access |
 | 31:5 | reserved | 0 |
 
@@ -282,6 +289,31 @@ takes one beat per 10 ns cycle whether open or closed, and samples arrive at
 most every 16.3 ns (61.44 MSPS).  If it ever does overflow, `CDC_OVERFLOWS`
 counts it and the next delivered beat carries `discontinuity`.  Those lost
 instants are not in `sample_index`, the one case where the index is wrong.
+
+## CDC FIFO
+
+`ingress_cdc` is a second reader on the output of `util_ad9361_adc_fifo`,
+beside the IIO packer, so the IIO capture path is untouched.
+
+| Item | Value |
+|---|---|
+| Write clock | the ADC sample clock from `util_ad9361_divclk`: one cycle per sample instant, 2.083 to 61.44 MHz |
+| Read clock | `rm_clk`, 100 MHz |
+| FIFO | Xilinx `xpm_fifo_async`, 16 entries of 65 bits in distributed RAM, first word fall through |
+| Word | `{lost, Q1, I1, Q0, I0}` |
+| Write side | never waits.  An instant that finds the FIFO full is discarded and remembered |
+| `lost` | set on the first instant written after one or more were discarded; it travels through the FIFO with that instant |
+| Read side | takes a word in every cycle one is available; `lost` becomes the gate's overflow input in the same cycle |
+| Reset | the ADC-clock reset.  Instants arriving while the FIFO leaves reset are discarded without a mark |
+
+Why the mark rides in the data: an overflow flag would otherwise need its own
+crossing from the ADC clock to `rm_clk`, and would arrive at a different time
+than the samples it describes.  Inside the FIFO word it reaches the gate
+exactly with the first sample after the gap.
+
+Worked numbers: the reader takes up to 100 M words per second and the writer
+offers at most 61.44 M, so the FIFO holds no more than a few words in normal
+operation.  Sixteen entries is the smallest size the XPM macro allows.
 
 ## Egress gate
 
@@ -351,15 +383,46 @@ Framing error:
 
 | File | Block |
 |---|---|
+| `hw/ip/shell/shell_top.v` | wrapper: the four blocks below as one module; its RM-facing ports are the partition boundary |
+| `hw/ip/shell/ingress_cdc.v` | CDC FIFO |
 | `hw/ip/shell/shell_ctrl.v` | `shell_ctrl` registers and the bridge register |
 | `hw/ip/shell/rm_decoupler.v` | decoupler |
 | `hw/ip/shell/ingress_gate.v` | ingress gate |
 | `hw/ip/shell/egress_gate.v` | egress gate |
 | `hw/ip/common/axil_slave_if.v` | AXI4-Lite front end shared with the RM control block |
-| `hw/ip/shell/tb/shell_tb.sv` | test bench: all four blocks around a real `null_v1` |
+| `hw/ip/shell/tb/shell_tb.sv` | test bench: `shell_top` around a real `null_v1` |
+| `hw/ip/shell/tb/ingress_cdc_tb.sv` | test bench: `ingress_cdc` with the real XPM FIFO |
+| `hw/plutosky/system_shell_bd.tcl` | block design: the cells below, their addresses and interrupts |
 
-The CDC FIFO, the egress DMA and the wiring between these blocks belong to
-the block design and do not exist yet.
+## Block design
+
+`hw/plutosky/system_shell_bd.tcl` adds these cells to the design in
+`hardware-design.md`:
+
+| Cell | What it is | Connects to |
+|---|---|---|
+| `rm_ingress_cdc` | `ingress_cdc` | `util_ad9361_adc_fifo` outputs, `rm_shell` |
+| `rm_shell` | `shell_top` | GP0 interconnect (three ports), `rm`, `axi_rm_egress_dma`, interrupts ps-10 and ps-9 |
+| `rm` | `null_v1`, instantiated directly for now | `rm_shell` only, plus `rm_clk` |
+| `axi_rm_egress_dma` | ADI `axi_dmac`: AXI4-Stream in, memory-mapped out, 64 bits both sides, no scatter-gather, not cyclic | `rm_shell`, HP0, interrupt ps-11 |
+| `axi_hp0_interconnect` | memory path for the egress DMA | PS `S_AXI_HP0` |
+| `axi_sysid_0`, `rom_sys_0` | ADI system ID and its ROM | GP0 interconnect |
+
+Partition boundary: every signal of the `rm` cell comes from `rm_shell`,
+except `rm_clk`, which is `FCLK_CLK0` directly (RM-05).  The DFX flow turns
+exactly that cell into the reconfigurable partition.
+
+Egress DMA memory port: HP1 and HP2 already carry the IIO capture and
+transmit DMAs.  The egress DMA gets HP0 to itself, so an RM's frames never
+wait behind an IIO capture.  Worked numbers: IIO capture at 30.72 MSPS with
+both channels moves 30.72 M x 8 bytes = 246 MB/s through HP1 alone.
+
+Build ID: the `axi_sysid` ROM holds the commit the bitstream was built from,
+a flag telling whether the working tree had uncommitted changes, the branch
+and a build time.  ADI's generator writes the wall-clock time; this design
+passes it the commit time instead, so two builds of one commit give the same
+ROM and the bitstream stays a function of the source.  A build from a tree
+with uncommitted changes carries the last commit and the "not clean" flag.
 
 ## Decisions
 
@@ -377,12 +440,16 @@ Settled 2026-11-12.
 | `channel_valid` source | `CHANNEL_ENABLE`, written by the service | the IIO channel enables: those describe the IIO capture path, which is independent |
 | Addresses and interrupt lines | as in "Address map and interrupts" | none: any free 64 KiB aligned block works, and the choice is fixed for the life of the shell either way |
 | Unanswered access | the decoupler times out after 256 cycles and stays decoupled until `RM_RESET` (added 2026-11-12) | no timeout: a module that stops answering hangs the CPU, which then cannot reset it.  Recoupling after the timeout: a late answer would be mistaken for the next response |
+| CDC FIFO (added 2026-11-12) | Xilinx `xpm_fifo_async`, with the overflow mark carried in the FIFO word | ADI `util_axis_fifo`: no constraints of its own and no 65-bit width.  A hand-written gray-code FIFO: simulates under Icarus, but simulation cannot show metastability, so its safety would rest on constraints written and reviewed by hand |
+| Egress DMA memory port (added 2026-11-12) | HP0, not shared | sharing HP1 with the IIO capture DMA: one interconnect less, but frames would queue behind capture bursts |
+| Build time in the ID ROM (added 2026-11-12) | the commit time | the wall clock, as ADI does: every build would give a different bitstream |
 | Bridge device tree name | `"plutosky,rm-bridge-1.0", "xlnx,pr-decoupler-1.00"` | the Xilinx name alone: claims an IP that is not in the design.  A new name alone: needs a kernel patch, and the build has no patch step |
 
 ## Open items outside this block
 
-- How Linux exposes the egress DMA to the service (an IIO buffer, or
-  another interface).  Decided with the block design and device tree
+- How Linux exposes the egress DMA and `axi_sysid` to the service (an IIO
+  buffer, UIO, or the kernel's `adi_axi_sysid` driver).  Decided with the
+  device tree
 - Whether the partial load goes through a device tree overlay on an FPGA
   region.  The kernel bridge decision assumes it does
 - Reset of the RM's flip-flops right after a partial load, before

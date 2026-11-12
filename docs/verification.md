@@ -134,16 +134,37 @@ the console UART.  Log the console with a loop that reopens the port when it
 returns, e.g. `picocom -q -b 115200 -g <log> <port>` restarted in a shell
 loop; the first second of each boot, often the U-Boot banner, may be missed.
 
+## Static shell build checks
+
+Done once on the 2026-11-12 build with the static shell, from the routed
+design and the exported hardware description:
+
+| Check | Result |
+|---|---|
+| Block design validation | no errors or critical warnings |
+| Timing | met, WNS +0.279 ns, WHS +0.044 ns |
+| Address map in `system.hwh` | the five shell addresses in `static-shell.md`, with the sizes given there |
+| Interrupt wiring in the generated netlist | ps-11 egress DMA, ps-10 `shell_ctrl`, ps-9 RM |
+| PS init code | `ps7_init.c` identical to the previous build, so the vendor FSBL still fits with HP0 enabled |
+| `report_cdc` on `rm_ingress_cdc` | reset synchronizers recognized with `ASYNC_REG`; FIFO read path covered by the macro's max-delay constraint; nothing critical |
+| Build ID ROM | commit hash, clean flag and commit time as expected in the build log |
+
+Not checked: the design-wide `report_cdc` lists critical crossings between
+`clk_fpga_0` and the ADC sample clock.  They were not compared against a
+build without the shell, so it is not shown that all of them predate it.
+
 ## RTL simulation
 
 `make sim` lints the custom RTL in `hw/ip/` with Verilator and runs its
-self-checking test benches with Icarus Verilog.  No Vivado and no board
-needed.  Logs go to `build/sim/`.
+self-checking test benches: Icarus Verilog for everything except
+`ingress_cdc`, which contains a Xilinx XPM FIFO and so runs in Vivado's
+simulator, xsim.  No board needed.  Logs go to `build/sim/`.
 
 | Test bench | Covers |
 |---|---|
 | `hw/ip/null_v1/tb/null_v1_tb.sv` | `null_v1` with the common control block `rm_ctrl` |
-| `hw/ip/shell/tb/shell_tb.sv` | `shell_ctrl`, `rm_decoupler`, `ingress_gate` and `egress_gate` around a real `null_v1` |
+| `hw/ip/shell/tb/shell_tb.sv` | `shell_top` (`shell_ctrl`, `rm_decoupler`, `ingress_gate` and `egress_gate`) around a real `null_v1` |
+| `hw/ip/shell/tb/ingress_cdc_tb.sv` | `ingress_cdc` with the real XPM FIFO, two unrelated clocks |
 
 What the `null_v1` bench checks, against `rm-interface.md`:
 
@@ -187,10 +208,27 @@ What the shell bench checks, against `static-shell.md`:
 The bench stands in for the CDC FIFO (one beat every 1 or 3 cycles) and for
 the egress DMA (ready, randomly stalled or stopped).
 
+What the `ingress_cdc` bench checks:
+
+| Area | Checks |
+|---|---|
+| 61.44 MSPS | every word arrives, in order, with no lost mark |
+| 2.083 MSPS | the same with one sample every 59 cycles of a 123 MHz clock |
+| Writer faster than `rm_clk` | words are lost; every gap in the delivered sequence carries the mark, and no word without a gap does |
+| Recovery | after the overflow ends, no further mark |
+| ADC-clock reset | the stream resumes; the first word afterwards carries no mark |
+
+Simulation exercises the FIFO's logic, not metastability.  The crossing
+itself is covered by the XPM macro's built-in synchronizers and constraints,
+and by the timing and CDC reports of the build.
+
 Requires `verilator` and `iverilog` on the build host (Verilator 5.020 and
-Icarus Verilog 12.0 used).
+Icarus Verilog 12.0 used), and Vivado on `PATH` or `VIVADO_SETTINGS` set for
+the xsim run.
+
+`ingress_cdc.v` is not linted: Verilator cannot read the XPM sources.
 
 ## Planned
 
-- a test bench for the block design wiring once the CDC FIFO and egress DMA
-  are in
+- on-board checks of the static shell with `null-v1` instantiated directly:
+  registers, frames through the egress DMA, counters

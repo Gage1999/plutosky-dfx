@@ -17,7 +17,7 @@ sources and hash-checked vendor binaries.
 | Linux 6.1 kernel with DFX support | done, verified on hardware |
 | Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
 | Reproducible build from this repo | done, see `docs/build.md` |
-| Static shell with stream gates and `null-v1` partial module | next |
+| Static shell with stream gates and `null-v1` partial module | in progress: shell RTL simulated and built into the bitstream with `null-v1` instantiated directly, timing met; not yet run on the board, DFX flow not started |
 | Web control plane, spectrum, NBFM and IQ recorder modes | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.
@@ -30,8 +30,8 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 
 | Path | Contents |
 |---|---|
-| `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, top level, constraints |
-| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, and the static shell's control block, decoupler and stream gates |
+| `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
+| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and Vivado report scripts |
@@ -50,7 +50,7 @@ Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
     make bitstream              # about 30 minutes on a 4-core host
     make bundle                 # BOOT.bin, kernel, DTB, uEnv.txt, manifest in build/sd
     make check                  # device tree and kernel config checks
-    make sim                    # lint and simulate the custom RTL (verilator, iverilog)
+    make sim                    # lint and simulate the custom RTL (verilator, iverilog, xsim)
 
 Details, individual targets and reproducibility results are in `docs/build.md`.
 

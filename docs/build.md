@@ -43,7 +43,7 @@ lists them.
 | `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE` |
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
-| `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator` and `iverilog` |
+| `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog` and Vivado's xsim |
 | `make reports` | `build/hw/reports/` | utilization and timing from the built project |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |
@@ -54,8 +54,9 @@ expects; all of it is gitignored.  `make bitstream` always defers to ADI's
 make, which decides what to rebuild.  Other targets rebuild only when their
 inputs change:
 
-- `boot` and `bundle` re-run ADI's make when a file in `hw/plutosky/` or the
-  `third_party/adi-hdl` pin is newer than `build/hw/system_top.bit`
+- `boot` and `bundle` re-run ADI's make when a file in `hw/plutosky/`, a
+  Verilog file in `hw/ip/` or the `third_party/adi-hdl` pin is newer than
+  `build/hw/system_top.bit`
 - `kernel` rebuilds when the defconfig or the `third_party/adi-linux` pin
   changes
 - `uenv` regenerates on every run, so `KERNEL_IMAGE` and `DTB_IMAGE` given on
@@ -157,8 +158,16 @@ USB PHY reset fix.  See `bring-up-log.md`.
 
 - top-level Verilog: add the file to the `adi_project_files` list in
   `hw/plutosky/system_project.tcl`
-- module inside the block design: `create_bd_cell -type module -reference <mod>`,
-  with the file still in the project list
+- module inside the block design: `add_files` in the block design script,
+  then `create_bd_cell -type module -reference <mod>`.  The file must be in
+  the project before the cell is created, and `adi_project_files` runs too
+  late for that; `hw/plutosky/system_shell_bd.tcl` shows the pattern
+- a second AXI4-Lite port on one cell: `shell_cpu_interconnect` in
+  `system_shell_bd.tcl`.  `ad_cpu_interconnect` names the address segment
+  after the cell, so it can map only one port per cell
+- port names in a module used this way: avoid `data`, `valid`, `en` and
+  `overflow` outside real AXI interfaces.  ADI's FIFO interface definitions
+  claim such ports and Vivado then builds interfaces that do not exist
 - packaged IP with registers: `ad_ip_instance`, `ad_connect`, then
   `ad_cpu_interconnect <addr> <name>` to place it in the PS address map, and
   `ad_cpu_interrupt ps-<n> mb-<n> <name>/irq` if it raises one

@@ -7,7 +7,7 @@ Status:
 
 | Part | State |
 |---|---|
-| Streams (RM-01, RM-02) | accepted 2026-10-13; RM side implemented in `null-v1`, simulated; static gates implemented in `hw/ip/shell/`, simulated |
+| Streams (RM-01, RM-02) | accepted 2026-10-13; RM side implemented in `null-v1`, simulated; static gates and CDC FIFO implemented in `hw/ip/shell/`, simulated and in the block design |
 | Control registers (RM-03 to RM-07) | accepted 2026-11-12; implemented in `hw/ip/rm_common/rm_ctrl.v`, simulated, as is the decoupler |
 
 The decisions for each part are listed at the end.

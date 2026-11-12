@@ -6,6 +6,7 @@
 
 source system_ps_bd.tcl
 source system_datapath_bd.tcl
+source system_shell_bd.tcl
 
 # 0 selects axi_ad9361_lvds_if, 1 would select the CMOS interface: this board is LVDS
 ad_ip_parameter axi_ad9361 CONFIG.CMOS_OR_LVDS_N 0

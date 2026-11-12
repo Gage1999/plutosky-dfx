@@ -134,7 +134,8 @@ sets 1; this board is LVDS.
 |---|---|---|
 | `system_ps_bd.tcl` | authored | carrier: PS7 configuration, clocks, resets, interrupt concat, SPI and GPIO wiring |
 | `system_datapath_bd.tcl` | ADI `fmcomms2_bd.tcl`, verbatim under a provenance header | AD936x receive and transmit datapath |
-| `system_bd.tcl` | authored | sources the two above and applies three `axi_ad9361` overrides |
+| `system_shell_bd.tcl` | authored | static shell: sample tee, CDC FIFO, gates, decoupler, egress DMA, `axi_sysid` and the RM cell; see `static-shell.md` |
+| `system_bd.tcl` | authored | sources the three above and applies three `axi_ad9361` overrides |
 | `system_project.tcl` | authored | creates the project, fixes the part, lists source files |
 | `system_top.v` | vendor, unmodified | synthesis top level, instantiates the BD wrapper and `ad_iobuf` |
 | `system_constr.xdc` | vendor, unmodified | 53 package pins, `rx_clk` timing, bitstream compression |
@@ -190,8 +191,20 @@ reference to calibrate the taps that align the LVDS receive data.
 | 0x79024000 | `axi_ad9361` DDS half | `cf_axi_dds` |
 | 0x7C400000 | `axi_ad9361_adc_dma` | `dma-axi-dmac` |
 | 0x7C420000 | `axi_ad9361_dac_dma` | `dma-axi-dmac` |
+| 0x44A00000 | `shell_ctrl` | none yet |
+| 0x44A10000 | bridge register | none yet |
+| 0x44A20000 | RM window | none yet |
+| 0x45000000 | `axi_sysid` | none yet |
+| 0x7C440000 | `axi_rm_egress_dma` | none yet |
 
-These match the radio addresses the vendor firmware used.  The vendor device
+The first four match the radio addresses the vendor firmware used.  The
+rest belong to the static shell (`static-shell.md`); their device tree nodes
+come with the DFX device tree work.
+
+PL interrupts: ps-13 ADC DMA, ps-12 DAC DMA, ps-11 egress DMA, ps-10
+`shell_ctrl`, ps-9 RM.
+
+Memory ports: HP1 ADC DMA, HP2 DAC DMA, HP0 egress DMA.  The vendor device
 tree also declared two nodes this design does not implement; see "Three
 different PL designs" below.
 
@@ -234,7 +247,6 @@ radio reaches charge-pump calibration and times out there.  See
 | Block | Why |
 |---|---|
 | HDMI, SPDIF audio | ZC702 carrier peripherals with no counterpart on this board |
-| `axi_sysid` | 0x45000000 is absent from the running device tree, so omitting it is safe.  Planned for Phase 1 as the readable build ID register; needs a generated `mem_init_sys.txt` |
 | `axi_iic` | The vendor example top level exposes no IIC ports.  The shipped vendor bitstream did contain one; its device tree node is disabled instead (see below) |
 
 ## Three different PL designs
@@ -281,8 +293,28 @@ First build, 2026-09-07, Vivado 2023.2:
 | DSPs | 28 / 220 (12.7%) |
 | Bonded IOB | 53 / 125 |
 
-About 78% of LUTs remain for the static shell additions and the reconfigurable
-partition.
+With the static shell and `null-v1` instantiated directly, 2026-11-12:
+
+| Metric | Value |
+|---|---|
+| Timing | met, WNS +0.279 ns, TNS 0.000, WHS +0.044 ns |
+| Slice LUTs | 13454 / 53200 (25.3%) |
+| Slice registers | 22532 / 106400 (21.2%) |
+| Block RAM | 9.5 / 140 (6.8%) |
+| DSPs | 28 / 220 (12.7%) |
+
+What the shell added, from the placed design:
+
+| Cell | LUTs | Registers | Block RAM |
+|---|---|---|---|
+| `rm_shell` | 484 | 866 | 0 |
+| `rm` (`null-v1`) | 500 | 785 | 0 |
+| `rm_ingress_cdc` | 56 | 78 | 0 |
+| `axi_rm_egress_dma` | 462 | 653 | 1 |
+| `axi_sysid_0` and `rom_sys_0` | 159 | 235 | 0 |
+
+About 75% of LUTs remain for the reconfigurable partition and later static
+additions.
 
 ## Loading bitstreams safely
 
@@ -380,5 +412,4 @@ ARM debug port, which cannot accept a bitstream.
 - No device tree is generated from this project's XSA.  The hand-edited vendor
   tree works; a generated one would carry node coverage and interrupt numbering
   by construction.
-- `axi_sysid` not yet added back; planned for Phase 1.
 - TX LO stays powered after boot; see "TX state at boot".

@@ -1,6 +1,6 @@
 /*
  * Self-checking testbench for the static shell around a real null_v1:
- * shell_ctrl, rm_decoupler, ingress_gate and egress_gate
+ * shell_top, which holds shell_ctrl, rm_decoupler, ingress_gate and egress_gate
  * Runs the service sequences from static-shell.md, injects framing errors,
  * a silent RM and a partition full of garbage, and prints PASS or stops
  */
@@ -181,15 +181,18 @@ module shell_tb;
     .araddr (rmw_araddr), .arvalid (rmw_arvalid), .arready (rmw_arready),
     .rdata (rmw_rdata), .rresp (rmw_rresp), .rvalid (rmw_rvalid), .rready (rmw_rready));
 
-  shell_ctrl i_ctrl (
+  shell_top i_shell (
     .clk (clk),
     .resetn (resetn),
-    .s_axil_awaddr (sh_awaddr), .s_axil_awvalid (sh_awvalid), .s_axil_awready (sh_awready),
-    .s_axil_wdata (sh_wdata), .s_axil_wstrb (4'hF), .s_axil_wvalid (sh_wvalid),
-    .s_axil_wready (sh_wready), .s_axil_bresp (sh_bresp), .s_axil_bvalid (sh_bvalid),
-    .s_axil_bready (sh_bready), .s_axil_araddr (sh_araddr), .s_axil_arvalid (sh_arvalid),
-    .s_axil_arready (sh_arready), .s_axil_rdata (sh_rdata), .s_axil_rresp (sh_rresp),
-    .s_axil_rvalid (sh_rvalid), .s_axil_rready (sh_rready),
+    .s_axil_shell_awaddr (sh_awaddr), .s_axil_shell_awvalid (sh_awvalid),
+    .s_axil_shell_awready (sh_awready), .s_axil_shell_wdata (sh_wdata),
+    .s_axil_shell_wstrb (4'hF), .s_axil_shell_wvalid (sh_wvalid),
+    .s_axil_shell_wready (sh_wready), .s_axil_shell_bresp (sh_bresp),
+    .s_axil_shell_bvalid (sh_bvalid), .s_axil_shell_bready (sh_bready),
+    .s_axil_shell_araddr (sh_araddr), .s_axil_shell_arvalid (sh_arvalid),
+    .s_axil_shell_arready (sh_arready), .s_axil_shell_rdata (sh_rdata),
+    .s_axil_shell_rresp (sh_rresp), .s_axil_shell_rvalid (sh_rvalid),
+    .s_axil_shell_rready (sh_rready),
     .s_axil_bridge_awaddr (br_awaddr), .s_axil_bridge_awvalid (br_awvalid),
     .s_axil_bridge_awready (br_awready), .s_axil_bridge_wdata (br_wdata),
     .s_axil_bridge_wstrb (4'hF), .s_axil_bridge_wvalid (br_wvalid),
@@ -199,91 +202,66 @@ module shell_tb;
     .s_axil_bridge_arready (br_arready), .s_axil_bridge_rdata (br_rdata),
     .s_axil_bridge_rresp (br_rresp), .s_axil_bridge_rvalid (br_rvalid),
     .s_axil_bridge_rready (br_rready),
-    .irq (sh_irq),
+    .s_axil_window_awaddr (rmw_awaddr), .s_axil_window_awvalid (rmw_awvalid),
+    .s_axil_window_awready (rmw_awready), .s_axil_window_wdata (rmw_wdata),
+    .s_axil_window_wstrb (4'hF), .s_axil_window_wvalid (rmw_wvalid),
+    .s_axil_window_wready (rmw_wready), .s_axil_window_bresp (rmw_bresp),
+    .s_axil_window_bvalid (rmw_bvalid), .s_axil_window_bready (rmw_bready),
+    .s_axil_window_araddr (rmw_araddr), .s_axil_window_arvalid (rmw_arvalid),
+    .s_axil_window_arready (rmw_arready), .s_axil_window_rdata (rmw_rdata),
+    .s_axil_window_rresp (rmw_rresp), .s_axil_window_rvalid (rmw_rvalid),
+    .s_axil_window_rready (rmw_rready),
+    .irq_shell (sh_irq),
+    .irq_rm (rm_irq_out),
+    .s_axis_adc_tdata (src_tdata),
+    .s_axis_adc_tvalid (src_tvalid),
+    .adc_lost (src_overflow),
+    .m_axis_dma_tdata (dma_tdata),
+    .m_axis_dma_tvalid (dma_tvalid),
+    .m_axis_dma_tready (dma_tready),
+    .m_axis_dma_tlast (dma_tlast),
     .rm_resetn (rm_resetn),
-    .decouple (decouple),
-    .decoupled (decoupled),
-    .decoupled_write (decoupled_write),
-    .decoupled_read (decoupled_read),
-    .rm_timeout (rm_timeout),
-    .ingress_open (ingress_open),
-    .ingress_channel_enable (ingress_channel_enable),
-    .ingress_active (ingress_active),
-    .ingress_beat_delivered (ingress_delivered),
-    .ingress_beat_dropped (ingress_dropped),
-    .ingress_overflow (ingress_overflow),
-    .egress_open (egress_open),
-    .egress_frame_bytes (egress_frame_bytes),
-    .egress_active (egress_active),
-    .egress_mid_frame (egress_mid_frame),
-    .egress_fault (egress_fault),
-    .egress_bad_size (egress_bad_size),
-    .egress_clear_open (egress_clear_open),
-    .egress_frame_done (egress_frame_done),
-    .egress_framing_error (egress_framing_error));
-
-  rm_decoupler i_decoupler (
-    .clk (clk),
-    .resetn (resetn),
-    .s_axil_awaddr (rmw_awaddr), .s_axil_awvalid (rmw_awvalid), .s_axil_awready (rmw_awready),
-    .s_axil_wdata (rmw_wdata), .s_axil_wstrb (4'hF), .s_axil_wvalid (rmw_wvalid),
-    .s_axil_wready (rmw_wready), .s_axil_bresp (rmw_bresp), .s_axil_bvalid (rmw_bvalid),
-    .s_axil_bready (rmw_bready), .s_axil_araddr (rmw_araddr), .s_axil_arvalid (rmw_arvalid),
-    .s_axil_arready (rmw_arready), .s_axil_rdata (rmw_rdata), .s_axil_rresp (rmw_rresp),
-    .s_axil_rvalid (rmw_rvalid), .s_axil_rready (rmw_rready),
-    .m_axil_awaddr (rm_awaddr), .m_axil_awvalid (rm_awvalid), .m_axil_awready (see_awready),
-    .m_axil_wdata (rm_wdata), .m_axil_wstrb (rm_wstrb), .m_axil_wvalid (rm_wvalid),
-    .m_axil_wready (see_wready), .m_axil_bresp (raw_bresp), .m_axil_bvalid (see_bvalid),
-    .m_axil_bready (rm_bready), .m_axil_araddr (rm_araddr), .m_axil_arvalid (rm_arvalid),
-    .m_axil_arready (see_arready), .m_axil_rdata (see_rdata), .m_axil_rresp (raw_rresp),
-    .m_axil_rvalid (see_rvalid), .m_axil_rready (rm_rready),
+    .m_axil_rm_awaddr (rm_awaddr), .m_axil_rm_awvalid (rm_awvalid),
+    .m_axil_rm_awready (see_awready), .m_axil_rm_wdata (rm_wdata),
+    .m_axil_rm_wstrb (rm_wstrb), .m_axil_rm_wvalid (rm_wvalid),
+    .m_axil_rm_wready (see_wready), .m_axil_rm_bresp (raw_bresp),
+    .m_axil_rm_bvalid (see_bvalid), .m_axil_rm_bready (rm_bready),
+    .m_axil_rm_araddr (rm_araddr), .m_axil_rm_arvalid (rm_arvalid),
+    .m_axil_rm_arready (see_arready), .m_axil_rm_rdata (see_rdata),
+    .m_axil_rm_rresp (raw_rresp), .m_axil_rm_rvalid (see_rvalid),
+    .m_axil_rm_rready (rm_rready),
     .rm_irq (see_irq),
-    .irq (rm_irq_out),
-    .decouple (decouple),
-    .decoupled (decoupled),
-    .decoupled_write (decoupled_write),
-    .decoupled_read (decoupled_read),
-    .timed_out (rm_timeout));
+    .m_axis_rm_tdata (in_tdata),
+    .m_axis_rm_tuser (in_tuser),
+    .m_axis_rm_tvalid (in_tvalid),
+    .m_axis_rm_tready (see_s_tready),
+    .m_axis_rm_tlast (in_tlast),
+    .s_axis_rm_tdata (see_m_tdata),
+    .s_axis_rm_tvalid (see_m_tvalid),
+    .s_axis_rm_tready (out_s_tready),
+    .s_axis_rm_tlast (see_m_tlast));
 
-  ingress_gate i_ingress (
-    .clk (clk),
-    .resetn (resetn),
-    .s_axis_tdata (src_tdata),
-    .s_axis_tvalid (src_tvalid),
-    .s_overflow (src_overflow),
-    .m_axis_tdata (in_tdata),
-    .m_axis_tuser (in_tuser),
-    .m_axis_tvalid (in_tvalid),
-    .m_axis_tready (see_s_tready),
-    .m_axis_tlast (in_tlast),
-    .open (ingress_open),
-    .channel_enable (ingress_channel_enable),
-    .active (ingress_active),
-    .beat_delivered (ingress_delivered),
-    .beat_dropped (ingress_dropped),
-    .overflow (ingress_overflow));
-
-  egress_gate i_egress (
-    .clk (clk),
-    .resetn (resetn),
-    .s_axis_tdata (see_m_tdata),
-    .s_axis_tvalid (see_m_tvalid),
-    .s_axis_tready (out_s_tready),
-    .s_axis_tlast (see_m_tlast),
-    .m_axis_tdata (dma_tdata),
-    .m_axis_tvalid (dma_tvalid),
-    .m_axis_tready (dma_tready),
-    .m_axis_tlast (dma_tlast),
-    .open (egress_open),
-    .frame_bytes (egress_frame_bytes),
-    .force_close (decouple),
-    .active (egress_active),
-    .mid_frame (egress_mid_frame),
-    .fault (egress_fault),
-    .bad_size (egress_bad_size),
-    .clear_open (egress_clear_open),
-    .frame_done (egress_frame_done),
-    .framing_error (egress_framing_error));
+  // internal shell signals the checks observe
+  assign decouple = i_shell.decouple;
+  assign decoupled = i_shell.decoupled;
+  assign decoupled_write = i_shell.decoupled_write;
+  assign decoupled_read = i_shell.decoupled_read;
+  assign rm_timeout = i_shell.rm_timeout;
+  assign ingress_open = i_shell.ingress_open;
+  assign ingress_active = i_shell.ingress_active;
+  assign ingress_delivered = i_shell.ingress_beat_delivered;
+  assign ingress_dropped = i_shell.ingress_beat_dropped;
+  assign ingress_overflow = i_shell.ingress_overflow;
+  assign ingress_channel_enable = i_shell.ingress_channel_enable;
+  assign egress_open = i_shell.egress_open;
+  assign egress_active = i_shell.egress_active;
+  assign egress_mid_frame = i_shell.egress_mid_frame;
+  assign egress_fault = i_shell.egress_fault;
+  assign egress_bad_size = i_shell.egress_bad_size;
+  assign egress_clear_open = i_shell.egress_clear_open;
+  assign egress_frame_done = i_shell.egress_frame_done;
+  assign egress_framing_error = i_shell.egress_framing_error;
+  assign egress_frame_bytes = i_shell.egress_frame_bytes;
 
   null_v1 i_rm (
     .rm_clk (clk),
