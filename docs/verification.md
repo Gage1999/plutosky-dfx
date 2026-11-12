@@ -143,6 +143,7 @@ needed.  Logs go to `build/sim/`.
 | Test bench | Covers |
 |---|---|
 | `hw/ip/null_v1/tb/null_v1_tb.sv` | `null_v1` with the common control block `rm_ctrl` |
+| `hw/ip/shell/tb/shell_tb.sv` | `shell_ctrl`, `rm_decoupler`, `ingress_gate` and `egress_gate` around a real `null_v1` |
 
 What the `null_v1` bench checks, against `rm-interface.md`:
 
@@ -164,9 +165,32 @@ What the `null_v1` bench checks, against `rm-interface.md`:
 The bench stands in for the ingress gate: it offers a beat for one cycle and
 drops it when `s_axis_tready` is low.
 
+What the shell bench checks, against `static-shell.md`:
+
+| Area | Checks |
+|---|---|
+| Registers | reset values, reserved space, no aliasing above 0xFFF, `IRQ_STATUS` and the interrupt line |
+| Decoupled answers | OKAY with 0xFFFFFFFF on reads, writes dropped, each access counted |
+| Release order | `rm_resetn` low at least 16 cycles, coupling at least 16 cycles after it rises, never coupled while in reset |
+| Bridge register | the Xilinx PR decoupler contract at offset 0; rest of the page inert |
+| Kernel load | a bridge decouple latches `RM_RESET` and closes both gates; `RM_RESET` cannot clear under the bridge; the RM stays held after the kernel couples |
+| Isolation | with every RM output driven with random values, nothing reaches the DMA, the RM interrupt stays 0 and the PS is answered |
+| Silent RM | an access the RM never answers is completed by the decoupler when the service resets the RM |
+| Access timeout | a read and a write the RM never answers complete after 256 cycles with the decoupled answer; the RM stays decoupled, with `RM_TIMEOUT` and its interrupt cause, until `RM_RESET` |
+| Start and switch | the service sequences run as written; RM `INPUT_BEATS` equals `INGRESS_BEATS` |
+| Ingress | `sample_index` from 0 and tracking the input, `discontinuity` on the first beat and after every drop or overflow, `channel_valid`, zeroed lanes, one beat per cycle, counters equal the bench's own |
+| Egress sizes | 0, 32, 44 and 65544 bytes refused with `EGRESS_BAD_SIZE`; 40 accepted |
+| Egress close | a close inside a frame finishes it unpadded; a forced close pads it with zeros and is not a fault |
+| Framing errors | early and missing `tlast`: frame at the DMA still the latched size, fault set, gate shut until reopened, counter and interrupt cause |
+| Stalled DMA | padding waits; a new open abandons it and frames realign |
+
+The bench stands in for the CDC FIFO (one beat every 1 or 3 cycles) and for
+the egress DMA (ready, randomly stalled or stopped).
+
 Requires `verilator` and `iverilog` on the build host (Verilator 5.020 and
 Icarus Verilog 12.0 used).
 
 ## Planned
 
-- simulation test benches for the static shell stream gates and decoupler
+- a test bench for the block design wiring once the CDC FIFO and egress DMA
+  are in

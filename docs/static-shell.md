@@ -3,8 +3,9 @@
 Register block and behavior for the static side of the
 reconfigurable partition: stream gates, RM reset, decoupler and counters.
 
-Status: accepted 2026-11-12, not yet implemented.  The decisions are listed
-at the end.  The RM's own registers are in `rm-interface.md`; this document
+Status: accepted 2026-11-12; implemented in `hw/ip/shell/` and simulated
+(`verification.md`), not yet in the block design or on the board.  The
+decisions are listed at the end.  The RM's own registers are in `rm-interface.md`; this document
 covers everything that file calls "static".
 
 ## Terms
@@ -118,7 +119,29 @@ Timing rules:
   short the request
 - on release, `rm_resetn` rises first and the decoupler couples 16 cycles
   later, so the RM is out of reset before any access can reach it
-- the decoupler changes state only between AXI transactions, never inside one
+- coupling happens only in a gap between AXI accesses, never inside one
+- decoupling is immediate.  An access already sent to the RM is answered by
+  the decoupler like any other decoupled access, and counted: the RM it was
+  sent to is in reset and will never answer
+- `RM_RESET` cannot be cleared while the bridge bit is 1; the write is ignored
+
+### Access timeout
+
+A coupled RM is supposed to answer every access within 16 cycles
+(`rm-interface.md`).  One that never answers would stall the CPU, and a
+stalled CPU cannot reset it.  So the decoupler gives up on an access 256
+`rm_clk` cycles (2.56 us) after forwarding it:
+
+| Step | Behavior |
+|---|---|
+| Answer | the decoupler completes the access as a decoupled one: OKAY, reads 0xFFFFFFFF, counted in `DECOUPLED_ACCESSES` |
+| Afterwards | the RM stays decoupled, with `STATUS.RM_TIMEOUT` and `STATUS.DECOUPLED` set, although it is not in reset |
+| Recovery | only `RM_RESET` clears it, through the normal release sequence |
+| Gates | not closed by the timeout; the service closes them as part of the reset |
+
+It stays decoupled because a late answer from the RM would otherwise be
+taken as the response to the next access.  The service treats a timeout like
+a failed switch (scenario S7).
 - the service waits for `STATUS.DECOUPLED` = 0 before it touches the RM window
 
 ## Bridge register
@@ -216,7 +239,8 @@ Rules for the open bits:
 | 5 | `EGRESS_FAULT` | a framing error closed the egress gate; cleared by the next `EGRESS_OPEN` 0 -> 1 |
 | 6 | `EGRESS_MID_FRAME` | the egress gate is inside a frame |
 | 7 | `EGRESS_BAD_SIZE` | the last attempt to open the egress gate was refused: `EGRESS_FRAME_BYTES` not a multiple of 8, below 40 or above 65536 |
-| 31:8 | reserved | 0 |
+| 8 | `RM_TIMEOUT` | the RM left an access unanswered and is held decoupled; cleared by `RM_RESET` |
+| 31:9 | reserved | 0 |
 
 `IRQ_STATUS` and `IRQ_ENABLE`:
 
@@ -226,7 +250,8 @@ Rules for the open bits:
 | 1 | `INGRESS_DROPPED` | the ingress gate drops a beat |
 | 2 | `DECOUPLED_ACCESS` | the decoupler answers an access |
 | 3 | `CDC_OVERFLOW` | a sample instant is lost ahead of the gate |
-| 31:4 | reserved | 0 |
+| 4 | `RM_TIMEOUT` | the decoupler times out an access |
+| 31:5 | reserved | 0 |
 
 One active-high level line, `irq = 1` while any enabled cause is set, as for
 the RM.  The v1 service leaves `IRQ_ENABLE` at 0 and polls.
@@ -238,10 +263,19 @@ Follows RM-01 in `rm-interface.md`.  What the shell adds:
 | Event | Behavior |
 |---|---|
 | Open | takes effect on the next sample instant.  `sample_index` restarts at 0, the first beat carries `discontinuity`, `CHANNEL_ENABLE` is sampled |
+| Offer | each beat is offered for exactly one `rm_clk` cycle: `s_axis_tvalid` is high for that cycle whatever `s_axis_tready` does |
 | Close | takes effect at once.  The input has no frames, so there is nothing to finish |
-| RM not ready while open | the beat is dropped and counted in `INGRESS_DROPPED`; `sample_index` still advances |
+| RM not ready in that cycle | the beat is dropped and counted in `INGRESS_DROPPED`; `sample_index` still advances |
 | Closed | samples are discarded and not counted as dropped |
 | Disabled channel | its lanes carry 0 |
+
+The one-cycle offer is the only place the shell departs from plain
+AXI4-Stream, where a source holds `tvalid` until `tready`.  Holding is not
+possible here: at 61.44 MSPS the next sample is 1.6 cycles away.
+
+A beat offered in the cycle before a decouple request is still on the wire
+for one more cycle.  The RM goes into reset in that same cycle, so it has no
+effect.
 
 The CDC FIFO in front of the gate cannot fill in normal operation: the gate
 takes one beat per 10 ns cycle whether open or closed, and samples arrive at
@@ -262,9 +296,15 @@ Follows RM-02.  What the shell adds:
 | Decouple or `RM_RESET` inside a frame | forced close: the gate pads the frame with zero beats to the latched size, so the DMA transfer ends |
 | Framing error | as in `rm-interface.md`: stop accepting, pad with zeros, count, set `EGRESS_FAULT`, clear `EGRESS_OPEN` |
 | `tlast` to the DMA | generated by the gate on the last beat of every frame, never copied from the RM |
+| Open request while padding | the padding and any beat still waiting for the DMA are abandoned, and the gate starts a new frame |
 
 Because the gate drives `tlast` itself, the DMA only ever sees frames of
 exactly the latched size.
+
+Padding needs the DMA to keep accepting, so the service keeps the DMA armed
+until `EGRESS_ACTIVE` is 0.  If the DMA was stopped first, the padding waits
+forever; the next open request abandons it, which is safe only because the
+service has reset the DMA in between.
 
 A padded frame is not reliably marked invalid.  If the cut falls after the
 header, the buffer starts with a valid `magic` and ends in zeros.  The
@@ -280,8 +320,12 @@ Service start after boot:
 3. Wait for `STATUS.DECOUPLED` = 0
 4. Run the DFX-15 checks on the RM: identity, `SCRATCH`, self-test
 5. Read the RM's `FRAME_BYTES`, write it to `EGRESS_FRAME_BYTES`
-6. Arm the DMA, set `EGRESS_OPEN`, set `INGRESS_OPEN` with `CHANNEL_ENABLE`,
-   set the RM's `RUN`
+6. Arm the DMA and set `EGRESS_OPEN`
+7. Set the RM's `RUN`
+8. Set `INGRESS_OPEN` with `CHANNEL_ENABLE`
+
+`RUN` comes before `INGRESS_OPEN`: an idle RM is not ready, so beats
+arriving before `RUN` would be dropped and counted as overruns.
 
 Switch (scenario S3):
 
@@ -303,6 +347,20 @@ Framing error:
 2. Set `RM_RESET`, stop the DMA, discard buffers in flight
 3. Either continue from step 2 of the start sequence, or switch to `null-v1`
 
+## Source
+
+| File | Block |
+|---|---|
+| `hw/ip/shell/shell_ctrl.v` | `shell_ctrl` registers and the bridge register |
+| `hw/ip/shell/rm_decoupler.v` | decoupler |
+| `hw/ip/shell/ingress_gate.v` | ingress gate |
+| `hw/ip/shell/egress_gate.v` | egress gate |
+| `hw/ip/common/axil_slave_if.v` | AXI4-Lite front end shared with the RM control block |
+| `hw/ip/shell/tb/shell_tb.sv` | test bench: all four blocks around a real `null_v1` |
+
+The CDC FIFO, the egress DMA and the wiring between these blocks belong to
+the block design and do not exist yet.
+
 ## Decisions
 
 Settled 2026-11-12.
@@ -318,6 +376,7 @@ Settled 2026-11-12.
 | Counter lifetime | count from power-on, never cleared | clear on gate open: loses history across a switch |
 | `channel_valid` source | `CHANNEL_ENABLE`, written by the service | the IIO channel enables: those describe the IIO capture path, which is independent |
 | Addresses and interrupt lines | as in "Address map and interrupts" | none: any free 64 KiB aligned block works, and the choice is fixed for the life of the shell either way |
+| Unanswered access | the decoupler times out after 256 cycles and stays decoupled until `RM_RESET` (added 2026-11-12) | no timeout: a module that stops answering hangs the CPU, which then cannot reset it.  Recoupling after the timeout: a late answer would be mistaken for the next response |
 | Bridge device tree name | `"plutosky,rm-bridge-1.0", "xlnx,pr-decoupler-1.00"` | the Xilinx name alone: claims an IP that is not in the design.  A new name alone: needs a kernel patch, and the build has no patch step |
 
 ## Open items outside this block

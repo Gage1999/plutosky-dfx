@@ -7,8 +7,8 @@ Status:
 
 | Part | State |
 |---|---|
-| Streams (RM-01, RM-02) | accepted 2026-10-13; RM side implemented in `null-v1`, simulated; static gates not yet implemented |
-| Control registers (RM-03 to RM-07) | accepted 2026-11-12; implemented in `hw/ip/rm_common/rm_ctrl.v`, simulated; decoupler not yet implemented |
+| Streams (RM-01, RM-02) | accepted 2026-10-13; RM side implemented in `null-v1`, simulated; static gates implemented in `hw/ip/shell/`, simulated |
+| Control registers (RM-03 to RM-07) | accepted 2026-11-12; implemented in `hw/ip/rm_common/rm_ctrl.v`, simulated, as is the decoupler |
 
 The decisions for each part are listed at the end.
 
@@ -105,6 +105,10 @@ Rules:
 
 - The ADC cannot be stalled.  The RM should hold `s_axis_tready` high whenever
   it is not idle
+- The ingress gate offers each beat for exactly one cycle and does not hold
+  `s_axis_tvalid` waiting for `s_axis_tready`.  This is the one exception to
+  the handshake rule in "Common rules"; the RM must sample the beat in the
+  cycle both are high
 - When `s_axis_tready` is low, the ingress gate drops beats rather than
   stalling, counts them in a static `INGRESS_DROPPED` register, and sets
   `discontinuity` on the next beat it delivers.  `sample_index` jumps by the
@@ -259,7 +263,7 @@ This covers the RM's registers only.  The static shell has its own block
 | Upper offsets | the RM decodes the full 16-bit offset: 0x1000 to 0xFFFF read 0 and ignore writes.  Dropping the upper bits would alias them onto the common block |
 | Width | 32-bit, word-aligned accesses only |
 | Owner | the device service is the only reader and writer.  The kernel binds the window with `uio_pdrv_genirq` (already in the defconfig) and touches no register |
-| Response | the RM answers every address in its window with OKAY, reserved ones included, within 16 `rm_clk` cycles.  It never stalls and never returns an error |
+| Response | the RM answers every address in its window with OKAY, reserved ones included, within 16 `rm_clk` cycles.  It never stalls and never returns an error.  The shell gives up after 256 cycles and decouples the RM until it is reset (`static-shell.md`) |
 | Reserved | registers and bits marked reserved read 0; writes to them are ignored |
 | Reset values | as listed; all set by `rm_resetn` |
 | Configuration | extension registers are written only while `STATUS.IDLE` is 1, and take effect at the next `CONTROL.RUN` 0 -> 1 |
