@@ -170,8 +170,9 @@ Behavior and limits:
 
 ## Static shell build checks
 
-Done once on the 2026-11-12 build with the static shell, from the routed
-design and the exported hardware description:
+Done once on the 2026-11-12 build with the static shell and `null-v1`
+instantiated directly, before the DFX flow, from the routed design and the
+exported hardware description:
 
 | Check | Result |
 |---|---|
@@ -186,6 +187,40 @@ design and the exported hardware description:
 Not checked: the design-wide `report_cdc` lists critical crossings between
 `clk_fpga_0` and the ADC sample clock.  They were not compared against a
 build without the shell, so it is not shown that all of them predate it.
+
+## DFX build checks
+
+Every implementation run (`hw/dfx/dfx_common.tcl`) stops with an error
+unless all nets are routed and setup and hold slack are not negative.
+
+`make dfx-check` implements `null-v1` a second time, against the locked
+static checkpoint, the way every later module is built, and runs Vivado's
+`pr_verify` against the static build's own configuration.  `pr_verify`
+compares the partition pins and all static placement and routing of the
+two checkpoints; a partial bitstream is only written to stay if they match.
+
+First DFX build, 2026-11-12, from a tree with uncommitted changes:
+
+| Check | Result |
+|---|---|
+| DFX design rules, routed design | no errors; warnings and advisories only, all in ADI and Xilinx IP |
+| Timing, static with `null-v1` | met, WNS +0.498 ns, WHS +0.022 ns |
+| Static logic inside the partition | none (checked on the trial build with the same floorplan) |
+| `make dfx-check` | timing met, WNS +0.498 ns, WHS +0.035 ns; `pr_verify`: compatible, 294 partition pins and 39671 static cells compared |
+| `BUILD_ID` | synthesis log shows the first 8 digits of the commit bound to the parameter |
+| Manifest | static commit and clean flag, bitstream hash, `null-v1` ID 1, version 1.0.0, ABI 1.0, partial hash |
+| Implementing the static design twice from one synthesized netlist | identical configuration data; the two `.bit` files differ only in the time stamp in their header |
+
+Not checked yet:
+
+- nothing built by this flow has run on the board, neither the full
+  bitstream nor a partial load
+- the `.bit.bin` form is what `bootgen` writes for the FPGA manager; it is
+  proven only when a partial load succeeds
+- a module other than `null-v1`
+- whether synthesizing the static design twice gives the same netlist.  The
+  manifest hash covers the `.bit` file with its header, so two identical
+  builds have different hashes
 
 ## RTL simulation
 

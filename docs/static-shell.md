@@ -4,10 +4,10 @@ Register block and behavior for the static side of the
 reconfigurable partition: stream gates, RM reset, decoupler and counters.
 
 Status: accepted 2026-11-12; implemented in `hw/ip/shell/`, simulated
-(`verification.md`) and wired into the block design, with `null-v1`
-instantiated directly in place of the partition.  Run on the board with
-`make shell-test` on 2026-11-12: registers, frames through the egress DMA,
-counters and a framing error pass.  Interrupts and a forced close inside a
+(`verification.md`) and wired into the block design around the
+reconfigurable partition.  Run on the board with `make shell-test` on
+2026-11-12, in a build with `null-v1` instantiated directly: registers,
+frames through the egress DMA, counters and a framing error pass.  Interrupts and a forced close inside a
 frame are not yet tested on the board.
 The decisions are listed at the end.  The RM's own registers are in
 `rm-interface.md`; this document covers everything that file calls "static".
@@ -395,7 +395,9 @@ Framing error:
 | `hw/ip/common/axil_slave_if.v` | AXI4-Lite front end shared with the RM control block |
 | `hw/ip/shell/tb/shell_tb.sv` | test bench: `shell_top` around a real `null_v1` |
 | `hw/ip/shell/tb/ingress_cdc_tb.sv` | test bench: `ingress_cdc` with the real XPM FIFO |
+| `hw/ip/shell/rm_slot.v` | placeholder for the partition: the RM ports and nothing else |
 | `hw/plutosky/system_shell_bd.tcl` | block design: the cells below, their addresses and interrupts |
+| `hw/dfx/` | DFX build: floorplan, module synthesis, static and module implementation; see `build.md` |
 
 ## Block design
 
@@ -406,7 +408,7 @@ Framing error:
 |---|---|---|
 | `rm_ingress_cdc` | `ingress_cdc` | `util_ad9361_adc_fifo` outputs, `rm_shell` |
 | `rm_shell` | `shell_top` | GP0 interconnect (three ports), `rm`, `axi_rm_egress_dma`, interrupts ps-10 and ps-9 |
-| `rm` | `null_v1`, instantiated directly for now | `rm_shell` only, plus `rm_clk` |
+| `rm` | the reconfigurable partition: `rm_slot`, an empty placeholder with the RM ports, replaced by a real module in the DFX flow | `rm_shell` only, plus `rm_clk` |
 | `axi_rm_egress_dma` | ADI `axi_dmac`: AXI4-Stream in, memory-mapped out, 64 bits both sides, no scatter-gather, not cyclic | `rm_shell`, HP0, interrupt ps-11 |
 | `axi_hp0_interconnect` | memory path for the egress DMA | PS `S_AXI_HP0` |
 | `axi_sysid_0`, `rom_sys_0` | ADI system ID and its ROM | GP0 interconnect |
@@ -414,6 +416,26 @@ Framing error:
 Partition boundary: every signal of the `rm` cell comes from `rm_shell`,
 except `rm_clk`, which is `FCLK_CLK0` directly (RM-05).  The DFX flow turns
 exactly that cell into the reconfigurable partition.
+
+Floorplan (`hw/dfx/pblock_rm.xdc`): the partition is the top row of the
+device, clock regions X0Y2 and X1Y2.
+
+| Resource | In the partition | Whole device |
+|---|---|---|
+| LUTs | 14000 | 53200 |
+| Flip-flops | 28000 | 106400 |
+| Block RAM (36 Kb) | 40 | 140 |
+| DSP blocks | 60 | 220 |
+
+- Slice columns X68 to X79 of that row are not part of it: Vivado snaps the
+  range around them, and static logic may use them
+- No static logic is placed inside the partition; static wires cross it, to
+  the processor's bus pins and to nine AD9363 GPIO pins on its edge
+- `RESET_AFTER_RECONFIG` is set: after a partial load the module's
+  flip-flops take their initial values before `rm_resetn` is released.  It
+  needs a partition of full clock-region height, which this is
+- Changing the floorplan or any partition pin gives a new static design, and
+  every module must be rebuilt against it
 
 Egress DMA memory port: HP1 and HP2 already carry the IIO capture and
 transmit DMAs.  The egress DMA gets HP0 to itself, so an RM's frames never
@@ -455,5 +477,3 @@ Settled 2026-11-12.
   device tree
 - Whether the partial load goes through a device tree overlay on an FPGA
   region.  The kernel bridge decision assumes it does
-- Reset of the RM's flip-flops right after a partial load, before
-  `rm_resetn` matters.  Part of the DFX flow

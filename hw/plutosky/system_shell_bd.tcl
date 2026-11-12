@@ -1,7 +1,7 @@
 ###############################################################################
 ## Static shell for the reconfigurable partition: sample tee and clock
 ## crossing, stream gates, decoupler, egress DMA, build ID and the RM cell
-## The RM is instantiated directly here; the DFX flow later replaces that cell
+## The RM cell holds a placeholder; the DFX flow reads the real module into it
 ###############################################################################
 
 source $ad_hdl_dir/projects/scripts/adi_pd.tcl
@@ -18,8 +18,7 @@ add_files -norecurse -fileset sources_1 [list \
   "$shell_ip_dir/shell/egress_gate.v" \
   "$shell_ip_dir/shell/shell_top.v" \
   "$shell_ip_dir/shell/ingress_cdc.v" \
-  "$shell_ip_dir/rm_common/rm_ctrl.v" \
-  "$shell_ip_dir/null_v1/null_v1.v" ]
+  "$shell_ip_dir/shell/rm_slot.v" ]
 update_compile_order -fileset sources_1
 
 ## Connects one AXI4-Lite slave interface of a cell to the GP0 interconnect
@@ -57,6 +56,12 @@ proc shell_sysid_init_file {} {
   if {$failed} {
     error $message
   }
+
+  # the identity this static build reports, for the DFX manifest
+  set clean [expr {[exec git status --porcelain] eq "" ? "true" : "false"}]
+  set id_file [open "static_build_id.json" w]
+  puts $id_file "{\"commit\": \"[exec git rev-parse HEAD]\", \"clean\": $clean, \"commit_time\": $commit_time}"
+  close $id_file
 }
 
 # sample tee: a second reader on the ADC FIFO output, ahead of the IIO packer
@@ -81,10 +86,10 @@ ad_connect $sys_cpu_resetn rm_shell/resetn
 ad_connect rm_ingress_cdc/m_axis rm_shell/s_axis_adc
 ad_connect rm_ingress_cdc/m_lost rm_shell/adc_lost
 
-# reconfigurable module: every connection to this cell comes from rm_shell,
+# reconfigurable partition: every connection to this cell comes from rm_shell,
 # apart from the clock
 
-create_bd_cell -type module -reference null_v1 rm
+create_bd_cell -type module -reference rm_slot rm
 
 ad_connect $sys_cpu_clk rm/rm_clk
 ad_connect rm_shell/rm_resetn rm/rm_resetn

@@ -36,7 +36,9 @@ lists them.
 | Target | Output | Notes |
 |---|---|---|
 | `make fetch` | `build/downloads/` | hash-verified downloads |
-| `make bitstream` | `build/hw/system_top.bit`, `build/hw/system_top.xsa` | runs ADI's project make in `hw/plutosky/`, which builds the needed IP first |
+| `make bitstream` | `build/hw/system_top.bit`, `build/hw/system_top.xsa`, `build/dfx/` | ADI's project make in `hw/plutosky/` builds the IP and synthesizes the static design; the DFX flow then implements it with `null-v1`; see "DFX build" |
+| `make rm RM=<name>` | `build/dfx/rm/<name>/` | one more module's partial bitstream, built against the locked static design |
+| `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see `verification.md` |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig` |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
@@ -44,7 +46,7 @@ lists them.
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog` and Vivado's xsim |
-| `make reports` | `build/hw/reports/` | utilization and timing from the built project |
+| `make reports` | none | lists the reports in `build/dfx/static/reports/`, written by the implementation run |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
@@ -55,9 +57,13 @@ expects; all of it is gitignored.  `make bitstream` always defers to ADI's
 make, which decides what to rebuild.  Other targets rebuild only when their
 inputs change:
 
-- `boot` and `bundle` re-run ADI's make when a file in `hw/plutosky/`, a
-  Verilog file in `hw/ip/` or the `third_party/adi-hdl` pin is newer than
-  `build/hw/system_top.bit`
+- `boot` and `bundle` re-run `make bitstream` when a file in `hw/plutosky/`
+  or `hw/dfx/`, a Verilog file in `hw/ip/` or the `third_party/adi-hdl` pin
+  is newer than `build/hw/system_top.bit`
+- inside `make bitstream`, the static design is synthesized again only when
+  the block design or the shell RTL changes, and a module only when its own
+  sources change.  A change to `null-v1` alone re-runs the implementation,
+  which gives a new static build
 - `kernel` rebuilds when the defconfig or the `third_party/adi-linux` pin
   changes
 - `uenv` regenerates on every run, so `KERNEL_IMAGE` and `DTB_IMAGE` given on
@@ -154,6 +160,60 @@ Modules built later must use the same compiler and flags as the kernel.
 
 Deployed 2026-10-10; passed the ten PLT-04 cold boots on 2026-10-13, with the
 USB PHY reset fix.  See `bring-up-log.md`.
+
+## DFX build
+
+The design has one reconfigurable partition, the block design cell `rm`.
+`make bitstream` builds it in three stages:
+
+| Stage | Script | What it does |
+|---|---|---|
+| Static synthesis | `hw/plutosky/system_project.tcl` | ADI's project flow up to synthesis.  The `rm` cell holds `hw/ip/shell/rm_slot.v`, an empty module with the RM ports, so the static netlist does not depend on any module |
+| Module synthesis | `hw/dfx/rm_synth.tcl` | one module, out of context, with `BUILD_ID` set to the first 8 hex digits of the commit |
+| Static implementation | `hw/dfx/static_impl.tcl` | empties the `rm` cell, reads `null-v1` into it, applies `hw/dfx/pblock_rm.xdc`, places and routes, writes the full bitstream and the `null-v1` partial bitstream, then locks placement and routing of the static part and saves it |
+
+Every other module is implemented by `hw/dfx/rm_impl.tcl` against the saved
+static checkpoint (`make rm RM=<name>`), checked with `pr_verify` against
+the static build's own configuration, and its partial bitstream is deleted
+if that check fails.  Both implementation scripts stop with an error when a
+net is unrouted or timing is not met.
+
+Outputs in `build/dfx/`:
+
+| File | Contents |
+|---|---|
+| `static/system_top.bit` | full bitstream: static design with `null-v1`; copied to `build/hw/` for `BOOT.bin` |
+| `static/config_routed.dcp` | routed static design with `null-v1` |
+| `static/static_locked.dcp` | locked static design with an empty partition: what modules are built against |
+| `static/reports/` | timing, utilization (whole design and partition), routing status, DRC |
+| `rm/<name>/synth.dcp`, `build_id.txt` | module netlist and the commit it was built from |
+| `rm/<name>/<name>_partial.bit` | partial bitstream as Vivado writes it |
+| `rm/<name>/<name>_partial.bit.bin` | the same converted by `bootgen` to the form the Linux FPGA manager loads on Zynq |
+| `manifest.json` | pairs the static build with its modules, below |
+
+A partial bitstream is valid only on the exact static build it was
+implemented against.  Building a module never rebuilds the static design by
+itself, but anything that does (`make bitstream` after a shell change, or
+`make clean`) makes every earlier partial bitstream unusable.
+
+`build/dfx/manifest.json` (`tools/write-dfx-manifest.py`, BLD-05):
+
+| Field | Source |
+|---|---|
+| `board`, `part` | fixed |
+| `static.commit`, `clean`, `commit_time` | written by the static synthesis run; the same values the board reports through `axi_sysid` |
+| `static.bitstream_sha256` | the full bitstream |
+| `modules.<name>.module_id`, `module_version`, `rm_abi` | the `MODULE_ID`, `MODULE_VERSION`, `ABI_MAJOR` and `ABI_MINOR` localparams of the module's top source |
+| `modules.<name>.build_id`, `clean` | commit at module synthesis; `build_id` is what the module's `BUILD_ID` register reads |
+| `modules.<name>.partial_sha256` | the `.bit.bin` file |
+| `modules.<name>.overlay`, `overlay_sha256` | empty until the device tree overlays exist |
+
+`RMS="null_v1 <name>..."` selects the modules listed; the default is
+`null_v1` alone.
+
+Adding a module: put its RTL under `hw/ip/<name>/` with a top module named
+`<name>` that has exactly the ports of `rm_slot.v`, a `BUILD_ID` parameter
+and the four localparams above, then list its sources in `hw/dfx/rms.mk`.
 
 ## Adding sources and IP
 

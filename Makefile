@@ -25,7 +25,20 @@ HDL_PROJECT := $(REPO_ROOT)/hw/plutosky
 BITSTREAM := $(BUILD)/hw/system_top.bit
 XSA := $(BUILD)/hw/system_top.xsa
 HW_SOURCES := $(wildcard $(HDL_PROJECT)/*.tcl $(HDL_PROJECT)/*.v $(HDL_PROJECT)/*.xdc) \
-	$(wildcard hw/ip/*/*.v) $(HDL_PROJECT)/Makefile
+	$(wildcard hw/ip/*/*.v hw/dfx/*) $(HDL_PROJECT)/Makefile
+
+include hw/dfx/rms.mk
+DFX := $(BUILD)/dfx
+DFX_STATIC := $(DFX)/static
+# kept apart so an edit to the module flow does not force a new static build
+DFX_STATIC_SCRIPTS := hw/dfx/static_impl.tcl hw/dfx/dfx_common.tcl hw/dfx/pblock_rm.xdc
+DFX_RM_SCRIPTS := hw/dfx/rm_impl.tcl hw/dfx/dfx_common.tcl
+STATIC_XSA := $(HDL_PROJECT)/plutosky.sdk/system_top.xsa
+STATIC_RM_PARTIAL := $(DFX)/rm/$(STATIC_RM)/$(STATIC_RM)_partial.bit
+VIVADO_BATCH := vivado -mode batch -nojournal -notrace
+BOOTGEN ?= bootgen
+# modules listed in the DFX manifest
+RMS ?= $(STATIC_RM)
 
 # a submodule's HEAD file is rewritten on checkout, so it keys rebuilds to the pinned commit
 submodule_head = $(shell git -C $(1) rev-parse --absolute-git-dir 2>/dev/null)/HEAD
@@ -50,14 +63,16 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports backup flash smoke shell-test clean distclean help FORCE
+	check-dts check-defconfig sim reports rm dfx-check backup flash smoke shell-test clean distclean help FORCE
 
 all: bundle
 
 help:
 	@echo "fetch            download and verify pinned vendor files and toolchain"
 	@echo "toolchain        extract the pinned cross toolchain into build/toolchain"
-	@echo "bitstream        build the Vivado project, copy .bit and .xsa to build/hw"
+	@echo "bitstream        synthesize the static design, implement it with null-v1 (DFX), write the DFX manifest"
+	@echo "rm RM=<name>     build one module's partial bitstream against the locked static design"
+	@echo "dfx-check        implement null-v1 again against the locked static design and run pr_verify"
 	@echo "boot             package BOOT.bin (vendor FSBL + bitstream + vendor U-Boot)"
 	@echo "kernel           build the Linux uImage from sw/linux/plutosky_dfx_defconfig"
 	@echo "dtb              compile sw/devicetree/plutosky.dts"
@@ -95,11 +110,58 @@ $(BUILD)/toolchain/.extracted: $(TOOLCHAIN_TARBALL)
 	@touch $@
 
 # ADI's project make owns dependency tracking for the IP library and project
+# and synthesizes the static design; the DFX flow then implements it
 bitstream:
 	$(VIVADO_ENV) $(MAKE) -C $(HDL_PROJECT)
+	$(MAKE) $(DFX)/manifest.json
 	mkdir -p $(BUILD)/hw
-	cp $(HDL_PROJECT)/plutosky.runs/impl_1/system_top.bit $(BITSTREAM)
-	cp $(HDL_PROJECT)/plutosky.sdk/system_top.xsa $(XSA)
+	cp $(DFX_STATIC)/system_top.bit $(BITSTREAM)
+	cp $(STATIC_XSA) $(XSA)
+
+.SECONDEXPANSION:
+
+# BUILD_ID is the commit at synthesis time, as for the static build ID
+$(DFX)/rm/%/synth.dcp: $$(RM_$$*_SOURCES) hw/dfx/rm_synth.tcl hw/dfx/dfx_common.tcl
+	mkdir -p $(@D)
+	git describe --always --dirty --abbrev=8 --exclude '*' > $(@D)/build_id.txt
+	cd $(@D) && $(VIVADO_ENV) $(VIVADO_BATCH) -log synth.log -source $(REPO_ROOT)/hw/dfx/rm_synth.tcl \
+		-tclargs $(@D) $* $$(git -C $(REPO_ROOT) rev-parse --short=8 HEAD) \
+		$(addprefix $(REPO_ROOT)/,$(RM_$*_SOURCES))
+
+# one Vivado run writes all four files; the locked checkpoint is written last,
+# so its recipe touches the other three to keep them newer than it
+$(DFX_STATIC)/system_top.bit $(DFX_STATIC)/config_routed.dcp $(STATIC_RM_PARTIAL): $(DFX_STATIC)/static_locked.dcp ;
+
+$(DFX_STATIC)/static_locked.dcp: $(STATIC_XSA) $(DFX)/rm/$(STATIC_RM)/synth.dcp $(DFX_STATIC_SCRIPTS)
+	mkdir -p $(DFX_STATIC)
+	cd $(DFX_STATIC) && $(VIVADO_ENV) $(VIVADO_BATCH) -log static_impl.log \
+		-source $(REPO_ROOT)/hw/dfx/static_impl.tcl -tclargs $(HDL_PROJECT)/plutosky.xpr \
+		$(DFX_STATIC) $(STATIC_RM) $(DFX)/rm/$(STATIC_RM)/synth.dcp $(DFX)/rm/$(STATIC_RM)
+	touch $(DFX_STATIC)/system_top.bit $(DFX_STATIC)/config_routed.dcp $(STATIC_RM_PARTIAL)
+
+# RM selects the module: make rm RM=<name>
+rm: $(DFX)/rm/$(RM)/$(RM)_partial.bit.bin
+
+$(DFX)/rm/%_partial.bit: $(DFX)/rm/$$(*D)/synth.dcp $(DFX_STATIC)/static_locked.dcp $(DFX_RM_SCRIPTS)
+	cd $(@D) && $(VIVADO_ENV) $(VIVADO_BATCH) -log rm_impl.log -source $(REPO_ROOT)/hw/dfx/rm_impl.tcl \
+		-tclargs $(DFX_STATIC) $(*F) $(@D)/synth.dcp $(@D)
+
+# the Linux FPGA manager on Zynq takes bootgen's byte-swapped form, not Vivado's .bin
+%.bit.bin: %.bit
+	cd $(@D) && printf 'all:\n{\n\t%s\n}\n' $(<F) > $(<F).bif && \
+		$(VIVADO_ENV) $(BOOTGEN) -arch zynq -image $(<F).bif -process_bitstream bin -w on
+
+$(DFX)/manifest.json: $(DFX_STATIC)/system_top.bit $$(foreach rm,$$(RMS),$(DFX)/rm/$$(rm)/$$(rm)_partial.bit.bin) \
+		tools/write-dfx-manifest.py
+	tools/write-dfx-manifest.py $@ $(HDL_PROJECT)/static_build_id.json $(DFX_STATIC)/system_top.bit \
+		$(foreach rm,$(RMS),$(rm)=$(firstword $(RM_$(rm)_SOURCES)))
+
+# implements the boot-time RM a second time, against the locked static, and
+# runs pr_verify: the path every later RM takes
+dfx-check: $(DFX_STATIC)/static_locked.dcp $(DFX_RM_SCRIPTS)
+	mkdir -p $(DFX)/check
+	cd $(DFX)/check && $(VIVADO_ENV) $(VIVADO_BATCH) -log rm_impl.log -source $(REPO_ROOT)/hw/dfx/rm_impl.tcl \
+		-tclargs $(DFX_STATIC) $(STATIC_RM) $(DFX)/rm/$(STATIC_RM)/synth.dcp $(DFX)/check
 
 # an edit under hw/ or a new ADI HDL pin re-runs ADI's make, which decides what to rebuild
 $(BITSTREAM): $(HW_SOURCES) $(ADI_HDL_HEAD)
@@ -171,10 +233,9 @@ check-defconfig: $(BUILD)/toolchain/.extracted
 sim:
 	$(VIVADO_ENV) $(MAKE) -C hw/ip sim SIM_BUILD=$(BUILD)/sim
 
-reports:
-	mkdir -p $(BUILD)/hw/reports
-	cd $(BUILD)/hw/reports && $(VIVADO_ENV) vivado -mode batch -nojournal -nolog \
-		-source $(REPO_ROOT)/tools/vivado-reports.tcl -tclargs $(HDL_PROJECT)/plutosky.xpr
+# written by the DFX implementation run itself
+reports: $(DFX_STATIC)/static_locked.dcp
+	@ls $(DFX_STATIC)/reports/*
 
 backup:
 	tools/backup-pluto-sd.py
@@ -190,7 +251,7 @@ shell-test:
 	tools/shell-test.py $(SHELL_TEST_ARGS)
 
 clean:
-	rm -rf $(BUILD)/hw $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
+	rm -rf $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)

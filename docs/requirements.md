@@ -67,7 +67,7 @@ Out of scope for version 1:
 | BLD-02 | The fetch step shall reject any download whose SHA-256 does not match `third_party/downloads.lock` | 0 | T | met: `make fetch` |
 | BLD-03 | Rebuilding the same inputs from the same checkout path shall produce byte-identical `BOOT.bin`, device tree, `uEnv.txt` and kernel image | 0 | T | met: `build.md`, Reproducibility |
 | BLD-04 | `make bundle` shall write a manifest with the SHA-256 of every bundle file and the bitstream, plus the repository and submodule revisions | 0 | I | met |
-| BLD-05 | The build shall write a manifest pairing board and part, static build ID, static full bitstream hash, RM ID and version, partial bitstream hash, overlay hash and RM ABI version | 1 | I | open |
+| BLD-05 | The build shall write a manifest pairing board and part, static build ID, static full bitstream hash, RM ID and version, partial bitstream hash, overlay hash and RM ABI version | 1 | I | partly met: `build/dfx/manifest.json` has every field except the overlay hash, which waits for the overlays |
 | BLD-06 | The build shall fail if the packaged `BOOT.bin` header does not carry the expected `fsbl_length` | 0 | T | met: `tools/make-boot.sh` |
 | BLD-07 | The pristine vendor device tree decompilation shall recompile to the vendor DTB byte for byte | 0 | T | met: `make check-dts` |
 | BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |

@@ -17,7 +17,7 @@ sources and hash-checked vendor binaries.
 | Linux 6.1 kernel with DFX support | done, verified on hardware |
 | Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
 | Reproducible build from this repo | done, see `docs/build.md` |
-| Static shell with stream gates and `null-v1` partial module | in progress: shell RTL simulated and built into the bitstream with `null-v1` instantiated directly, timing met; registers, frames through the egress DMA and counters pass on the board (`make shell-test`); DFX flow not started |
+| Static shell with stream gates and `null-v1` partial module | in progress: shell RTL simulated; registers, frames through the egress DMA and counters pass on the board in a build with `null-v1` instantiated directly (`make shell-test`); the DFX build now produces the static design, a `null-v1` partial bitstream and a manifest, timing met; no partial bitstream loaded on the board yet |
 | Web control plane, spectrum, NBFM and IQ recorder modes | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.
@@ -31,10 +31,11 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | Path | Contents |
 |---|---|
 | `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
+| `hw/dfx/` | DFX build: partition floorplan, module synthesis, static and module implementation scripts |
 | `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
-| `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and Vivado report scripts |
+| `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and shell test scripts |
 | `third_party/` | ADI HDL and Linux submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
 

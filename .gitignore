@@ -20,6 +20,7 @@ hw/**/*.str
 hw/**/.Xil/
 hw/**/reference.dcp
 hw/**/mem_init_sys.txt
+hw/**/static_build_id.json
 
 __pycache__/
 *.pyc

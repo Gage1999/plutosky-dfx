@@ -307,7 +307,7 @@ The decoupler is a small custom block in the shell, not Xilinx IP; see
 | 0x004 | `ABI_VERSION` | RO | 0x00000100 | bits 15:8 `abi_major` = 1, bits 7:0 `abi_minor` = 0 (RM-04) |
 | 0x008 | `MODULE_ID` | RO | per module | bits 15:0 from the module registry below, same as header `module_id` (RM-04) |
 | 0x00C | `MODULE_VERSION` | RO | per module | bits 23:16 major, 15:8 minor, 7:0 patch |
-| 0x010 | `BUILD_ID` | RO | per build | low 32 bits of the source commit the partial bitstream was built from |
+| 0x010 | `BUILD_ID` | RO | per build | first 8 hex digits of the source commit the partial bitstream was built from, as `git log --oneline` shows it |
 | 0x014 | `CAPABILITIES` | RO | per module | below |
 | 0x018 | reserved | | 0 | |
 | 0x01C | `SCRATCH` | RW | 0 | no function: write and read back to test the register path |
