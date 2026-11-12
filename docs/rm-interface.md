@@ -162,8 +162,9 @@ A framing error is `tlast` at any beat other than the last beat of a
 
 1. stops accepting from the RM, holding `m_axis_tready` low
 2. completes the DMA transfer in progress with zero beats up to
-   `FRAME_BYTES`, so the DMA never waits on a partial transfer.  The zero
-   `magic` marks that buffer invalid
+   `FRAME_BYTES`, so the DMA never waits on a partial transfer.  The padded
+   buffer may still start with a valid `magic`, so the service discards
+   every buffer in flight when it sees the fault (`static-shell.md`)
 3. increments a static `EGRESS_FRAMING_ERRORS` counter, sets a sticky error
    bit and raises its interrupt
 
@@ -246,8 +247,8 @@ knowing which one is loaded.  The rest of the window is the module's own
 extension.
 
 This covers the RM's registers only.  The static shell has its own block
-(gates, `INGRESS_DROPPED`, `EGRESS_FRAMING_ERRORS`, `rm_resetn`, `axi_sysid`),
-designed with the shell.
+(gates, `INGRESS_DROPPED`, `EGRESS_FRAMING_ERRORS`, `rm_resetn`), defined in
+`static-shell.md`.
 
 ### Access rules
 
@@ -291,10 +292,8 @@ read of `MAGIC`, `STATUS` or `CONTROL` cannot pass for a real value.  Full
 legitimately, so the service relies on the `MAGIC` check and
 `DECOUPLED_ACCESSES`, not on spotting all ones.
 
-The IP that implements the decoupler is chosen with the shell, after its
-product guide confirms that it answers with the read data above rather than
-only holding the handshake signals low.  If none does, the shell uses a small
-custom AXI4-Lite responder.
+The decoupler is a small custom block in the shell, not Xilinx IP; see
+`static-shell.md` for the choice and for what engages it.
 
 ### Common block
 
