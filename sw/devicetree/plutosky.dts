@@ -783,6 +783,17 @@
 		reg = <0x00 0x40000000>;
 	};
 
+	reserved-memory {
+		#address-cells = <0x01>;
+		#size-cells = <0x01>;
+		ranges;
+
+		rm-egress-test@2ff00000 {
+			reg = <0x2ff00000 0x100000>;
+			no-map;
+		};
+	};
+
 	chosen {
 		stdout-path = "/amba@0/uart@E0001000";
 	};

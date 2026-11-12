@@ -50,7 +50,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports backup flash smoke clean distclean help FORCE
+	check-dts check-defconfig sim reports backup flash smoke shell-test clean distclean help FORCE
 
 all: bundle
 
@@ -71,6 +71,7 @@ help:
 	@echo "backup           snapshot the board's SD FAT partition (read only)"
 	@echo "flash            back up, then replace the SD card contents with build/sd"
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
+	@echo "shell-test       run the static shell and egress DMA checks over SSH"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -184,6 +185,9 @@ flash:
 
 smoke:
 	tools/smoke-test.py $(SMOKE_ARGS)
+
+shell-test:
+	tools/shell-test.py $(SHELL_TEST_ARGS)
 
 clean:
 	rm -rf $(BUILD)/hw $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)

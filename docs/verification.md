@@ -134,6 +134,39 @@ the console UART.  Log the console with a loop that reopens the port when it
 returns, e.g. `picocom -q -b 115200 -g <log> <port>` restarted in a shell
 loop; the first second of each boot, often the U-Boot banner, may be missed.
 
+## Shell test
+
+`make shell-test` (`tools/shell-test.py`) drives the static shell, `null-v1`
+and the egress DMA over SSH to `PLUTO_HOST` with busybox `devmem`.  No kernel
+driver is involved: the DMA writes into the `rm-egress-test` reserved-memory
+region, whose address the script reads from the running device tree.
+
+| Step | Pass condition |
+|---|---|
+| `identity` | shell `MAGIC`, `VERSION`, `RM_ABI` and the DMA identification as documented; after `RM_RESET` is released the RM's `MAGIC`, `ABI_VERSION`, `MODULE_ID`, `SCRATCH` read-back and self-test signature are correct |
+| `frames` | 8 frames captured in the service start order; every header field and every payload word correct, `sequence` 0 to 7, `first_sample_index` rising; `EGRESS_FRAMES` and `FRAMES_OUT` equal the frames sent; RM `INPUT_BEATS` equals the shell's `INGRESS_BEATS`; nothing dropped, no framing error, no CDC overflow; the RM reaches `IDLE` and `EGRESS_ACTIVE` clears in the stop order |
+| `framing` | with `EGRESS_FRAME_BYTES` set to twice the RM's frame size: the DMA transfer still completes, the buffer holds the frame followed by zeros, `EGRESS_FRAMING_ERRORS` rises by 1, `EGRESS_FAULT` and the interrupt cause are set and `EGRESS_OPEN` reads 0 |
+
+Exit status is as for the smoke test.  Options, passed through
+`SHELL_TEST_ARGS` when run from make:
+
+- `--frames N`: frames captured by `frames`, at most 15
+- `--payload-words N`: `null-v1` `PAYLOAD_WORDS` for `frames`, to test
+  another frame size
+
+Behavior and limits:
+
+- each buffer's first and last word are overwritten before a run, so frames
+  left in memory by an earlier run cannot pass
+- the capture loop runs on the board in one SSH session; it re-arms the DMA
+  well inside the 100 ms between `null-v1` frames
+- memory is read back one word per `devmem` call: about 1000 calls per
+  4096-byte frame
+- interrupts are not checked: no driver is bound, so only the status
+  registers are read
+- afterwards the DMA is disabled, both gates are closed and the RM is back
+  in reset, as after boot
+
 ## Static shell build checks
 
 Done once on the 2026-11-12 build with the static shell, from the routed

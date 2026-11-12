@@ -130,6 +130,7 @@ the edits alone.  The edits:
 | `mwipcore@43c00000` disabled | not implemented in this design |
 | `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
 | `usb-phy` removed from `usb@e0002000`, `phy0` disabled | the ChipIdea driver then creates the ULPI PHY itself and first pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46); through `phy0` the PHY was never reset, and one cold boot came up with it misreporting ID and VBUS.  Needs `CONFIG_USB_ULPI`.  `dr_mode` stays `otg` |
+| `reserved-memory/rm-egress-test@2ff00000` added | 1 MiB at 0x2FF00000 kept out of the kernel with `no-map`: the egress DMA writes frames there for `make shell-test`, before a driver owns that DMA.  Just below the 256 MiB CMA block at 0x30000000 and above the 0x20000000 limit U-Boot uses for the ramdisk and device tree |
 
 Nodes are disabled rather than deleted, so phandles keep their values and
 re-enabling is a one-word edit.

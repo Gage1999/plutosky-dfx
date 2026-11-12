@@ -28,7 +28,7 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash` and `make smoke` |
+| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke` and `make shell-test` |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 
 ## Targets
@@ -48,6 +48,7 @@ lists them.
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
+| `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
 expects; all of it is gitignored.  `make bitstream` always defers to ADI's
