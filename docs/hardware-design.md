@@ -313,19 +313,19 @@ What the shell added, from the placed design:
 | `axi_rm_egress_dma` | 462 | 653 | 1 |
 | `axi_sysid_0` and `rom_sys_0` | 159 | 235 | 0 |
 
-First DFX build, 2026-11-12: the same static design, kept out of the
+DFX build of commit `879a4fa`, 2026-11-12: the same static design, kept out of the
 partition, with `null-v1` implemented inside it (`build.md`, "DFX build"):
 
 | Metric | Value |
 |---|---|
-| Timing | met, WNS +0.498 ns, TNS 0.000, WHS +0.022 ns |
-| Slice LUTs | 13589 / 53200 (25.5%) |
-| Slice registers | 22733 / 106400 (21.4%) |
+| Timing | met, WNS +0.279 ns, TNS 0.000, WHS +0.022 ns |
+| Slice LUTs | 13569 / 53200 (25.5%) |
+| Slice registers | 22732 / 106400 (21.4%) |
 | Block RAM | 9.5 / 140 (6.8%) |
 | DSPs | 28 / 220 (12.7%) |
-| `null-v1` in the partition | 573 / 14000 LUTs, 785 / 28000 registers |
-| Full bitstream, compressed | 2.08 MB |
-| `null-v1` partial bitstream, compressed | 0.53 MB |
+| `null-v1` in the partition | 563 / 14000 LUTs, 785 / 28000 registers |
+| Full bitstream, compressed | 2.14 MB |
+| `null-v1` partial bitstream, compressed | 0.49 MB |
 
 Slack differs from run to run with placement; hold slack is thin in every
 build so far.  The partition's floorplan is in `static-shell.md`.

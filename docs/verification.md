@@ -199,22 +199,23 @@ static checkpoint, the way every later module is built, and runs Vivado's
 compares the partition pins and all static placement and routing of the
 two checkpoints; a partial bitstream is only written to stay if they match.
 
-First DFX build, 2026-11-12, from a tree with uncommitted changes:
+DFX build of commit `879a4fa`, 2026-11-12, from a clean tree:
 
 | Check | Result |
 |---|---|
 | DFX design rules, routed design | no errors; warnings and advisories only, all in ADI and Xilinx IP |
-| Timing, static with `null-v1` | met, WNS +0.498 ns, WHS +0.022 ns |
+| Timing, static with `null-v1` | met, WNS +0.279 ns, WHS +0.022 ns |
 | Static logic inside the partition | none (checked on the trial build with the same floorplan) |
-| `make dfx-check` | timing met, WNS +0.498 ns, WHS +0.035 ns; `pr_verify`: compatible, 294 partition pins and 39671 static cells compared |
-| `BUILD_ID` | synthesis log shows the first 8 digits of the commit bound to the parameter |
+| `make dfx-check` | timing met, WNS +0.279 ns, WHS +0.014 ns; `pr_verify`: compatible, 294 partition pins and 39653 static cells compared |
+| `BUILD_ID` | the RM register reads 0x879A4FA4 on the board, the first 8 digits of the commit |
+| Static build ID | `axi_sysid` on the board reports the commit, clean flag and commit time recorded in the manifest |
+| Full bitstream on the board | `make smoke` and `make shell-test` pass |
 | Manifest | static commit and clean flag, bitstream hash, `null-v1` ID 1, version 1.0.0, ABI 1.0, partial hash |
-| Implementing the static design twice from one synthesized netlist | identical configuration data; the two `.bit` files differ only in the time stamp in their header |
+| Implementing the static design twice from one synthesized netlist (an earlier build) | identical configuration data; the two `.bit` files differ only in the time stamp in their header |
 
 Not checked yet:
 
-- nothing built by this flow has run on the board, neither the full
-  bitstream nor a partial load
+- no partial bitstream has been loaded on the board
 - the `.bit.bin` form is what `bootgen` writes for the FPGA manager; it is
   proven only when a partial load succeeds
 - a module other than `null-v1`

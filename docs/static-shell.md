@@ -6,8 +6,9 @@ reconfigurable partition: stream gates, RM reset, decoupler and counters.
 Status: accepted 2026-11-12; implemented in `hw/ip/shell/`, simulated
 (`verification.md`) and wired into the block design around the
 reconfigurable partition.  Run on the board with `make shell-test` on
-2026-11-12, in a build with `null-v1` instantiated directly: registers,
-frames through the egress DMA, counters and a framing error pass.  Interrupts and a forced close inside a
+2026-11-12, first with `null-v1` instantiated directly and then on the
+DFX-built bitstream: registers, frames through the egress DMA, counters and
+a framing error pass.  Interrupts and a forced close inside a
 frame are not yet tested on the board.
 The decisions are listed at the end.  The RM's own registers are in
 `rm-interface.md`; this document covers everything that file calls "static".

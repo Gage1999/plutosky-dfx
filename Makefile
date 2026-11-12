@@ -63,7 +63,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports rm dfx-check backup flash smoke shell-test clean distclean help FORCE
+	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test clean distclean help FORCE
 
 all: bundle
 
@@ -73,6 +73,7 @@ help:
 	@echo "bitstream        synthesize the static design, implement it with null-v1 (DFX), write the DFX manifest"
 	@echo "rm RM=<name>     build one module's partial bitstream against the locked static design"
 	@echo "dfx-check        implement null-v1 again against the locked static design and run pr_verify"
+	@echo "release          from a clean tree: rebuild so every build ID is HEAD, then dfx-check and bundle"
 	@echo "boot             package BOOT.bin (vendor FSBL + bitstream + vendor U-Boot)"
 	@echo "kernel           build the Linux uImage from sw/linux/plutosky_dfx_defconfig"
 	@echo "dtb              compile sw/devicetree/plutosky.dts"
@@ -228,6 +229,28 @@ check-defconfig: $(BUILD)/toolchain/.extracted
 	$(KERNEL_MAKE) olddefconfig savedefconfig >/dev/null
 	cmp $(KERNEL_OUT)/defconfig sw/linux/plutosky_dfx_defconfig
 	@echo "check-defconfig: committed defconfig is stable under olddefconfig"
+
+# true when the DFX manifest was built from HEAD with a clean tree
+RELEASE_IDS_MATCH = head=$$(git rev-parse HEAD); manifest=$(DFX)/manifest.json; \
+	[ -f $$manifest ] && grep -q "\"commit\": \"$$head\"" $$manifest \
+	&& ! grep -q '"clean": false' $$manifest \
+	&& ! grep '"build_id"' $$manifest | grep -qv "\"$${head:0:8}\""
+
+# make rebuilds on file changes, not on commits, so after a commit the build
+# IDs would stay at the older commit: this forces synthesis when they differ
+release:
+	@test -z "$$(git status --porcelain)" || { echo "release: uncommitted changes, commit first"; exit 1; }
+	@if $(RELEASE_IDS_MATCH); then \
+		echo "release: build IDs already match HEAD"; \
+	else \
+		$(VIVADO_ENV) $(MAKE) -C $(HDL_PROJECT) clean; \
+		rm -f $(foreach rm,$(RMS),$(DFX)/rm/$(rm)/synth.dcp); \
+	fi
+	$(MAKE) bitstream
+	$(MAKE) dfx-check
+	$(MAKE) bundle
+	@$(RELEASE_IDS_MATCH) || { echo "release: build IDs do not match HEAD"; exit 1; }
+	@echo "release: bundle and DFX manifest built from $$(git rev-parse --short=8 HEAD)"
 
 # ingress_cdc runs in Vivado's simulator: the XPM FIFO model needs it
 sim:

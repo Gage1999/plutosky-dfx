@@ -39,6 +39,7 @@ lists them.
 | `make bitstream` | `build/hw/system_top.bit`, `build/hw/system_top.xsa`, `build/dfx/` | ADI's project make in `hw/plutosky/` builds the IP and synthesizes the static design; the DFX flow then implements it with `null-v1`; see "DFX build" |
 | `make rm RM=<name>` | `build/dfx/rm/<name>/` | one more module's partial bitstream, built against the locked static design |
 | `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see `verification.md` |
+| `make release` | `build/dfx/`, `build/sd/` | a build whose IDs all name the current commit; see "Release build" |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig` |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
@@ -214,6 +215,26 @@ itself, but anything that does (`make bitstream` after a shell change, or
 Adding a module: put its RTL under `hw/ip/<name>/` with a top module named
 `<name>` that has exactly the ports of `rm_slot.v`, a `BUILD_ID` parameter
 and the four localparams above, then list its sources in `hw/dfx/rms.mk`.
+
+### Release build
+
+The static build ID and each module's `BUILD_ID` are the commit that was
+checked out when that part was synthesized.  Make rebuilds when files
+change, not when a commit is made, so after a commit a plain
+`make bitstream` keeps the earlier IDs, and a build from a tree with
+uncommitted changes carries the "not clean" flag.
+
+`make release` produces a build whose IDs all name `HEAD`:
+
+1. stops if the working tree has uncommitted changes
+2. if the DFX manifest does not already name `HEAD` with every clean flag
+   set, removes the Vivado project output and the module netlists, which
+   forces synthesis of the static design and of every module in `RMS`
+3. runs `make bitstream`, `make dfx-check` and `make bundle`
+4. stops with an error unless the manifest now names `HEAD`
+
+It does not flash.  Because step 2 gives a new static build, partial
+bitstreams from before it no longer fit.
 
 ## Adding sources and IP
 
