@@ -1,11 +1,16 @@
-# Reconfigurable module stream interface
+# Reconfigurable module interface
 
-Draft ABI 1.0 for the input and output streams of every reconfigurable module
-(RM), proposing the values that RM-01 and RM-02 in `requirements.md` leave TBD.
+ABI 1.0 for every reconfigurable module (RM): its input and output streams
+(RM-01, RM-02) and its control registers (RM-03, RM-04, RM-06, RM-07).
 
-Status: accepted 2026-10-13, not yet implemented.  RM-01 and RM-02 in
-`requirements.md` point here; the decisions are listed at the end.  The
-control register map (RM-03, RM-04) is a separate document.
+Status:
+
+| Part | State |
+|---|---|
+| Streams (RM-01, RM-02) | accepted 2026-10-13, not yet implemented |
+| Control registers (RM-03 to RM-07) | accepted 2026-11-12, not yet implemented |
+
+The decisions for each part are listed at the end.
 
 ## Facts this draft rests on
 
@@ -226,7 +231,265 @@ New codes take the next free number and bump `abi_minor`.
 | `input_samples_per_frame` | 0: frames are produced on a timer, not from input |
 | Check | the service checks every word, the `sequence` progression and the input beat count against the ingress gate counters |
 
-## Decisions
+## RM-03 and RM-04: control registers
+
+Every RM has one AXI4-Lite slave port, `s_axil`, on `rm_clk`.  The first 256
+bytes are the common block: the same registers at the same offsets in every
+RM, so the service can identify, start, stop and check any module without
+knowing which one is loaded.  The rest of the window is the module's own
+extension.
+
+This covers the RM's registers only.  The static shell has its own block
+(gates, `INGRESS_DROPPED`, `EGRESS_FRAMING_ERRORS`, `rm_resetn`, `axi_sysid`),
+designed with the shell.
+
+### Access rules
+
+| Item | Rule |
+|---|---|
+| Window | 64 KiB, offsets 0x0000 to 0xFFFF, 64 KiB aligned at a base address fixed by the static design.  Whole pages, so the service maps exactly the RM and nothing else |
+| ABI 1.0 space | offsets 0x0000 to 0x0FFF.  Offsets 0x1000 to 0xFFFF are reserved for later ABI minors |
+| Upper offsets | the RM decodes the full 16-bit offset: 0x1000 to 0xFFFF read 0 and ignore writes.  Dropping the upper bits would alias them onto the common block |
+| Width | 32-bit, word-aligned accesses only |
+| Owner | the device service is the only reader and writer.  The kernel binds the window with `uio_pdrv_genirq` (already in the defconfig) and touches no register |
+| Response | the RM answers every address in its window with OKAY, reserved ones included, within 16 `rm_clk` cycles.  It never stalls and never returns an error |
+| Reserved | registers and bits marked reserved read 0; writes to them are ignored |
+| Reset values | as listed; all set by `rm_resetn` |
+| Configuration | extension registers are written only while `STATUS.IDLE` is 1, and take effect at the next `CONTROL.RUN` 0 -> 1 |
+
+### Decoupling: the static-side rule
+
+While a partial bitstream loads, the RM's registers do not exist, and the
+Zynq PS-PL interface has no bus timeout (`hardware-design.md`).  An access to
+the window then would stall the CPU forever.  The RM's own logic is also not
+running while `rm_resetn` is low, so the same applies during reset.
+
+The static shell therefore puts a decoupler on the RM side of `s_axil` and on
+the RM interrupt line.  While decoupled:
+
+| Path | Behavior |
+|---|---|
+| AXI4-Lite into the RM | the static side answers every access itself; nothing reaches the partition |
+| Reads | OKAY, data 0xFFFFFFFF |
+| Writes | OKAY, data discarded |
+| RM interrupt | held at 0, so a half-loaded RM cannot raise a false interrupt |
+| Stray accesses | counted in a static `DECOUPLED_ACCESSES` register |
+
+The decoupler is engaged whenever the partition is being reprogrammed or
+`rm_resetn` is low.  The service still never accesses the window while it is
+engaged; the decoupler turns that bug into a counted event instead of a hang.
+
+All ones is invalid in every register with reserved bits, so a decoupled
+read of `MAGIC`, `STATUS` or `CONTROL` cannot pass for a real value.  Full
+32-bit registers such as `BUILD_ID` or a counter word can hold 0xFFFFFFFF
+legitimately, so the service relies on the `MAGIC` check and
+`DECOUPLED_ACCESSES`, not on spotting all ones.
+
+The IP that implements the decoupler is chosen with the shell, after its
+product guide confirms that it answers with the read data above rather than
+only holding the handshake signals low.  If none does, the shell uses a small
+custom AXI4-Lite responder.
+
+### Common block
+
+| Offset | Name | Access | Reset | Contents |
+|---|---|---|---|---|
+| 0x000 | `MAGIC` | RO | 0x594B5350 | same value as the frame header `magic`: proves a real RM is answering |
+| 0x004 | `ABI_VERSION` | RO | 0x00000100 | bits 15:8 `abi_major` = 1, bits 7:0 `abi_minor` = 0 (RM-04) |
+| 0x008 | `MODULE_ID` | RO | per module | bits 15:0 from the module registry below, same as header `module_id` (RM-04) |
+| 0x00C | `MODULE_VERSION` | RO | per module | bits 23:16 major, 15:8 minor, 7:0 patch |
+| 0x010 | `BUILD_ID` | RO | per build | low 32 bits of the source commit the partial bitstream was built from |
+| 0x014 | `CAPABILITIES` | RO | per module | below |
+| 0x018 | reserved | | 0 | |
+| 0x01C | `SCRATCH` | RW | 0 | no function: write and read back to test the register path |
+| 0x020 | `CONTROL` | RW | 0 | below |
+| 0x024 | `STATUS` | RO | 0x00000001 | below |
+| 0x028 | `FRAME_BYTES` | RO | per module | RM-02 frame size for the current configuration; valid while `STATUS.IDLE` is 1 |
+| 0x02C | `ERROR_CODE` | RO | 0 | first error since reset, below |
+| 0x030 | `SELFTEST_SIGNATURE` | RO | 0 | result signature of the last self-test |
+| 0x034 to 0x03C | reserved | | 0 | |
+| 0x040 to 0x05C | counters | RO | 0 | below |
+| 0x060 to 0x07C | reserved | | 0 | |
+| 0x080 | `IRQ_STATUS` | RW1C | 0 | interrupt causes, below |
+| 0x084 | `IRQ_ENABLE` | RW | 0 | same bit layout; 1 = cause may raise the interrupt |
+| 0x088 to 0x0FC | reserved | | 0 | |
+| 0x100 to 0xFFF | extension | per module | per module | see "Extension window" |
+| 0x1000 to 0xFFFF | reserved | | 0 | for later ABI minors |
+
+RW1C: reading returns the bits; writing 1 to a bit clears it, writing 0
+leaves it.  The service clears exactly the causes it has handled, without
+losing one that arrived in between.
+
+`CAPABILITIES`:
+
+| Bits | Name | Meaning |
+|---|---|---|
+| 1:0 | `channels_supported` | RX channels the RM can process, same encoding as `channel_valid` |
+| 2 | `TIMER_FLUSH` | emits partly filled frames on a timer |
+| 3 | `EXTENSION` | the extension window holds registers |
+| 31:4 | reserved | 0 |
+
+`CONTROL`:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `RUN` | 1: process input and emit frames.  1 -> 0 is the quiesce request (RM-06) |
+| 1 | `SELFTEST_START` | write 1 to start the self-test; accepted only while `STATUS.IDLE` is 1; reads 0 |
+| 31:2 | reserved | 0 |
+
+There is no reset bit.  Reset is the static `rm_resetn`, which works even when
+the RM is wedged, and keeps one reset path instead of two.
+
+`STATUS`:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `IDLE` | not accepting input, no frame in progress, outputs quiet.  1 after reset and after a completed quiesce |
+| 1 | `SELFTEST_BUSY` | self-test running |
+| 2 | `SELFTEST_PASS` | last self-test passed; cleared when one starts |
+| 3 | `SELFTEST_FAIL` | last self-test failed; cleared when one starts |
+| 4 | `ERROR` | `ERROR_CODE` is nonzero |
+| 31:5 | reserved | 0 |
+
+`ERROR_CODE` holds the first error since reset; later errors do not overwrite
+it.  Only `rm_resetn` clears it.
+
+| Code | Meaning |
+|---|---|
+| 0x0000 | no error |
+| 0x0001 | invalid configuration: an extension value out of range at `RUN` 0 -> 1; the RM stays idle |
+| 0x0002 | internal overflow: data lost inside the RM |
+| 0x0100 to 0xFFFF | module-specific, defined with the module's extension |
+
+### Quiesce (RM-06)
+
+1. The service clears `CONTROL.RUN`
+2. The RM drops `s_axis_tready` at once; the ingress gate drops and counts any
+   beats still arriving
+3. A frame already started is completed: its payload so far, padded with zeros
+   to `FRAME_BYTES`, as in "Partly filled frames".  No frame is started after
+   that
+4. The RM sets `STATUS.IDLE` and `IRQ_STATUS.IDLE_REACHED`
+
+Step 3 needs the egress gate to accept beats, so the egress DMA stays armed
+until `IDLE` is reached.  If it is not reached within the DFX-03 timeout, the
+service asserts `rm_resetn`, which makes the RM idle unconditionally.
+
+### Self-test (RM-07)
+
+- Runs only while idle, started by `CONTROL.SELFTEST_START`
+- Uses neither stream: the RM feeds a built-in input pattern through its own
+  processing and reduces the result to a 32-bit signature
+- The RM compares the signature with its built-in expected value and sets
+  `SELFTEST_PASS` or `SELFTEST_FAIL`.  The signature is also readable, so the
+  service can check it against the manifest
+- Completes within 10 ms, then sets `IRQ_STATUS.SELFTEST_DONE`
+
+DFX-15 sequence after a load: release `rm_resetn`, check `MAGIC`,
+`ABI_VERSION`, `MODULE_ID` and `BUILD_ID` against the manifest, write and read
+back `SCRATCH`, run the self-test, and only then configure and arm.
+
+### Counters
+
+64-bit, each as two registers, low word at the lower offset.  They count from
+`rm_resetn` and are never cleared by software; the service works with
+differences between reads.
+
+| Offset | Name | Counts |
+|---|---|---|
+| 0x040 | `INPUT_BEATS` | input beats accepted |
+| 0x048 | `FRAMES_OUT` | frames completed on the output |
+| 0x050 | `FRAMES_DROPPED` | frames skipped before starting, as flagged in the header |
+| 0x058 | `SATURATED_FRAMES` | frames sent with the `SATURATED` flag |
+
+Why 64-bit: at 61.44 MSPS a 32-bit `INPUT_BEATS` wraps every 70 s.
+
+Reading a 64-bit value as two 32-bit reads can tear: if the low word wraps
+between the reads, the result is off by 2^32.  The RM has no holding
+register: both words are live.  The service reads high, low, then high
+again; if the two high reads match, the value is high:low, otherwise it
+retries.  This works in any order and from any thread.  The static shell's
+64-bit counters follow the same rule.
+
+How these and the static counters cover SVC-08:
+
+| SVC-08 counter | Source |
+|---|---|
+| input samples | `INPUT_BEATS`, plus the ingress gate's own count |
+| output frames | `FRAMES_OUT` |
+| dropped frames | `FRAMES_DROPPED` |
+| overruns | static `INGRESS_DROPPED` |
+| DMA errors | egress DMA driver and static `EGRESS_FRAMING_ERRORS` |
+| switch failures, recoverable errors | kept by the service |
+
+### Interrupts
+
+One active-high, level-sensitive line per RM:
+
+`irq = 1` whenever any bit of `IRQ_STATUS` AND `IRQ_ENABLE` is 1.
+
+| Bit | Cause | Set when |
+|---|---|---|
+| 0 | `IDLE_REACHED` | `STATUS.IDLE` goes 0 -> 1 after a quiesce |
+| 1 | `SELFTEST_DONE` | a self-test finishes, pass or fail |
+| 2 | `ERROR` | `ERROR_CODE` becomes nonzero |
+| 3 | `FRAMES_DROPPED` | the RM skips a frame |
+| 15:4 | reserved | 0 |
+| 31:16 | module-specific | defined with the module's extension |
+
+- Frame arrival is not an RM interrupt: the egress DMA raises its own when a
+  transfer completes
+- Level, not edge: `uio_pdrv_genirq` masks the line when it fires and the
+  service unmasks it after clearing `IRQ_STATUS`.  A cause that arrives in
+  between keeps the line high, so it is never lost
+- Before a switch the service writes 0 to `IRQ_ENABLE`, and the decoupler
+  holds the line at 0 until the new RM is out of reset
+- Every RM implements the line and the shell wires it to the PS, but the v1
+  service keeps `IRQ_ENABLE` at 0 and polls `STATUS` and `IRQ_STATUS`.
+  Moving the service to interrupts later needs no shell or RM change
+
+### Extension window
+
+- 0x100 is `EXT_VERSION`, RO: bits 15:8 major, 7:0 minor of the module's
+  extension layout.  0 if `CAPABILITIES.EXTENSION` is 0
+- 0x104 to 0xFFF belong to the module and are documented with it
+- The common access rules apply, including OKAY on every address
+
+### Module ID registry
+
+| Code | Module |
+|---|---|
+| 0x0000 | invalid, never used |
+| 0x0001 | `null-v1` |
+| 0x0002 | `iq-record-v1` |
+| 0x0003 | `spectrum-v1` |
+| 0x0004 | `nbfm-v1` |
+
+The `-v1` in a name is the module's major version, also in `MODULE_VERSION`.
+A new module takes the next free code.
+
+### null-v1 registers
+
+| Item | Value |
+|---|---|
+| `MODULE_ID` | 0x0001 |
+| `CAPABILITIES` | `channels_supported` = 3, `TIMER_FLUSH` = 1, `EXTENSION` = 1 |
+| Extension | 0x104 `FRAME_PERIOD_US`, RW: time between frames.  0x108 `PAYLOAD_WORDS`, RW: `TEST_U64` words per frame, which sets `FRAME_BYTES` |
+| Self-test | builds one `TEST_U64` payload internally and signs it |
+
+## Register map decisions
+
+Settled 2026-11-12.
+
+| Decision | Choice | Alternative rejected, and why |
+|---|---|---|
+| Notification | interrupt line wired in shell and RM; v1 service polls | full interrupts in v1: more Phase 1 risk for no v1 gain.  No line at all: adding it later forces a shell rebuild |
+| Decoupled response | OKAY, reads return 0xFFFFFFFF, writes dropped, access counted | SLVERR: a write error arrives late on Zynq as an imprecise abort, which can take down the kernel and break DFX-11.  Reads of 0: look like valid values |
+| Reset | static `rm_resetn` only | a `SOFT_RESET` bit as well: no gain over `RUN` plus `rm_resetn`, and useless when the RM is wedged |
+| 64-bit counters | service reads high, low, high and retries | low-read latch in every RM: hardware in each module plus a read-order rule |
+| Window | 64 KiB in the shell, 4 KiB defined by ABI 1.0 | 4 KiB in the shell: growth later forces a shell rebuild.  64 KiB in the ABI: modules would own space they do not need |
+
+## Stream decisions
 
 Settled 2026-10-13.
 

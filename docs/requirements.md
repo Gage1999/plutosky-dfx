@@ -97,11 +97,11 @@ Every reconfigurable module (RM) shall satisfy all of these.
 |---|---|---|---|---|
 | RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | open: values in `rm-interface.md` |
 | RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | open: format in `rm-interface.md` |
-| RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | open |
-| RM-04 | The identity registers shall report module ID and ABI version | 1 | T | open |
+| RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | open: values in `rm-interface.md` |
+| RM-04 | The identity registers shall report module ID and ABI version | 1 | T | open: values in `rm-interface.md` |
 | RM-05 | Clocks and resets shall enter the RP only through declared partition pins; no RM shall create a clock or change static timing constraints | 1 | I | open |
-| RM-06 | On reset or quiesce an RM shall stop accepting input, drain or abort output deterministically, assert `idle`, and keep all outputs validly driven | 1 | T | open |
-| RM-07 | An RM shall support a short self-test with a known pattern that the service can run after load | 1 | T | open |
+| RM-06 | On reset or quiesce an RM shall stop accepting input, drain or abort output deterministically, assert `idle`, and keep all outputs validly driven | 1 | T | open: values in `rm-interface.md` |
+| RM-07 | An RM shall support a short self-test with a known pattern that the service can run after load | 1 | T | open: values in `rm-interface.md` |
 
 ## DFX transaction (DFX)
 

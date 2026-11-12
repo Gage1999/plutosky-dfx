@@ -59,7 +59,7 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 - `docs/concept-of-operations.md`: users, environments, system states, operational scenarios
 - `docs/requirements.md`: numbered requirements with phase, verification method, status and traceability
 - `docs/hardware-design.md`: part identification, PL design, address map, GPIO contract, safety rules
-- `docs/rm-interface.md`: input and output stream ABI for reconfigurable modules
+- `docs/rm-interface.md`: stream and control register ABI for reconfigurable modules
 - `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
 - `docs/build.md`: build system and reproducibility
 - `docs/verification.md`: build-time and on-board checks
