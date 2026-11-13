@@ -12,7 +12,7 @@ and the rules that keep kernel, device tree and bitstream consistent.
 | Kernel | `uImage-plutosky` | `kernel_image` in `uEnv.txt` | ADI Linux 6.1 + `sw/linux/plutosky_dfx_defconfig` |
 | Device tree | `devicetree-plutosky.dtb` | `devicetree_image` | `sw/devicetree/plutosky.dts` |
 | Root filesystem | `uramdisk.image.gz` | `ramdisk_image` | vendor binary, unmodified |
-| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the two selectors above rewritten |
+| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the two selectors above rewritten and a `bootargs` line added |
 
 `make bundle` produces this whole set in `build/sd/`.  Only the FSBL, U-Boot and
 the ramdisk are still vendor code.
@@ -131,9 +131,14 @@ the edits alone.  The edits:
 | `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
 | `usb-phy` removed from `usb@e0002000`, `phy0` disabled | the ChipIdea driver then creates the ULPI PHY itself and first pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46); through `phy0` the PHY was never reset, and one cold boot came up with it misreporting ID and VBUS.  Needs `CONFIG_USB_ULPI`.  `dr_mode` stays `otg` |
 | `reserved-memory/rm-egress-test@2ff00000` added | 1 MiB at 0x2FF00000 kept out of the kernel with `no-map`: the egress DMA writes frames there for `make shell-test`, before a driver owns that DMA.  Just below the 256 MiB CMA block at 0x30000000 and above the 0x20000000 limit U-Boot uses for the ramdisk and device tree |
+| `fpga-full/rm-region` added | child FPGA region for the reconfigurable partition; `fpga-bridges` names the RM bridge.  RM overlays target it by path |
+| `rm-bridge@44a10000` added, phandle 0x41 | the shell's bridge register for the `xlnx,pr-decoupler` driver, which decouples the RM around every load.  Clock `aclk` is FCLK0; `fclk-enable` keeps it running whatever the driver does |
+| `shell-ctrl@44a00000`, `sysid@45000000`, `rm-egress-dma@7c440000` added | `generic-uio` devices for the service; the DMA node's second `reg` region is the frame memory above.  Interrupts SPI 54 and 55 (ps-10, ps-11) |
 
 Nodes are disabled rather than deleted, so phandles keep their values and
 re-enabling is a one-word edit.
+
+New phandles continue after the highest vendor value, 0x40.
 
 Compile without `-@`.  Decompiling discards labels, and `-@` builds
 `__symbols__` from labels, so it would emit an empty node and silently break
@@ -165,3 +170,22 @@ Overlay use: `mkdir` a directory under `overlays/` to create a slot, write the
 compiled `.dtbo` into its `dtbo` file to apply it, `rmdir` to remove it.  When
 the overlay targets an FPGA region, that write also loads the bitstream,
 unbinds departing drivers and probes new ones in order.
+
+`generic-uio` nodes bind to `uio_pdrv_genirq` only when the kernel command
+line names them: `uio_pdrv_genirq.of_id=generic-uio`.  U-Boot's built-in
+`bootargs` lacks it, so the generated `uEnv.txt` sets `bootargs` to the
+built-in value plus that option (`KERNEL_BOOTARGS` in the `Makefile`).
+
+Loading a module (`make load-rm RM=<name>`, `tools/load-rm.py`):
+
+| Step | Action |
+|---|---|
+| 1 | refuse unless the local partial and overlay match the DFX manifest and the board's `axi_sysid` commit and clean flag equal the manifest's static build |
+| 2 | copy both files to `/lib/firmware` and compare hashes on the board |
+| 3 | remove the overlay of the module loaded before, after setting `RM_RESET`.  A slot whose apply failed has no RM device; it is refused, since `rmdir` of it faults this kernel |
+| 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads need the manager's `flags` set" in `hardware-design.md`) |
+| 5 | require manager state `operating` and the RM device `44a20000.rm` |
+| 6 | release `RM_RESET`, compare `MAGIC`, `ABI_VERSION`, `MODULE_ID` and `BUILD_ID` with the manifest, put the RM back in reset |
+
+`/lib/firmware` is in RAM, so files are copied for every load.  The overlay
+also adds the RM window as a `generic-uio` device, interrupt SPI 53 (ps-9).

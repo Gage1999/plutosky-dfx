@@ -49,6 +49,8 @@ KERNEL_OUT := $(BUILD)/linux
 KERNEL_IMAGE ?= uImage-plutosky
 KERNEL_TITLE ?= Linux 6.1 PlutoSky DFX
 DTB_IMAGE ?= devicetree-plutosky.dtb
+# U-Boot's built-in bootargs plus the of_id that binds generic-uio nodes to uio_pdrv_genirq
+KERNEL_BOOTARGS := console=ttyPS0,115200n8 root=/dev/ram rw earlyprintk uio_pdrv_genirq.of_id=generic-uio
 SD_DIR := $(BUILD)/sd
 UENV := $(BUILD)/uenv/uEnv.txt
 
@@ -63,7 +65,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test clean distclean help FORCE
+	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm clean distclean help FORCE
 
 all: bundle
 
@@ -88,6 +90,7 @@ help:
 	@echo "flash            back up, then replace the SD card contents with build/sd"
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
 	@echo "shell-test       run the static shell and egress DMA checks over SSH"
+	@echo "load-rm          load RM=<name> from the DFX manifest onto the board and check it"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -141,7 +144,7 @@ $(DFX_STATIC)/static_locked.dcp: $(STATIC_XSA) $(DFX)/rm/$(STATIC_RM)/synth.dcp 
 	touch $(DFX_STATIC)/system_top.bit $(DFX_STATIC)/config_routed.dcp $(STATIC_RM_PARTIAL)
 
 # RM selects the module: make rm RM=<name>
-rm: $(DFX)/rm/$(RM)/$(RM)_partial.bit.bin
+rm: $(DFX)/rm/$(RM)/$(RM)_partial.bit.bin $(DFX)/rm/$(RM)/$(RM).dtbo
 
 $(DFX)/rm/%_partial.bit: $(DFX)/rm/$$(*D)/synth.dcp $(DFX_STATIC)/static_locked.dcp $(DFX_RM_SCRIPTS)
 	cd $(@D) && $(VIVADO_ENV) $(VIVADO_BATCH) -log rm_impl.log -source $(REPO_ROOT)/hw/dfx/rm_impl.tcl \
@@ -152,7 +155,13 @@ $(DFX)/rm/%_partial.bit: $(DFX)/rm/$$(*D)/synth.dcp $(DFX_STATIC)/static_locked.
 	cd $(@D) && printf 'all:\n{\n\t%s\n}\n' $(<F) > $(<F).bif && \
 		$(VIVADO_ENV) $(BOOTGEN) -arch zynq -image $(<F).bif -process_bitstream bin -w on
 
+# no -@: overlays reach the base tree by target-path only, never by label
+$(DFX)/rm/%.dtbo: sw/devicetree/overlays/$$(*F).dtso
+	mkdir -p $(@D)
+	dtc -q -I dts -O dtb -o $@ $<
+
 $(DFX)/manifest.json: $(DFX_STATIC)/system_top.bit $$(foreach rm,$$(RMS),$(DFX)/rm/$$(rm)/$$(rm)_partial.bit.bin) \
+		$$(foreach rm,$$(RMS),$(DFX)/rm/$$(rm)/$$(rm).dtbo) \
 		tools/write-dfx-manifest.py
 	tools/write-dfx-manifest.py $@ $(HDL_PROJECT)/static_build_id.json $(DFX_STATIC)/system_top.bit \
 		$(foreach rm,$(RMS),$(rm)=$(firstword $(RM_$(rm)_SOURCES)))
@@ -203,6 +212,7 @@ $(UENV): $(BUILD)/.fetched FORCE
 	sed -e 's/^kernel_image=.*/kernel_image=$(KERNEL_IMAGE)/' \
 		-e 's/^devicetree_image=.*/devicetree_image=$(DTB_IMAGE)/' \
 		$(DOWNLOADS)/vendor/uEnv.txt > $@.new
+	echo 'bootargs=$(KERNEL_BOOTARGS)' >> $@.new
 	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
 # emptied first: the manifest hashes every file present, so leftovers would be listed
@@ -272,6 +282,10 @@ smoke:
 
 shell-test:
 	tools/shell-test.py $(SHELL_TEST_ARGS)
+
+# loads what make rm and the manifest last built: make load-rm RM=<name>
+load-rm:
+	tools/load-rm.py $(RM) --manifest $(DFX)/manifest.json
 
 clean:
 	rm -rf $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)

@@ -37,13 +37,13 @@ lists them.
 |---|---|---|
 | `make fetch` | `build/downloads/` | hash-verified downloads |
 | `make bitstream` | `build/hw/system_top.bit`, `build/hw/system_top.xsa`, `build/dfx/` | ADI's project make in `hw/plutosky/` builds the IP and synthesizes the static design; the DFX flow then implements it with `null-v1`; see "DFX build" |
-| `make rm RM=<name>` | `build/dfx/rm/<name>/` | one more module's partial bitstream, built against the locked static design |
+| `make rm RM=<name>` | `build/dfx/rm/<name>/` | one more module's partial bitstream, built against the locked static design, and its overlay |
 | `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see `verification.md` |
 | `make release` | `build/dfx/`, `build/sd/` | a build whose IDs all name the current commit; see "Release build" |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig` |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
-| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE` |
+| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE`, and `bootargs` from `KERNEL_BOOTARGS` (see `boot-chain.md`) |
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog` and Vivado's xsim |
@@ -52,6 +52,7 @@ lists them.
 | `make flash` | the board's SD card | backs up, then replaces the whole card with `build/sd`; see below |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 | `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
+| `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
 expects; all of it is gitignored.  `make bitstream` always defers to ADI's
@@ -190,6 +191,7 @@ Outputs in `build/dfx/`:
 | `rm/<name>/synth.dcp`, `build_id.txt` | module netlist and the commit it was built from |
 | `rm/<name>/<name>_partial.bit` | partial bitstream as Vivado writes it |
 | `rm/<name>/<name>_partial.bit.bin` | the same converted by `bootgen` to the form the Linux FPGA manager loads on Zynq |
+| `rm/<name>/<name>.dtbo` | the module's overlay, compiled from `sw/devicetree/overlays/<name>.dtso` |
 | `manifest.json` | pairs the static build with its modules, below |
 
 A partial bitstream is valid only on the exact static build it was
@@ -207,7 +209,7 @@ itself, but anything that does (`make bitstream` after a shell change, or
 | `modules.<name>.module_id`, `module_version`, `rm_abi` | the `MODULE_ID`, `MODULE_VERSION`, `ABI_MAJOR` and `ABI_MINOR` localparams of the module's top source |
 | `modules.<name>.build_id`, `clean` | commit at module synthesis; `build_id` is what the module's `BUILD_ID` register reads |
 | `modules.<name>.partial_sha256` | the `.bit.bin` file |
-| `modules.<name>.overlay`, `overlay_sha256` | empty until the device tree overlays exist |
+| `modules.<name>.overlay`, `overlay_sha256` | the `.dtbo` file |
 
 `RMS="null_v1 <name>..."` selects the modules listed; the default is
 `null_v1` alone.
@@ -215,6 +217,8 @@ itself, but anything that does (`make bitstream` after a shell change, or
 Adding a module: put its RTL under `hw/ip/<name>/` with a top module named
 `<name>` that has exactly the ports of `rm_slot.v`, a `BUILD_ID` parameter
 and the four localparams above, then list its sources in `hw/dfx/rms.mk`.
+Write its overlay as `sw/devicetree/overlays/<name>.dtso`, following
+`null_v1.dtso`: `firmware-name` is `<name>_partial.bit.bin`.
 
 ### Release build
 

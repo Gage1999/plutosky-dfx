@@ -80,8 +80,8 @@ Additions to the map in `hardware-design.md`:
 | 0x44A00000 | 64 KiB reserved, 4 KiB used | `shell_ctrl` | service, through `uio_pdrv_genirq` |
 | 0x44A10000 | 4 KiB | bridge register | kernel FPGA bridge driver |
 | 0x44A20000 | 64 KiB | RM window (`rm-interface.md`) | service, through `uio_pdrv_genirq` |
-| 0x45000000 | 64 KiB | `axi_sysid`, the address ADI projects use | to be decided with the device tree |
-| 0x7C440000 | 4 KiB | egress DMA, next to the two existing DMAs | to be decided with the device tree |
+| 0x45000000 | 64 KiB | `axi_sysid`, the address ADI projects use | service, through `uio_pdrv_genirq` |
+| 0x7C440000 | 4 KiB | egress DMA, next to the two existing DMAs | service, through `uio_pdrv_genirq`, with the frame memory as a second map |
 
 | PL interrupt | Source |
 |---|---|
@@ -473,8 +473,6 @@ Settled 2026-11-12.
 
 ## Open items outside this block
 
-- How Linux exposes the egress DMA and `axi_sysid` to the service (an IIO
-  buffer, UIO, or the kernel's `adi_axi_sysid` driver).  Decided with the
-  device tree
-- Whether the partial load goes through a device tree overlay on an FPGA
-  region.  The kernel bridge decision assumes it does
+- Settled 2026-11-13: the egress DMA and `axi_sysid` are UIO devices, and
+  partial loads go through a device tree overlay on an FPGA region; see
+  "Device tree" and "Runtime DFX interfaces" in `boot-chain.md`

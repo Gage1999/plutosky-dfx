@@ -5,8 +5,8 @@ Usage: write-dfx-manifest.py <manifest.json> <static_build_id.json>
            <full.bit> <rm_name>=<rm_top_source>...
 
 Each RM's identity is read from the localparams of its top source, its build
-ID from build_id.txt and its partial bitstream from the directory
-<manifest dir>/rm/<rm_name>/. Paths in the manifest are relative to the
+ID from build_id.txt, and its partial bitstream and device tree overlay from
+the directory <manifest dir>/rm/<rm_name>/. Paths in the manifest are relative to the
 manifest. Exits non-zero if an identity value cannot be found.
 """
 
@@ -41,6 +41,7 @@ def module_entry(name, top_source, root):
     source = Path(top_source).read_text()
     rm_dir = root / "rm" / name
     partial = rm_dir / f"{name}_partial.bit.bin"
+    overlay = rm_dir / f"{name}.dtbo"
     build = (rm_dir / "build_id.txt").read_text().strip()
     version = localparam(source, "MODULE_VERSION")
     return {
@@ -51,9 +52,8 @@ def module_entry(name, top_source, root):
         "clean": not build.endswith("-dirty"),
         "partial": str(partial.relative_to(root)),
         "partial_sha256": sha256(partial),
-        # no overlay exists until the device tree work
-        "overlay": None,
-        "overlay_sha256": None,
+        "overlay": str(overlay.relative_to(root)),
+        "overlay_sha256": sha256(overlay),
     }
 
 

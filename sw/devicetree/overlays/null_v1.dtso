@@ -1,0 +1,20 @@
+// null-v1 RM overlay: loads its partial bitstream into rm-region and adds the RM window device
+/dts-v1/;
+/plugin/;
+
+/ {
+	fragment@0 {
+		target-path = "/fpga-full/rm-region";
+		__overlay__ {
+			firmware-name = "null_v1_partial.bit.bin";
+			// ignored by the pinned kernel: the manager's sysfs flags must also be 1
+			partial-fpga-config;
+
+			rm@44a20000 {
+				compatible = "generic-uio";
+				reg = <0x44a20000 0x10000>;
+				interrupts = <0 53 4>;
+			};
+		};
+	};
+};
