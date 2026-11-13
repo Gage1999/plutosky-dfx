@@ -352,6 +352,52 @@ The FPGA manager path is the one DFX needs, since partial bitstreams load only
 over PCAP.  Convert a `.bit` with
 `bootgen -image x.bif -arch zynq -process_bitstream bin`.
 
+### Partial loads need the manager's `flags` set
+
+In the pinned ADI kernel, a load through an FPGA region ignores the overlay's
+`partial-fpga-config` property.  `fpga_mgr_firmware_load` in
+`third_party/adi-linux/drivers/fpga/fpga-mgr.c` replaces the flags the region
+parsed with the manager's sysfs `flags` value, which is 0 after boot.
+
+With `flags` at 0, every load is a full load:
+
+- `zynq-fpga` pulses `PROG_B`, which erases the whole PL, static shell included
+- the partial image then cannot restart the PL, so the driver times out
+  waiting for `PCFG_DONE` and the overlay fails with `-110`
+- the next access to any PL address stalls the CPU (see above)
+
+The kernel is not patched.  Instead, whoever loads a partial image does:
+
+| Step | Action |
+|---|---|
+| 1 | `echo 1 > /sys/class/fpga_manager/fpga0/flags` (`FPGA_MGR_PARTIAL_RECONFIG`) |
+| 2 | read `flags` back; refuse to load unless it reads `1` |
+| 3 | apply the RM overlay; this loads the partial image |
+| 4 | `echo 0 > /sys/class/fpga_manager/fpga0/flags`, also when step 3 fails |
+
+RM overlays still carry `partial-fpga-config`: it states the intent, and a
+kernel without this behavior honors it.
+
+Verified on the board 2026-11-13 with `null_v1_partial.bit.bin`:
+
+| Check | `flags` 0 | `flags` 1 |
+|---|---|---|
+| Overlay apply | fails, `-110` | succeeds, manager `operating` |
+| devcfg `INT_STS.PCFG_DONE` (0xF800700C bit 2) | cleared | still set |
+| Static shell after the load | no response, CPU stalls | answers; `make smoke`, `make shell-test` pass |
+| PL config `COR0` over JTAG | reset value 0x00003FEC | not read |
+
+`PCFG_DONE` cannot be cleared while the PL is configured: a write of 1 leaves
+it set.  A `PCFG_DONE` timeout therefore means the PL lost its configuration.
+
+After a failed load, do not `rmdir` the overlay directory: on this kernel it
+faults.  Reset the PS instead, for example with the kernel's own restart
+sequence through `devmem`, while an SSH session still responds:
+
+    devmem 0xF8000008 32 0xDF0D    # unlock SLCR
+    # clear bits 27:24 of 0xF8000258, then:
+    devmem 0xF8000200 32 1         # PS software reset
+
 ## Recovering a hung board
 
 1. Symptom: no ping, no serial console, the board absent from `lsusb`.  The PS

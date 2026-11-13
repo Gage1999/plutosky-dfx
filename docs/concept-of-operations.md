@@ -214,7 +214,9 @@ stateDiagram-v2
 4. Check the partial image and overlay hashes against the manifest, and
    refuse a mismatch before anything is programmed.  Load only the allow-listed
    image through the Linux FPGA manager over PCAP, then apply the matching
-   overlay when the RM needs a driver node.
+   overlay when the RM needs a driver node.  The manager's `flags` must read
+   1 before the load and go back to 0 after it; see "Partial loads need the
+   manager's `flags` set" in `hardware-design.md`.
 5. Read module ID and ABI version from the fixed identity register and compare
    them with the manifest; run a short self-test with a known pattern.
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
