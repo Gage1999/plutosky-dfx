@@ -102,8 +102,9 @@ The full sequence and state machine are in `concept-of-operations.md`
 ## Web application and device service
 
 A small native service in C is the single hardware authority.  It serves the
-bundled UI, talks to libiio and `/dev` interfaces, owns DMA buffers and capture
-files, runs the DFX transaction and streams already-decimated results.
+bundled UI, sets the AD9363 through the kernel's IIO sysfs files, talks to
+`/dev` interfaces, owns DMA buffers and capture files, runs the DFX
+transaction and streams already-decimated results.
 
 The UI is a static bundle with no server-side rendering, so the same files work
 in the deployed, development and offline development setups described in
@@ -117,6 +118,7 @@ synthetic data and doubles as an API contract test.
 | `PUT /api/v1/radio` | validate and apply AD9363 receive settings |
 | `POST /api/v1/mode` | request a personality change; returns transition ID and state |
 | `PUT /api/v1/mode/parameters` | validate and apply parameters for the active RM |
+| `PUT /api/v1/stream` | stop or restart the active RM's stream without a reload |
 | `POST /api/v1/captures`, `DELETE /api/v1/captures/{id}` | start or stop a bounded recording |
 | `GET /api/v1/captures/{id}` | download IQ plus JSON metadata |
 | `GET /ws` | binary result frames plus JSON status and events |

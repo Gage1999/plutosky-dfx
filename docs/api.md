@@ -1,0 +1,529 @@
+# Device service API
+
+The HTTP and WebSocket contract between the device service and the browser UI.
+
+Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
+`GET /api/v1/profiles` and static files, on the build host only.  Every other
+endpoint answers 501 `not_implemented`.
+The endpoint list comes from `project-definition.md`; the scenarios are in
+`concept-of-operations.md`.  The mock backend and the board must both pass the
+same contract test against this file.
+
+## Conventions
+
+| Item | Rule |
+|---|---|
+| Base path | `/api/v1` for requests, `/ws` for the WebSocket |
+| Body format | JSON, UTF-8, `Content-Type: application/json` |
+| Field names | `snake_case`, with the unit as a suffix: `_hz`, `_sps`, `_db`, `_s`, `_us`, `_bytes` |
+| Frequencies and rates | integers, in Hz or samples per second, never MHz |
+| Counters | JSON integers; exact up to 2^53, which a 61.44 MSPS sample counter reaches after about 4.6 years |
+| Hashes | lower-case hex strings |
+| Unknown request fields | rejected with `unknown_field`, so a typo never passes silently |
+| Unknown response fields | clients ignore them, so the service can add fields without a version change |
+| Version | `api` in the status reply is `major.minor`; a removed or renamed field bumps the major and the URL prefix |
+| Authentication | none: the USB cable is the trust boundary (NET-02) |
+
+No request body ever carries a filesystem path (SVC-06).
+
+## Errors
+
+Every failed request returns an HTTP error status and this body:
+
+```json
+{
+  "error": {
+    "code": "out_of_range",
+    "message": "sample_rate_sps must be 2083333 to 61440000",
+    "field": "sample_rate_sps"
+  }
+}
+```
+
+`field` is present only when one request field is at fault.
+
+| HTTP status | `code` | Meaning |
+|---|---|---|
+| 400 | `invalid_json` | the body is not valid JSON or not an object |
+| 400 | `unknown_field` | a field the endpoint does not define |
+| 400 | `invalid_value` | wrong type, or a value not in the allowed set |
+| 400 | `out_of_range` | a number outside the hard limits |
+| 404 | `not_found` | no such endpoint, profile or capture |
+| 405 | `method_not_allowed` | the endpoint exists but not with this method |
+| 409 | `busy` | a mode request while a transition or capture is active (DFX-02), or a queued request that waited past the limit |
+| 409 | `wrong_state` | the request is not valid in the current DFX state |
+| 500 | `hardware_error` | the kernel or the PL refused; the previous settings were restored |
+| 500 | `internal` | a service fault |
+| 501 | `not_implemented` | the endpoint belongs to a later phase |
+
+A validation error (any 400) means nothing was changed (RAD-02).
+
+## GET /api/v1/status
+
+Returns the whole system state (SVC-07, SVC-08).  No parameters.
+
+```json
+{
+  "api": "1.0",
+  "service": {
+    "version": "0.1.0",
+    "build_id": "829ce10",
+    "clean": true,
+    "backend": "board",
+    "uptime_s": 1234
+  },
+  "firmware": {
+    "bundle_repo": "a67af28",
+    "kernel": "6.1.0-23073-gf3da30df6004",
+    "static_commit": "085d63bfa5f7e83d86b627fba493a7663cc6e4a2",
+    "static_clean": true,
+    "static_commit_time": 1794512069,
+    "manifest_static_match": true
+  },
+  "module": {
+    "profile": "null-v1",
+    "module_id": 1,
+    "version": "1.0.0",
+    "rm_abi": "1.0",
+    "build_id": "085d63bf",
+    "partial_sha256": "1d157f9d9ee83416794f3d2f8a7a72af3e339834003c857007e19fcc32eb0771",
+    "loaded_from": "boot",
+    "frame_bytes": 4096,
+    "parameters": {"frame_period_us": 100000, "payload_words": 508}
+  },
+  "dfx": {
+    "state": "IDLE",
+    "stage": null,
+    "transition_id": 0,
+    "stream_epoch": 0,
+    "last_error": null
+  },
+  "fpga_manager": {"state": "operating", "flags": 0},
+  "radio": {
+    "center_frequency_hz": 2400000000,
+    "sample_rate_sps": 30720000,
+    "rf_bandwidth_hz": 18000000,
+    "gain_mode": "slow_attack",
+    "gain_db": 71,
+    "rf_port": "A_BALANCED",
+    "warnings": []
+  },
+  "capabilities": {
+    "center_frequency_hz": {"min": 70000000, "max": 6000000000, "guaranteed_min": 325000000, "guaranteed_max": 3800000000},
+    "sample_rate_sps": {"min": 2083333, "max": 61440000, "guaranteed_max": 30720000},
+    "rf_bandwidth_hz": {"min": 200000, "max": 56000000, "guaranteed_max": 20000000},
+    "gain_db": {"min": -3, "max": 71, "step": 1},
+    "gain_modes": ["manual", "fast_attack", "slow_attack", "hybrid"],
+    "rf_ports": ["A_BALANCED"],
+    "tx": false,
+    "captures": false
+  },
+  "counters": {
+    "input_samples": 0,
+    "output_frames": 0,
+    "dropped_frames": 0,
+    "saturated_frames": 0,
+    "overruns": 0,
+    "dma_errors": 0,
+    "framing_errors": 0,
+    "switch_failures": 0,
+    "recoverable_errors": 0,
+    "ws_clients": 1,
+    "ws_frames_sent": 0,
+    "ws_frames_dropped": 0
+  }
+}
+```
+
+Field notes:
+
+| Field | Source and meaning |
+|---|---|
+| `service.backend` | `board` or `mock`; the UI shows a banner for `mock` |
+| `firmware.bundle_repo` | repository revision from the SD bundle manifest; `null` when the service was started without one |
+| `firmware.static_*` | read from the shell's `axi_sysid` (STA-04) |
+| `firmware.manifest_static_match` | whether the DFX manifest was built against the booted static design (DFX-06); when false, every mode request is refused |
+| `module.profile` | profile name; `null` with `module_id` still reported if the identity registers match no manifest entry |
+| `module.loaded_from` | `boot` for the module inside the boot bitstream, `partial` after a switch |
+| `module.build_id`, `partial_sha256` | from the manifest entry for the loaded module |
+| `module.frame_bytes` | read from the module's control registers |
+| `dfx.state` | `IDLE`, `ACTIVE`, `SWITCHING` or `DEGRADED`; the system states in `concept-of-operations.md` |
+| `dfx.stage` | during `SWITCHING`, the stage from scenario S3: `STOP_INGRESS`, `DRAIN`, `QUIESCED`, `LOAD_RM`, `APPLY_OVERLAY`, `PROBE_AND_SELF_TEST`, `CONFIGURE` or `ROLLBACK`; otherwise `null` |
+| `dfx.transition_id` | ID of the latest transition; 0 before the first |
+| `dfx.stream_epoch` | counts up each time the stream restarts; see "Stream epochs" |
+| `dfx.last_error` | `null`, or `{"transition_id", "stage", "code", "message", "log_reference"}` for the latest failed transition |
+| `fpga_manager` | the kernel FPGA manager's `state` and `flags` files |
+| `radio` | read back from the device at the time of the request, never a cached request |
+| `capabilities.*.min`, `max` | hard limits, read from the driver's `_available` files |
+| `capabilities.*.guaranteed_*` | the supported range; values outside it are accepted and flagged (RAD-03, RAD-07) |
+| `capabilities.rf_ports` | the AD9363 input pin pairs this board wires to a connector, a subset of what the driver lists.  Only the A pair is wired on this board, so the setting has one value |
+| `capabilities.tx` | always false in version 1 (RAD-05) |
+
+Counters:
+
+| Counter | Source | Restarts at |
+|---|---|---|
+| `input_samples` | module `INPUT_BEATS` | each stream epoch |
+| `output_frames` | module `FRAMES_OUT` | each stream epoch |
+| `dropped_frames` | module `FRAMES_DROPPED` | each stream epoch |
+| `saturated_frames` | module `SATURATED_FRAMES` | each stream epoch |
+| `overruns` | static `INGRESS_DROPPED` | service start |
+| `dma_errors` | egress DMA errors seen by the service | service start |
+| `framing_errors` | static `EGRESS_FRAMING_ERRORS` | service start |
+| `switch_failures` | transitions that ended in rollback | service start |
+| `recoverable_errors` | faults the service recovered from without a rollback | service start |
+| `ws_clients` | connected WebSocket clients; a gauge, not a counter | n/a |
+| `ws_frames_sent` | binary frames sent, summed over clients | service start |
+| `ws_frames_dropped` | binary frames dropped for slow clients (SVC-09) | service start |
+
+Module counters are not read while `dfx.state` is `SWITCHING`: the status
+reply then repeats the last values read.
+
+## GET /api/v1/profiles
+
+Lists the modules the service may load and the parameters each accepts.
+The list is the DFX manifest's module list; nothing else can be loaded
+(DFX-05).
+
+```json
+{
+  "profiles": [
+    {
+      "name": "null-v1",
+      "title": "Null (transport test)",
+      "module_id": 1,
+      "version": "1.0.0",
+      "rm_abi": "1.0",
+      "payload_format": "TEST_U64",
+      "loadable": true,
+      "parameters": [
+        {
+          "name": "frame_period_us",
+          "title": "Frame period",
+          "type": "integer",
+          "unit": "us",
+          "min": 1,
+          "max": 4294967295,
+          "default": 100000
+        },
+        {
+          "name": "payload_words",
+          "title": "Payload words per frame",
+          "type": "integer",
+          "min": 1,
+          "max": 8188,
+          "default": 508
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
+| `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
+| `payload_format` | name from the payload format registry in `rm-interface.md` |
+| `parameters` | ordered list; the UI builds the mode's controls from it |
+
+Parameter schema entry:
+
+| Key | Present for | Meaning |
+|---|---|---|
+| `name` | all | key used in `PUT /api/v1/mode/parameters` |
+| `title` | all | label for the control |
+| `type` | all | `integer`, `number`, `boolean` or `enum` |
+| `unit` | optional | display unit |
+| `min`, `max` | `integer`, `number` | inclusive limits |
+| `step` | optional | control step size |
+| `values` | `enum` | list of allowed strings |
+| `default` | all | value after a load |
+
+## PUT /api/v1/radio
+
+Validates and applies AD9363 receive settings (RAD-01 to RAD-04), then reads
+them back.
+
+Request: any subset of the six settings.  Fields left out keep their value.
+
+```json
+{
+  "center_frequency_hz": 1090000000,
+  "sample_rate_sps": 4000000,
+  "rf_bandwidth_hz": 2000000,
+  "gain_mode": "manual",
+  "gain_db": 40,
+  "rf_port": "A_BALANCED"
+}
+```
+
+Reply, 200:
+
+```json
+{
+  "radio": {
+    "center_frequency_hz": 1089999998,
+    "sample_rate_sps": 4000000,
+    "rf_bandwidth_hz": 2000000,
+    "gain_mode": "manual",
+    "gain_db": 40,
+    "rf_port": "A_BALANCED",
+    "warnings": []
+  }
+}
+```
+
+Rules:
+
+- All fields are validated before any is written.  A 400 means the radio was
+  not touched
+- If the driver rejects a write partway, the service restores the previous
+  values and returns `hardware_error`
+- `radio` in the reply is the read-back, which can differ from the request:
+  the driver rounds frequency and bandwidth to what the chip can produce
+- `gain_db` is accepted only when the resulting `gain_mode` is `manual`;
+  otherwise it is `invalid_value`.  In the automatic modes the reported
+  `gain_db` is the gain the chip has chosen at that moment
+- `rf_bandwidth_hz` above `sample_rate_sps` is accepted with a warning
+- During `SWITCHING` the request waits; see "Requests during a switch"
+- A sample-rate change while a stream runs restarts the stream with a new
+  epoch, since frame timing changes
+
+`warnings` lists every setting outside its guaranteed range (RAD-03, RAD-07).
+It stays in the status reply for as long as the setting holds.
+
+```json
+{"field": "center_frequency_hz", "code": "unguaranteed", "message": "outside 325 MHz to 3.8 GHz"}
+```
+
+| Setting | Rejected | Accepted and flagged |
+|---|---|---|
+| `center_frequency_hz` | below 70 MHz or above 6 GHz | outside 325 MHz to 3.8 GHz |
+| `sample_rate_sps` | below 2083333 or above 61440000 | above 30720000 |
+| `rf_bandwidth_hz` | below 200 kHz or above 56 MHz | above 20 MHz |
+| `gain_db` | outside -3 to 71, or not a whole number | none |
+| `gain_mode` | not in `capabilities.gain_modes` | none |
+| `rf_port` | not in `capabilities.rf_ports` | none |
+
+The rejection limits are the driver's own, read at start-up, not constants in
+the service.  There is no transmit setting and no way to enable TX (RAD-05).
+
+## POST /api/v1/mode
+
+Requests a switch to a profile (scenario S3).  The switch runs in the
+background; the reply comes back at once.
+
+Request: `profile` is required.  `parameters` is optional and takes the same
+names as `PUT /api/v1/mode/parameters`; anything left out starts at its
+default.
+
+```json
+{"profile": "null-v1", "parameters": {"frame_period_us": 50000}}
+```
+
+Reply, 202:
+
+```json
+{"transition_id": 7, "state": "SWITCHING"}
+```
+
+| Case | Reply |
+|---|---|
+| `profile` not in the profile list | 404 `not_found` |
+| a parameter fails the profile's schema | 400, nothing is changed |
+| profile listed but `loadable` is false | 409 `wrong_state` |
+| a transition or capture is active | 409 `busy` (DFX-02) |
+| the named profile is already loaded | accepted: the module is reloaded and verified |
+
+Progress and the outcome arrive as `transition` events on the WebSocket and in
+`dfx` in the status reply.  A client that has no WebSocket polls status until
+`dfx.transition_id` matches and `dfx.state` is no longer `SWITCHING`.
+
+Outcomes:
+
+| Outcome | `dfx.state` after | Meaning |
+|---|---|---|
+| `ok` | `ACTIVE` | new module loaded and verified, parameters applied, stream running under a new epoch (DFX-08) |
+| `rolled_back` | `DEGRADED` | a stage failed; `null-v1` or the previous module is loaded; `dfx.last_error` names the stage |
+
+## PUT /api/v1/mode/parameters
+
+Validates and applies parameters of the loaded module.
+
+Request: any subset of the profile's parameters.
+
+```json
+{"parameters": {"frame_period_us": 50000}}
+```
+
+Reply, 200: all current values.
+
+```json
+{"parameters": {"frame_period_us": 50000, "payload_words": 508}}
+```
+
+- Names and limits are checked against the profile's schema (SVC-06)
+- A parameter the module samples only at start is applied by stopping and
+  restarting the stream, which publishes a new epoch
+- During `SWITCHING` the request waits; see "Requests during a switch"
+
+## PUT /api/v1/stream
+
+Stops or restarts the loaded module's stream without reloading it.  A
+completed switch starts the stream by itself, so this is needed only to stop
+a stream, or to start one again after a stop or after boot.
+
+Request:
+
+```json
+{"run": true}
+```
+
+Reply, 200:
+
+```json
+{"run": true, "state": "ACTIVE", "stream_epoch": 3}
+```
+
+- `run` true: reset the module, arm DMA, open both gates, publish a new
+  epoch; `dfx.state` becomes `ACTIVE`
+- `run` false: close the ingress gate, quiesce, close the egress gate;
+  `dfx.state` becomes `IDLE`
+- Setting the value it already has is not an error and changes nothing
+- During `SWITCHING` the request waits; see "Requests during a switch"
+
+## Requests during a switch
+
+A switch takes on the order of a second.  What a request does in that time:
+
+| Request | During `SWITCHING` |
+|---|---|
+| `GET /api/v1/status`, `GET /api/v1/profiles` | answered at once |
+| `POST /api/v1/mode` | refused at once with `busy` (DFX-02) |
+| `PUT /api/v1/radio`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/stream` | queued, applied in arrival order when the switch ends, then answered |
+
+- A queued request that has waited 5 s (provisional) is dropped unapplied and
+  answered with `busy`
+- A queued parameter request is checked against the profile loaded when it
+  runs, not the one loaded when it arrived
+- Only the reply to that one request is late.  Status requests and the
+  WebSocket keep running, so the UI stays live and can show the setting as
+  pending
+
+## Captures
+
+`POST /api/v1/captures`, `DELETE /api/v1/captures/{id}` and
+`GET /api/v1/captures/{id}` belong to Phase 4.  Until then they return 501
+`not_implemented`, and `capabilities.captures` is false.
+
+## GET /ws
+
+One WebSocket carries JSON events as text messages and sample-derived data as
+binary messages (SVC-04).  Every client receives everything; there is no
+subscription message in version 1.  Messages from the client are ignored.
+
+### JSON events
+
+Every event has a `type`.
+
+| `type` | Sent | Contents |
+|---|---|---|
+| `hello` | once, on connect | the full status object under `status`, so the UI needs no separate first request |
+| `status` | once per second (provisional) | `dfx`, `radio`, `counters` and `fpga_manager` from the status object |
+| `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`, and at the end `outcome` and `error` |
+| `epoch` | when a stream starts | the stream description below |
+| `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change` or `fault` |
+
+```json
+{
+  "type": "epoch",
+  "stream_epoch": 3,
+  "profile": "null-v1",
+  "module_id": 1,
+  "payload_format": "TEST_U64",
+  "frame_bytes": 4096,
+  "input_samples_per_frame": 0,
+  "sample_rate_sps": 4000000,
+  "center_frequency_hz": 1089999998,
+  "parameters": {"frame_period_us": 100000, "payload_words": 508}
+}
+```
+
+```json
+{
+  "type": "transition",
+  "transition_id": 7,
+  "state": "SWITCHING",
+  "stage": "LOAD_RM"
+}
+```
+
+### Stream epochs
+
+A stream epoch is one unbroken run of frames from one module with one
+configuration.  The number goes up by one each time a stream starts, for any
+reason: a start request, a completed switch, a radio or parameter change that
+restarts the stream, or recovery from a fault.
+
+- Frames with different epochs must never be mixed.  On a new `epoch` event
+  the UI clears its waterfall and audio buffers (UI-05)
+- A binary frame whose `stream_epoch` is older than the latest `epoch` event
+  is discarded by the client
+- Within an epoch, `sequence` counts frames from 0; a gap means lost frames
+
+### Binary frames
+
+Each binary message is a 32-byte header followed by the payload.  Little
+endian.
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 0 | u8 | `version` | 1 |
+| 1 | u8 | `header_bytes` | 32; lets a later version grow the header |
+| 2 | u8 | `frame_type` | 1 = module result frame; other values reserved |
+| 3 | u8 | `service_flags` | below |
+| 4 | u16 | `module_id` | from the module's frame header |
+| 6 | u16 | `payload_format` | code from the registry in `rm-interface.md` |
+| 8 | u32 | `stream_epoch` | epoch this frame belongs to |
+| 12 | u32 | `sequence` | from the module's frame header |
+| 16 | u64 | `first_sample_index` | from the module's frame header |
+| 24 | u32 | `payload_bytes` | payload length; equals the message length minus `header_bytes` |
+| 28 | u8 | `module_flags` | `flags` from the module's frame header, unchanged |
+| 29 | u8[3] | reserved | 0 |
+
+`service_flags`:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `CLIENT_DROPPED` | the service dropped one or more frames for this client before this one |
+| 1 | `RATE_LIMITED` | the service is forwarding only some of the module's frames |
+| 7:2 | reserved | 0 |
+
+- The payload is the module's payload with the padding removed
+- The header is 32 bytes so the payload starts on an 8-byte boundary; a
+  browser can then view it as a typed array of any element size without
+  copying
+- A client ignores a frame whose `version` or `frame_type` it does not know
+
+### Rate and overload
+
+| Limit | Provisional value |
+|---|---|
+| Binary frames forwarded per client | 20 per second |
+| Queue per client | 32 frames |
+| `status` event rate | 1 per second |
+
+- The service forwards whole frames or nothing; it never sends raw
+  AD936x-rate samples (SVC-05)
+- When a client's queue is full, new binary frames for that client are
+  dropped and counted, and the next frame it does receive carries
+  `CLIENT_DROPPED` (SVC-09)
+- JSON events are never dropped.  A client too slow to take them is
+  disconnected and reconnects to a fresh `hello`
+- One slow client never delays another client or the hardware
+
+## Static files
+
+Any path outside `/api` and `/ws` serves the UI bundle (SVC-02).  `/` serves
+`index.html`.  The service never serves a file outside the bundle directory.

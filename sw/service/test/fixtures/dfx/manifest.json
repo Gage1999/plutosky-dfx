@@ -1,0 +1,25 @@
+{
+  "board": "plutosky",
+  "part": "xc7z020clg400-2",
+  "static": {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "clean": true,
+    "commit_time": 1794512069,
+    "bitstream": "static/system_top.bit",
+    "bitstream_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "modules": {
+    "null_v1": {
+      "name": "null-v1",
+      "module_id": 1,
+      "module_version": "1.0.0",
+      "rm_abi": "1.0",
+      "build_id": "01234567",
+      "clean": true,
+      "partial": "rm/null_v1/null_v1_partial.bit.bin",
+      "partial_sha256": "edb20204fe8673618653d3d8b53093924d5dc0549622c308aeaf52d85685eaeb",
+      "overlay": "rm/null_v1/null_v1.dtbo",
+      "overlay_sha256": "ecab2caa12eefc9677c92a934fd52a7b8b85e31789d9137495ba79781d764601"
+    }
+  }
+}

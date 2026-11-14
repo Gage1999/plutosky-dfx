@@ -10,3 +10,6 @@
 7248bf105d0d468887a9b8a7120bb281ac8ad0223d9cb3d00dc7c2d498485d91 toolchain/gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf.tar.xz https://developer.arm.com/-/cdn-downloads/permalink/legacy-linaro-gnu-toolchains/7.3-2018.05/gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf.tar.xz
 # Arm GNU Toolchain 13.3.rel1 for the kernel and BOOT.bin packaging; hash matches Arm's published .sha256asc
 560267bdecf966b7a48467d0af6c81a85b906ef7b0a9b9dd91f506184b940281 toolchain/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf.tar.xz https://developer.arm.com/-/media/Files/downloads/gnu/13.3.rel1/binrel/arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf.tar.xz
+# Device service libraries, both MIT: CivetWeb 1.16 (HTTP and WebSocket server) and cJSON 1.7.19; GitHub release tag archives
+f0e471c1bf4e7804a6cfb41ea9d13e7d623b2bcc7bc1e2a4dd54951a24d60285 service/civetweb-1.16.tar.gz https://github.com/civetweb/civetweb/archive/refs/tags/v1.16.tar.gz
+7fa616e3046edfa7a28a32d5f9eacfd23f92900fe1f8ccd988c1662f30454562 service/cJSON-1.7.19.tar.gz https://github.com/DaveGamble/cJSON/archive/refs/tags/v1.7.19.tar.gz

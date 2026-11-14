@@ -12,6 +12,7 @@ how reproducibility was verified.
 | Vendor `BOOT.bin`, `uramdisk.image.gz`, `uEnv.txt`, `devicetree.dtb` | SHA-256 in `third_party/downloads.lock` | OpenSourceSDRLab repository at a pinned commit |
 | Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
 | Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | fetched but not used by any target yet; kept for userspace built against the vendor ramdisk's C library.  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
+| CivetWeb 1.16, cJSON 1.7.19 | SHA-256 in `third_party/downloads.lock` | the device service's HTTP and JSON libraries, both MIT; GitHub release tag archives, extracted into `build/svc/third_party/` |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
 | `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
 
@@ -53,6 +54,8 @@ lists them.
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 | `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
 | `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
+| `make svc-host` | `build/svc/host/plutosky-service` | the device service built for the build host with the fake hardware layer and sanitizers, see `device-service.md`; needs a host C compiler, `HOST_CC` overrides `cc` |
+| `make svc-test` | none | starts the host service on a free local port and runs `tools/svc-contract-test.py` against it, see `verification.md` |
 | `make exit-test` | none | Phase 1 exit test (DFX-13): repeated partial loads of `null-v1`, then the board checks, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
@@ -207,6 +210,7 @@ itself, but anything that does (`make bitstream` after a shell change, or
 | `board`, `part` | fixed |
 | `static.commit`, `clean`, `commit_time` | written by the static synthesis run; the same values the board reports through `axi_sysid` |
 | `static.bitstream_sha256` | the full bitstream |
+| `modules.<name>.name` | profile name used by the device service API: the build name with hyphens for underscores, such as `null-v1` |
 | `modules.<name>.module_id`, `module_version`, `rm_abi` | the `MODULE_ID`, `MODULE_VERSION`, `ABI_MAJOR` and `ABI_MINOR` localparams of the module's top source |
 | `modules.<name>.build_id`, `clean` | commit at module synthesis; `build_id` is what the module's `BUILD_ID` register reads |
 | `modules.<name>.partial_sha256` | the `.bit.bin` file |

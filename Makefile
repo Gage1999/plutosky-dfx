@@ -52,6 +52,21 @@ DTB_IMAGE ?= devicetree-plutosky.dtb
 # U-Boot's built-in bootargs plus the of_id that binds generic-uio nodes to uio_pdrv_genirq
 KERNEL_BOOTARGS := console=ttyPS0,115200n8 root=/dev/ram rw earlyprintk uio_pdrv_genirq.of_id=generic-uio
 SD_DIR := $(BUILD)/sd
+
+SVC_SRC := sw/service
+SVC_OUT := $(BUILD)/svc
+CIVETWEB := $(SVC_OUT)/third_party/civetweb-1.16
+CJSON := $(SVC_OUT)/third_party/cJSON-1.7.19
+SVC_SOURCES := $(wildcard $(SVC_SRC)/*.c)
+SVC_HEADERS := $(wildcard $(SVC_SRC)/*.h)
+SVC_HOST := $(SVC_OUT)/host/plutosky-service
+SVC_INCLUDES := -I$(CIVETWEB)/include -I$(CJSON)
+SVC_DEFINES := -DNO_SSL -DNO_CGI -DUSE_WEBSOCKET
+HOST_CC ?= cc
+# sanitizers stay on for the host build: it exists to catch memory errors before the board does
+SVC_HOST_CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread
+SVC_WARNINGS := -Wall -Wextra -Werror
+SVC_FIXTURES := $(SVC_SRC)/test/fixtures
 UENV := $(BUILD)/uenv/uEnv.txt
 
 # pin every kernel build stamp to the source commit so rebuilds are reproducible
@@ -65,7 +80,8 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test clean distclean help FORCE
+	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
+	svc-host svc-test clean distclean help FORCE
 
 all: bundle
 
@@ -92,6 +108,8 @@ help:
 	@echo "shell-test       run the static shell and egress DMA checks over SSH"
 	@echo "load-rm          load RM=<name> from the DFX manifest onto the board and check it"
 	@echo "exit-test        Phase 1 exit test (DFX-13): partial loads of null-v1, then all board checks"
+	@echo "svc-host         build the device service for the build host, with the fake hardware layer"
+	@echo "svc-test         start the host service and run the API contract test against it"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -291,8 +309,38 @@ load-rm:
 exit-test:
 	tools/dfx-exit-test.py --manifest $(DFX)/manifest.json $(EXIT_TEST_ARGS)
 
+svc-host: $(SVC_HOST)
+
+$(SVC_OUT)/third_party/.extracted: $(BUILD)/.fetched
+	rm -rf $(SVC_OUT)/third_party && mkdir -p $(SVC_OUT)/third_party
+	tar -xzf $(DOWNLOADS)/service/civetweb-1.16.tar.gz -C $(SVC_OUT)/third_party
+	tar -xzf $(DOWNLOADS)/service/cJSON-1.7.19.tar.gz -C $(SVC_OUT)/third_party
+	@touch $@
+
+# rewritten only when the revision or dirty state changes, so an unchanged tree does not relink
+$(SVC_OUT)/build_id.h: FORCE
+	@mkdir -p $(SVC_OUT)
+	@printf '#define SERVICE_BUILD_ID "%s"\n#define SERVICE_BUILD_CLEAN %s\n' "$$(git rev-parse --short=7 HEAD)" \
+		"$$(test -z "$$(git status --porcelain)" && echo 1 || echo 0)" > $@.new
+	@cmp -s $@.new $@ && rm $@.new || mv $@.new $@
+
+# vendored libraries are compiled without our warning flags
+$(SVC_OUT)/host/third_party.o: $(SVC_OUT)/third_party/.extracted
+	@mkdir -p $(dir $@)
+	$(HOST_CC) $(SVC_HOST_CFLAGS) -w $(SVC_DEFINES) $(SVC_INCLUDES) -c $(CIVETWEB)/src/civetweb.c -o $(SVC_OUT)/host/civetweb.o
+	$(HOST_CC) $(SVC_HOST_CFLAGS) -w -c $(CJSON)/cJSON.c -o $(SVC_OUT)/host/cJSON.o
+	$(HOST_CC) -r -nostdlib $(SVC_OUT)/host/civetweb.o $(SVC_OUT)/host/cJSON.o -o $@
+
+$(SVC_HOST): $(SVC_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/host/third_party.o $(SVC_OUT)/build_id.h
+	$(HOST_CC) $(SVC_HOST_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
+		$(SVC_SOURCES) $(SVC_OUT)/host/third_party.o -o $@
+
+svc-test: $(SVC_HOST)
+	tools/svc-contract-test.py --spawn $(SVC_HOST) --dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json \
+		--ui-dir $(SVC_FIXTURES)/ui
+
 clean:
-	rm -rf $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
+	rm -rf $(SVC_OUT)/host $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)

@@ -1,0 +1,23 @@
+/*
+ * Core logic for the read-only endpoints: builds the status and profile replies
+ */
+#ifndef STATUS_H
+#define STATUS_H
+
+#include "cJSON.h"
+#include "manifest.h"
+
+struct service_config {
+	const struct manifest *manifest;
+	const char *bundle_manifest_path;
+};
+
+void status_init(const struct service_config *config);
+
+/* Build the reply body for GET /api/v1/status; NULL if the hardware could not be read. Caller frees */
+cJSON *status_build(void);
+
+/* Build the reply body for GET /api/v1/profiles. Caller frees */
+cJSON *profiles_build(void);
+
+#endif

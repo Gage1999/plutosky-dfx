@@ -202,6 +202,29 @@ Limits:
 Run on 2026-11-14, static build `085d63bf`: 3 loads, ping 17/17, 18/18 and
 17/17, static state kept, smoke and shell test pass, no kernel fault.
 
+## Service contract test
+
+`make svc-test` builds the device service for the build host and checks it
+against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
+
+- the service runs with the fake hardware layer, AddressSanitizer and
+  UndefinedBehaviorSanitizer, on a free local port
+- inputs are the fixtures in `sw/service/test/fixtures/`: a DFX manifest with
+  placeholder module files, and a one-page UI bundle
+- a sanitizer report makes the service exit non-zero, which fails the test
+
+| Group | Checks |
+|---|---|
+| `GET /api/v1/status` | every field in SVC-07 and counter in SVC-08 present with the right type; radio settings inside the reported limits; no transmit capability |
+| `GET /api/v1/profiles` | name format, identity, parameter schema; `null-v1` listed; the loaded module is a listed profile |
+| Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
+| Later endpoints | radio, mode, stream, captures and `/ws` answer 501 `not_implemented` until their step |
+| Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
+
+The same script tests a running service with `--url <base-url>`, which is how
+it will run against the board.  It proves the shape of the replies, not that
+the values match real hardware.
+
 ## Phase 1 measurements
 
 Baseline for PRF-01, release build of commit `085d63b`, measured or read on

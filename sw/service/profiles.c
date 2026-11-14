@@ -1,0 +1,27 @@
+/*
+ * Profile table contents, one entry per module the service can describe
+ */
+#include "profiles.h"
+
+#include <stddef.h>
+
+static const struct profile_info profile_table[] = {
+	{
+		.module_id = 1,
+		.title = "Null (transport test)",
+		.payload_format = "TEST_U64",
+		.parameter_count = 2,
+		.parameters = {
+			{"frame_period_us", "Frame period", "us", 1, 4294967295LL, 100000, 0x104},
+			{"payload_words", "Payload words per frame", NULL, 1, 8188, 508, 0x108},
+		},
+	},
+};
+
+const struct profile_info *profile_info_find(unsigned module_id)
+{
+	for (size_t i = 0; i < sizeof(profile_table) / sizeof(profile_table[0]); i++)
+		if (profile_table[i].module_id == module_id)
+			return &profile_table[i];
+	return NULL;
+}

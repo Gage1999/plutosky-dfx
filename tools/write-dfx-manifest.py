@@ -4,9 +4,10 @@
 Usage: write-dfx-manifest.py <manifest.json> <static_build_id.json>
            <full.bit> <rm_name>=<rm_top_source>...
 
-Each RM's identity is read from the localparams of its top source, its build
-ID from build_id.txt, and its partial bitstream and device tree overlay from
-the directory <manifest dir>/rm/<rm_name>/. Paths in the manifest are relative to the
+Each RM's profile name is its build name with hyphens for underscores, the
+form the device service API uses. Its identity is read from the localparams
+of its top source, its build ID from build_id.txt, and its partial bitstream
+and device tree overlay from the directory <manifest dir>/rm/<rm_name>/. Paths in the manifest are relative to the
 manifest. Exits non-zero if an identity value cannot be found.
 """
 
@@ -45,6 +46,7 @@ def module_entry(name, top_source, root):
     build = (rm_dir / "build_id.txt").read_text().strip()
     version = localparam(source, "MODULE_VERSION")
     return {
+        "name": name.replace("_", "-"),
         "module_id": localparam(source, "MODULE_ID"),
         "module_version": f"{version >> 16 & 0xFF}.{version >> 8 & 0xFF}.{version & 0xFF}",
         "rm_abi": f"{localparam(source, 'ABI_MAJOR')}.{localparam(source, 'ABI_MINOR')}",
