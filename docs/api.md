@@ -3,7 +3,8 @@
 The HTTP and WebSocket contract between the device service and the browser UI.
 
 Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
-`GET /api/v1/profiles` and static files, on the build host and on the board.
+`GET /api/v1/profiles`, `PUT /api/v1/radio` and static files, on the build
+host and on the board.
 Every other endpoint answers 501 `not_implemented`.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
@@ -154,6 +155,7 @@ Field notes:
 | `fpga_manager` | the kernel FPGA manager's `state` and `flags` files |
 | `radio` | read back from the device at the time of the request, never a cached request |
 | `capabilities.*.min`, `max` | hard limits, read from the driver's `_available` files |
+| `capabilities.gain_db` | the gain range at the current frequency.  The AD936x has three gain tables, so the range moves with `center_frequency_hz`: -1 to 73 up to 1.3 GHz, -3 to 71 up to 4 GHz, -10 to 62 above |
 | `capabilities.*.guaranteed_*` | the supported range; values outside it are accepted and flagged (RAD-03, RAD-07) |
 | `capabilities.rf_ports` | the AD9363 input pin pairs this board wires to a connector, a subset of what the driver lists.  Only the A pair is wired on this board, so the setting has one value |
 | `capabilities.tx` | always false in version 1 (RAD-05) |
@@ -284,7 +286,17 @@ Rules:
 - `gain_db` is accepted only when the resulting `gain_mode` is `manual`;
   otherwise it is `invalid_value`.  In the automatic modes the reported
   `gain_db` is the gain the chip has chosen at that moment
-- `rf_bandwidth_hz` above `sample_rate_sps` is accepted with a warning
+- The gain range moves with the frequency, so a frequency change in manual
+  mode can leave the gain outside the new range.  The gain is then set to
+  the nearest allowed value and the reply carries a warning, `code`
+  `adjusted`.  This holds for a `gain_db` sent with the new frequency and
+  for the gain the radio already held
+- `gain_db` outside the range with no frequency change is `out_of_range`:
+  that range is the one in `capabilities.gain_db`
+- `rf_bandwidth_hz` above `sample_rate_sps` is accepted with a warning,
+  `code` `aliasing`: the analog filter then passes signals from outside the
+  sampled band, which fold into it
+- The body is at most 4096 bytes; a larger one is `invalid_json`
 - During `SWITCHING` the request waits; see "Requests during a switch"
 - A sample-rate change while a stream runs restarts the stream with a new
   epoch, since frame timing changes
@@ -296,12 +308,23 @@ It stays in the status reply for as long as the setting holds.
 {"field": "center_frequency_hz", "code": "unguaranteed", "message": "outside 325 MHz to 3.8 GHz"}
 ```
 
+An `adjusted` warning is different: it reports what one request did, so it
+appears in that request's reply only and not in later status replies.
+
+```json
+{"field": "gain_db", "code": "adjusted", "message": "73 dB is outside -3 to 71 dB at this frequency, set to 71"}
+```
+
+One more warning can appear, with `field` `tx` and `code` `tx_enabled`: the
+transmit oscillator was found powered up.  The service powers it down at
+start, so this means something else on the board turned it on (RAD-05).
+
 | Setting | Rejected | Accepted and flagged |
 |---|---|---|
 | `center_frequency_hz` | below 70 MHz or above 6 GHz | outside 325 MHz to 3.8 GHz |
 | `sample_rate_sps` | below 2083333 or above 61440000 | above 30720000 |
 | `rf_bandwidth_hz` | below 200 kHz or above 56 MHz | above 20 MHz |
-| `gain_db` | outside -3 to 71, or not a whole number | none |
+| `gain_db` | outside `capabilities.gain_db` with the frequency unchanged, or not a whole number | none; adjusted with a warning when a frequency change moves the range |
 | `gain_mode` | not in `capabilities.gain_modes` | none |
 | `rf_port` | not in `capabilities.rf_ports` | none |
 

@@ -89,6 +89,22 @@ int board_read_text(const char *path, char *text, size_t size)
 	return 0;
 }
 
+int board_write_text(const char *path, const char *text)
+{
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	ssize_t count;
+	int error;
+
+	if (fd < 0)
+		return -errno;
+	count = write(fd, text, strlen(text));
+	error = errno;
+	close(fd);
+	if (count < 0)
+		return -error;
+	return (size_t)count == strlen(text) ? 0 : -EIO;
+}
+
 static void uio_close(struct uio_map *map)
 {
 	if (map->words)
@@ -278,7 +294,7 @@ int hw_open(const struct hw_options *options)
 	} else if ((result = find_fpga_manager()) != 0) {
 		fprintf(stderr, "board: no FPGA manager: %s\n", strerror(-result));
 	} else if ((result = board_radio_open()) != 0) {
-		fprintf(stderr, "board: no AD936x control device: %s\n", strerror(-result));
+		fprintf(stderr, "board: cannot set up the AD936x: %s\n", strerror(-result));
 	}
 	if (result != 0) {
 		uio_close(&board.shell);

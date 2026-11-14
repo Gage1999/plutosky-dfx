@@ -217,8 +217,14 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 |---|---|
 | `GET /api/v1/status` | every field in SVC-07 and counter in SVC-08 present with the right type; radio settings inside the reported limits; no transmit capability |
 | `GET /api/v1/profiles` | name format, identity, parameter schema; `null-v1` listed; the loaded module is a listed profile |
+| `PUT /api/v1/radio`, accepted | all six settings, one setting alone, an empty request; the reply and the next status reply both show the read-back (RAD-01, RAD-04) |
+| `PUT /api/v1/radio`, flagged | frequency below and above the guaranteed range, bandwidth above 20 MHz, rate above 30.72 MSPS, bandwidth wider than the sample rate: accepted with a warning each; the lowest rate accepted without one (RAD-03, RAD-07) |
+| `PUT /api/v1/radio`, adjusted | a frequency move into a band with a narrower gain range, with the gain held and with a gain in the request: the gain lands on the nearest allowed value with an `adjusted` warning, which the status reply does not repeat |
+| `PUT /api/v1/radio`, rejected | each hard limit crossed by one, wrong types, unknown mode, unconnected port, a transmit setting, a filesystem path, bad JSON, an oversized body.  After each one the status reply must show the radio unchanged (RAD-02, RAD-05, SVC-06) |
+| `PUT /api/v1/radio`, driver fault | mock only: the fake driver refuses one write partway; the reply is `hardware_error` and the earlier settings are back |
+| Transmit | no transmit capability and no `tx_enabled` warning in status (RAD-05) |
 | Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
-| Later endpoints | radio, mode, stream, captures and `/ws` answer 501 `not_implemented` until their step |
+| Later endpoints | mode, stream, captures and `/ws` answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 
 `make svc-board-test` runs the same script against the board, at the URL
@@ -230,6 +236,8 @@ ROM, the FPGA manager and the radio driver.
   module checks are then printed as `skip`.  `--require-module` turns that
   into a failure
 - to test with a module: `make load-rm RM=null_v1`, then `make deploy`
+- the radio checks change the receive settings on the board and finish by
+  putting back the ones they found
 - the static file checks need a UI bundle on the board, which arrives with
   the UI; they do not run yet
 

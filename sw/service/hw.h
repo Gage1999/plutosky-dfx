@@ -41,6 +41,7 @@ struct hw_radio {
 	char gain_mode[HW_TEXT_MAX];
 	int gain_db;
 	char rf_port[HW_TEXT_MAX];
+	bool tx_lo_enabled;
 };
 
 struct hw_range {
@@ -85,6 +86,17 @@ int hw_read_fpga_manager(struct hw_fpga_manager *manager);
 int hw_read_radio(struct hw_radio *radio);
 int hw_read_radio_limits(struct hw_radio_limits *limits);
 int hw_read_counters(struct hw_counters *counters);
+
+/*
+ * Radio writes: one setting each, no range check and no read-back, which are the caller's job
+ * The driver may round or clamp the value it is given
+ */
+int hw_write_radio_center_frequency(int64_t hz);
+int hw_write_radio_sample_rate(int64_t sps);
+int hw_write_radio_rf_bandwidth(int64_t hz);
+int hw_write_radio_gain_mode(const char *mode);
+/* Refused unless the gain mode is manual */
+int hw_write_radio_gain(int db);
 
 /*
  * Read one register of the loaded module's extension window, by its offset in the module register map

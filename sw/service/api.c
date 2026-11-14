@@ -3,13 +3,17 @@
  */
 #include "api.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "api_error.h"
 #include "cJSON.h"
+#include "radio.h"
 #include "status.h"
 
 #define API_PREFIX "/api/v1/"
+#define BODY_MAX_BYTES 4096
 
 enum route_state { ROUTE_READY, ROUTE_LATER };
 
@@ -19,25 +23,27 @@ struct route {
 	bool prefix;
 	enum route_state state;
 	cJSON *(*build)(void);
+	cJSON *(*update)(const cJSON *request, struct api_error *error);
 };
 
 // a path with prefix set matches itself and anything below it
 static const struct route routes[] = {
-	{"GET", "status", false, ROUTE_READY, status_build},
-	{"GET", "profiles", false, ROUTE_READY, profiles_build},
-	{"PUT", "radio", false, ROUTE_LATER, NULL},
-	{"POST", "mode", false, ROUTE_LATER, NULL},
-	{"PUT", "mode/parameters", false, ROUTE_LATER, NULL},
-	{"PUT", "stream", false, ROUTE_LATER, NULL},
-	{"POST", "captures", false, ROUTE_LATER, NULL},
-	{"GET", "captures/", true, ROUTE_LATER, NULL},
-	{"DELETE", "captures/", true, ROUTE_LATER, NULL},
+	{"GET", "status", false, ROUTE_READY, status_build, NULL},
+	{"GET", "profiles", false, ROUTE_READY, profiles_build, NULL},
+	{"PUT", "radio", false, ROUTE_READY, NULL, radio_update},
+	{"POST", "mode", false, ROUTE_LATER, NULL, NULL},
+	{"PUT", "mode/parameters", false, ROUTE_LATER, NULL, NULL},
+	{"PUT", "stream", false, ROUTE_LATER, NULL, NULL},
+	{"POST", "captures", false, ROUTE_LATER, NULL, NULL},
+	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL},
+	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL},
 };
 
 static const char *status_text(int status)
 {
 	switch (status) {
 	case 200: return "OK";
+	case 400: return "Bad Request";
 	case 404: return "Not Found";
 	case 405: return "Method Not Allowed";
 	case 501: return "Not Implemented";
@@ -67,14 +73,62 @@ static int send_json(struct mg_connection *connection, int status, cJSON *body)
 	return status;
 }
 
-static int send_error(struct mg_connection *connection, int status, const char *code, const char *message)
+static int send_api_error(struct mg_connection *connection, const struct api_error *api_error)
 {
 	cJSON *body = cJSON_CreateObject();
 	cJSON *error = cJSON_AddObjectToObject(body, "error");
 
-	cJSON_AddStringToObject(error, "code", code);
-	cJSON_AddStringToObject(error, "message", message);
-	return send_json(connection, status, body);
+	cJSON_AddStringToObject(error, "code", api_error->code);
+	cJSON_AddStringToObject(error, "message", api_error->message);
+	if (api_error->field[0])
+		cJSON_AddStringToObject(error, "field", api_error->field);
+	return send_json(connection, api_error->http_status, body);
+}
+
+static int send_error(struct mg_connection *connection, int status, const char *code, const char *message)
+{
+	struct api_error error = {.http_status = status, .code = code};
+
+	snprintf(error.message, sizeof(error.message), "%s", message);
+	return send_api_error(connection, &error);
+}
+
+/* Read the request body as a JSON object; NULL when it is missing, too large or not an object. Caller frees */
+static cJSON *read_json_object(struct mg_connection *connection, const struct mg_request_info *request)
+{
+	char text[BODY_MAX_BYTES];
+	long long length = request->content_length, done = 0;
+	cJSON *body;
+
+	if (length <= 0 || length > BODY_MAX_BYTES)
+		return NULL;
+	while (done < length) {
+		int count = mg_read(connection, text + done, (size_t)(length - done));
+
+		if (count <= 0)
+			return NULL;
+		done += count;
+	}
+	body = cJSON_ParseWithLength(text, (size_t)length);
+	if (!cJSON_IsObject(body)) {
+		cJSON_Delete(body);
+		return NULL;
+	}
+	return body;
+}
+
+static int handle_update(struct mg_connection *connection, const struct mg_request_info *request,
+			 const struct route *route)
+{
+	struct api_error error = {0};
+	cJSON *body = read_json_object(connection, request);
+	cJSON *reply;
+
+	if (!body)
+		return send_error(connection, 400, "invalid_json", "the body must be a JSON object of at most 4096 bytes");
+	reply = route->update(body, &error);
+	cJSON_Delete(body);
+	return reply ? send_json(connection, 200, reply) : send_api_error(connection, &error);
 }
 
 static bool route_matches_path(const struct route *route, const char *path)
@@ -105,6 +159,8 @@ static int handle_api(struct mg_connection *connection, void *unused)
 			continue;
 		if (route->state == ROUTE_LATER)
 			return send_error(connection, 501, "not_implemented", "this endpoint is not implemented yet");
+		if (route->update)
+			return handle_update(connection, request, route);
 		cJSON *body = route->build();
 		if (!body)
 			return send_error(connection, 500, "hardware_error", "could not read the hardware state");

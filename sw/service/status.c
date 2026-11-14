@@ -14,14 +14,10 @@
 #include "hw.h"
 #include "hwthread.h"
 #include "profiles.h"
+#include "radio.h"
 
 #define API_VERSION "1.0"
 #define SERVICE_VERSION "0.1.0"
-
-#define GUARANTEED_FREQUENCY_MIN_HZ 325000000LL
-#define GUARANTEED_FREQUENCY_MAX_HZ 3800000000LL
-#define GUARANTEED_SAMPLE_RATE_MAX_SPS 30720000LL
-#define GUARANTEED_BANDWIDTH_MAX_HZ 20000000LL
 
 struct snapshot {
 	int result;
@@ -124,39 +120,6 @@ static cJSON *range_json(struct hw_range range, const int64_t *guaranteed_min, c
 		cJSON_AddNumberToObject(object, "guaranteed_min", (double)*guaranteed_min);
 	if (guaranteed_max)
 		cJSON_AddNumberToObject(object, "guaranteed_max", (double)*guaranteed_max);
-	return object;
-}
-
-static void add_warning(cJSON *warnings, const char *field, const char *message)
-{
-	cJSON *warning = cJSON_CreateObject();
-
-	cJSON_AddStringToObject(warning, "field", field);
-	cJSON_AddStringToObject(warning, "code", "unguaranteed");
-	cJSON_AddStringToObject(warning, "message", message);
-	cJSON_AddItemToArray(warnings, warning);
-}
-
-static cJSON *radio_json(const struct hw_radio *radio)
-{
-	cJSON *object = cJSON_CreateObject();
-	cJSON *warnings = cJSON_CreateArray();
-
-	cJSON_AddNumberToObject(object, "center_frequency_hz", (double)radio->center_frequency_hz);
-	cJSON_AddNumberToObject(object, "sample_rate_sps", (double)radio->sample_rate_sps);
-	cJSON_AddNumberToObject(object, "rf_bandwidth_hz", (double)radio->rf_bandwidth_hz);
-	cJSON_AddStringToObject(object, "gain_mode", radio->gain_mode);
-	cJSON_AddNumberToObject(object, "gain_db", radio->gain_db);
-	cJSON_AddStringToObject(object, "rf_port", radio->rf_port);
-
-	if (radio->center_frequency_hz < GUARANTEED_FREQUENCY_MIN_HZ ||
-	    radio->center_frequency_hz > GUARANTEED_FREQUENCY_MAX_HZ)
-		add_warning(warnings, "center_frequency_hz", "outside 325 MHz to 3.8 GHz");
-	if (radio->sample_rate_sps > GUARANTEED_SAMPLE_RATE_MAX_SPS)
-		add_warning(warnings, "sample_rate_sps", "above 30.72 MSPS");
-	if (radio->rf_bandwidth_hz > GUARANTEED_BANDWIDTH_MAX_HZ)
-		add_warning(warnings, "rf_bandwidth_hz", "above 20 MHz");
-	cJSON_AddItemToObject(object, "warnings", warnings);
 	return object;
 }
 
@@ -283,7 +246,7 @@ cJSON *status_build(void)
 	cJSON_AddStringToObject(fpga_manager, "state", snapshot.fpga_manager.state);
 	cJSON_AddNumberToObject(fpga_manager, "flags", snapshot.fpga_manager.flags);
 
-	cJSON_AddItemToObject(root, "radio", radio_json(&snapshot.radio));
+	cJSON_AddItemToObject(root, "radio", radio_to_json(&snapshot.radio));
 	cJSON_AddItemToObject(root, "capabilities", capabilities_json(&snapshot.limits));
 	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters));
 	return root;

@@ -10,7 +10,10 @@
 /* Read a sysfs text file into text without its trailing newline; returns 0 or a negative errno */
 int board_read_text(const char *path, char *text, size_t size);
 
-/* Find the AD936x control device; returns 0 or a negative errno */
+/* Write a short text to a sysfs file; returns 0 or a negative errno */
+int board_write_text(const char *path, const char *text);
+
+/* Find the AD936x control device and shut the transmit path down; returns 0 or a negative errno */
 int board_radio_open(void);
 
 #endif

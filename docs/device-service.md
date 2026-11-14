@@ -7,10 +7,9 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 3: the service runs on the build host with a fake hardware
+Phase 2, step 4: the service runs on the build host with a fake hardware
 layer and on the board with the real one.  It serves status, profiles and
-static files.  It reads hardware state and changes none of it, except for
-releasing the module's reset as described under "Board hardware layer".
+static files, and sets the radio's receive settings.
 
 ## Layers
 
@@ -18,7 +17,7 @@ releasing the module's reset as described under "Board hardware layer".
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c` | routes under `/api/v1` and `/ws`, JSON replies, the common error body |
-| Core | `status.c`, `profiles.c`, `manifest.c` | builds replies, holds the profile table, reads the DFX manifest |
+| Core | `status.c`, `radio.c`, `profiles.c`, `manifest.c` | builds replies, validates and applies radio requests, holds the profile table, reads the DFX manifest |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
 | Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
@@ -45,15 +44,22 @@ Rules:
 | `hw_read_module_id` | loaded module's ID, version, ABI version and frame size; `-ENODEV` when no module answers, which the status reply shows as `"module": null` |
 | `hw_read_fpga_manager` | FPGA manager state and flags |
 | `hw_read_radio`, `hw_read_radio_limits` | current radio settings, and the driver's limits and choices |
+| `hw_write_radio_center_frequency`, `_sample_rate`, `_rf_bandwidth`, `_gain_mode`, `_gain` | write one receive setting each; no range check and no read-back, which belong to `radio.c` |
 | `hw_read_counters` | module and static shell counters |
 | `hw_read_module_extension` | one register of the loaded module's extension window |
 
-Write calls (radio, gates, DMA, module load) are added by the steps that need
-them.
+Write calls for the gates, the DMA and module loads are added by the steps
+that need them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
-in the DFX manifest and `null-v1` loaded.  Its radio limits mirror what the
-board's driver reports.
+in the DFX manifest and `null-v1` loaded.  Its radio imitates what the
+board's driver was seen to do: the same limits, a gain range that moves with
+the frequency band, a gain clamped by a frequency move, a gain write refused
+outside manual mode, and a frequency read back slightly off the request.
+
+Setting `PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ` to a bandwidth makes the fake
+refuse that one value, which is how the contract test reaches the restore
+path.
 
 ## Board hardware layer
 
@@ -88,6 +94,37 @@ service start.  `dma_errors` stays 0 until the service drives the DMA.
 
 The radio's receive port list is the driver's list cut down to the pairs
 this board wires to a connector, a table in `hw_board_radio.c`.
+
+## Radio requests
+
+`radio.c` handles `PUT /api/v1/radio` in one job on the hardware thread, so
+no other request sees a half-applied change.
+
+| Step | Action |
+|---|---|
+| 1 | parse the body: field names and types.  Nothing has touched the hardware yet |
+| 2 | read the driver's limits and the current settings; check every value against them |
+| 3 | write what differs from the current value, in the order sample rate, bandwidth, frequency, gain mode, gain |
+| 4 | if the driver refuses a write: write the earlier values back and answer `hardware_error` |
+| 5 | read every setting back and return it |
+
+- The service checks ranges itself because the driver cannot be relied on to:
+  it clamps an out-of-range bandwidth silently instead of refusing it
+- The receive port is checked but never written: the board connects one
+- The gain range depends on the frequency band.  After a frequency move the
+  limits are read again and a manual gain is fitted to them; see `api.md`
+
+Board specifics, in `hw_board_radio.c`:
+
+- At start the transmit oscillator is powered down and both transmit
+  attenuators are set to their maximum, 89.75 dB.  The service does not
+  start if the oscillator does not read back as powered down (RAD-05).
+  It stays down when the service exits
+- The driver advertises 2083333 as the lowest sample rate and refuses that
+  exact value.  The cause is integer rounding: the limit is an ADC clock of
+  25 MHz divided by 12, which is 2083333.33.  A request for the advertised
+  minimum is written as one hertz more, which the driver accepts and reads
+  back as 2083333
 
 ## Profiles
 
