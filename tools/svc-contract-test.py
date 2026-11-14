@@ -5,6 +5,8 @@ Usage: svc-contract-test.py --url <base-url>
        svc-contract-test.py --spawn <service-binary> --dfx-manifest <file> [--ui-dir <dir>]
 
 With --url the service is already running, on the board or the build host.
+A board that has had no module loaded since boot reports none, and the module
+checks are then skipped unless --require-module is given.
 With --spawn the script starts the binary on a free local port, tests it and
 stops it. Prints pass or fail per check.
 Exit status: 0 all checks passed, 1 a check failed, 2 the service was not reachable.
@@ -51,6 +53,9 @@ class Checker:
             print(f"FAIL  {name}{': ' + detail if detail else ''}")
         return condition
 
+    def skip(self, name, reason):
+        print(f"skip  {name}: {reason}")
+
 
 def request(base, method, path, body=None):
     """Return (status, content type, body bytes) for one request; HTTP errors are results, not exceptions."""
@@ -90,7 +95,7 @@ def check_error(checker, base, method, path, status, code):
     checker.check(f"{method} {path} gives {status} {code}", ok, f"got {got_status} {payload[:120]!r}")
 
 
-def check_status(checker, base):
+def check_status(checker, base, require_module):
     status, content_type, payload = request(base, "GET", "/api/v1/status")
     body = parse(payload)
     if not checker.check("GET /api/v1/status gives 200 JSON",
@@ -100,6 +105,8 @@ def check_status(checker, base):
     service = body.get("service", {})
     firmware = body.get("firmware", {})
     module = body.get("module", {})
+    if require_module:
+        checker.check("status: a module is loaded and answering", isinstance(module, dict) and bool(module))
     dfx = body.get("dfx", {})
     manager = body.get("fpga_manager", {})
     radio = body.get("radio", {})
@@ -117,15 +124,18 @@ def check_status(checker, base):
                   and isinstance(firmware.get("manifest_static_match"), bool)
                   and isinstance(firmware.get("kernel"), str)
                   and (firmware.get("bundle_repo") is None or isinstance(firmware["bundle_repo"], str)))
-    checker.check("status: loaded module identity",
-                  is_int(module.get("module_id")) and isinstance(module.get("version"), str)
-                  and isinstance(module.get("rm_abi"), str) and module.get("loaded_from") in ("boot", "partial")
-                  and is_int(module.get("frame_bytes")) and module["frame_bytes"] % 8 == 0
-                  and isinstance(module.get("parameters"), dict)
-                  and (module.get("profile") is None or isinstance(module["profile"], str)))
-    checker.check("status: module hash is 64 hex digits when the module is in the manifest",
-                  module.get("profile") is None or (isinstance(module.get("partial_sha256"), str)
-                                                    and len(module["partial_sha256"]) == 64))
+    if module is None:
+        checker.skip("status: loaded module identity", "no module is answering")
+    else:
+        checker.check("status: loaded module identity",
+                      isinstance(module, dict) and is_int(module.get("module_id"))
+                      and isinstance(module.get("version"), str) and isinstance(module.get("rm_abi"), str)
+                      and is_int(module.get("frame_bytes")) and module["frame_bytes"] % 8 == 0
+                      and isinstance(module.get("parameters"), dict)
+                      and (module.get("profile") is None or isinstance(module["profile"], str)))
+        checker.check("status: module hash is 64 hex digits when the module is in the manifest",
+                      module.get("profile") is None or (isinstance(module.get("partial_sha256"), str)
+                                                        and len(module["partial_sha256"]) == 64))
     checker.check("status: dfx state, stage, transition and epoch",
                   dfx.get("state") in DFX_STATES and is_int(dfx.get("transition_id"))
                   and is_int(dfx.get("stream_epoch")) and "stage" in dfx and "last_error" in dfx)
@@ -179,7 +189,9 @@ def check_profiles(checker, base, status_body):
                   all(parameter["min"] <= parameter["default"] <= parameter["max"] for parameter in parameters
                       if parameter.get("type") in ("integer", "number")))
     checker.check("profiles: null-v1 is listed, as the rollback target", "null-v1" in names, f"got {names}")
-    if status_body:
+    if status_body and not status_body.get("module"):
+        checker.skip("profiles: the loaded module is a listed profile", "no module is answering")
+    elif status_body:
         loaded = status_body["module"].get("profile")
         match = next((profile for profile in profiles if profile.get("name") == loaded), None)
         checker.check("profiles: the loaded module is a listed profile with the same module ID",
@@ -202,9 +214,9 @@ def check_static_files(checker, base):
                   f"got {status}")
 
 
-def run_checks(base, expect_ui):
+def run_checks(base, expect_ui, require_module):
     checker = Checker()
-    status_body = check_status(checker, base)
+    status_body = check_status(checker, base, require_module)
     check_profiles(checker, base, status_body)
     check_error(checker, base, "GET", "/api/v1/no-such-endpoint", 404, "not_found")
     check_error(checker, base, "GET", "/api/v2/status", 404, "not_found")
@@ -244,6 +256,8 @@ def main():
     parser.add_argument("--dfx-manifest", help="DFX manifest for --spawn")
     parser.add_argument("--ui-dir", help="UI bundle directory for --spawn; also turns on the static file checks")
     parser.add_argument("--expect-ui", action="store_true", help="with --url, also run the static file checks")
+    parser.add_argument("--require-module", action="store_true",
+                        help="with --url, fail when the status reply has no loaded module")
     arguments = parser.parse_args()
 
     if arguments.url:
@@ -255,7 +269,7 @@ def main():
         except (urllib.error.URLError, OSError) as error:
             print(f"svc-contract-test: {base} is not reachable: {error}", file=sys.stderr)
             return 2
-        failures = run_checks(base, arguments.expect_ui)
+        failures = run_checks(base, arguments.expect_ui, arguments.require_module)
     else:
         if not arguments.dfx_manifest:
             parser.error("--spawn needs --dfx-manifest")
@@ -269,7 +283,7 @@ def main():
             if not wait_until_up(base, process):
                 print("svc-contract-test: the service did not start", file=sys.stderr)
                 return 2
-            failures = run_checks(base, bool(arguments.ui_dir))
+            failures = run_checks(base, bool(arguments.ui_dir), True)
         finally:
             process.terminate()
             exit_code = process.wait(timeout=10)

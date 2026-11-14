@@ -11,7 +11,7 @@ how reproducibility was verified.
 | ADI Linux | submodule `third_party/adi-linux` at `v6.1-23073-gf3da30df6004` | built out of tree into `build/linux` |
 | Vendor `BOOT.bin`, `uramdisk.image.gz`, `uEnv.txt`, `devicetree.dtb` | SHA-256 in `third_party/downloads.lock` | OpenSourceSDRLab repository at a pinned commit |
 | Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
-| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | fetched but not used by any target yet; kept for userspace built against the vendor ramdisk's C library.  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
+| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | cross-compiles the device service (`make svc`), which must match the ramdisk's C library (glibc 2.25).  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
 | CivetWeb 1.16, cJSON 1.7.19 | SHA-256 in `third_party/downloads.lock` | the device service's HTTP and JSON libraries, both MIT; GitHub release tag archives, extracted into `build/svc/third_party/` |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
 | `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
@@ -56,6 +56,9 @@ lists them.
 | `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
 | `make svc-host` | `build/svc/host/plutosky-service` | the device service built for the build host with the fake hardware layer and sanitizers, see `device-service.md`; needs a host C compiler, `HOST_CC` overrides `cc` |
 | `make svc-test` | none | starts the host service on a free local port and runs `tools/svc-contract-test.py` against it, see `verification.md` |
+| `make svc` | `build/svc/target/plutosky-service` | the device service cross-built with Linaro GCC 7.3 and the board hardware layer.  The toolchain is extracted into `build/toolchain-linaro/` on first use |
+| `make deploy` | `build/svc/board-url` | builds `make svc`, then installs and starts the service on the board over SSH; see `device-service.md`.  `SVC_PORT` sets the port, default 8080 |
+| `make svc-board-test` | none | runs `tools/svc-contract-test.py` against the URL `make deploy` recorded |
 | `make exit-test` | none | Phase 1 exit test (DFX-13): repeated partial loads of `null-v1`, then the board checks, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow

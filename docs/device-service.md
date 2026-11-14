@@ -7,9 +7,10 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 2: a skeleton that runs on the build host only.  It serves
-status, profiles and static files from a fake hardware layer.  The board
-implementation of the hardware layer does not exist yet.
+Phase 2, step 3: the service runs on the build host with a fake hardware
+layer and on the board with the real one.  It serves status, profiles and
+static files.  It reads hardware state and changes none of it, except for
+releasing the module's reset as described under "Board hardware layer".
 
 ## Layers
 
@@ -19,7 +20,7 @@ implementation of the hardware layer does not exist yet.
 | Web | `api.c` | routes under `/api/v1` and `/ws`, JSON replies, the common error body |
 | Core | `status.c`, `profiles.c`, `manifest.c` | builds replies, holds the profile table, reads the DFX manifest |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
-| Hardware | `hw.h`, `hw_fake.c` | the interface to the board, and its fake for the build host |
+| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
 Rules:
 
@@ -41,7 +42,7 @@ Rules:
 | `hw_backend_name` | `board` or `mock`, reported in the status reply |
 | `hw_read_kernel_release` | kernel release string |
 | `hw_read_static_id` | commit, clean flag and commit time of the booted static design |
-| `hw_read_module_id` | loaded module's ID, version, ABI version and frame size |
+| `hw_read_module_id` | loaded module's ID, version, ABI version and frame size; `-ENODEV` when no module answers, which the status reply shows as `"module": null` |
 | `hw_read_fpga_manager` | FPGA manager state and flags |
 | `hw_read_radio`, `hw_read_radio_limits` | current radio settings, and the driver's limits and choices |
 | `hw_read_counters` | module and static shell counters |
@@ -53,6 +54,40 @@ them.
 The fake (`hw_fake.c`) imitates a board booted with the static design named
 in the DFX manifest and `null-v1` loaded.  Its radio limits mirror what the
 board's driver reports.
+
+## Board hardware layer
+
+`hw_board.c` and `hw_board_radio.c`.  Devices are found by name, never by
+number or address.
+
+| State | Source |
+|---|---|
+| Static shell registers and counters | UIO device `shell-ctrl` (`static-shell.md`) |
+| Static build ID | UIO device `sysid`: commit, clean flag and commit time from the `axi_sysid` ROM, read once at start |
+| Module registers | UIO device `rm` (`rm-interface.md`) |
+| FPGA manager | `state` and `flags` under `/sys/class/fpga_manager/` |
+| Radio settings and limits | the `ad9361-phy` folder under `/sys/bus/iio/devices/` |
+| Kernel release | `uname` |
+
+Start: the service checks the shell's `MAGIC` and `VERSION`, then writes
+`CONTROL` = 0 if a module device exists.  That releases `RM_RESET` so the
+module answers; both gates stay closed and nothing streams.
+Exit: it sets `RM_RESET` again, the state the Phase 1 tools leave.
+
+The module device exists only after a module's overlay was applied
+(`boot-chain.md`).  After a boot with no load there is none, and the service
+reports no module.  The service looks the device up again on each read, so a
+load by `make load-rm` is picked up; that tool leaves the module in reset, so
+the module shows as absent until the service restarts.
+
+Before each module read the service checks the shell's `STATUS.DECOUPLED`.
+A decoupled window would return 0xFFFFFFFF and count in `DECOUPLED_ACCESSES`.
+
+`overruns` and `framing_errors` are the shell's counters minus their value at
+service start.  `dma_errors` stays 0 until the service drives the DMA.
+
+The radio's receive port list is the driver's list cut down to the pairs
+this board wires to a connector, a table in `hw_board_radio.c`.
 
 ## Profiles
 
@@ -72,10 +107,38 @@ Each parameter names the extension register it maps to.
 |---|---|
 | `make svc-host` | `build/svc/host/plutosky-service`, with sanitizers |
 | `make svc-test` | runs the contract test against it; see `verification.md` |
+| `make svc` | `build/svc/target/plutosky-service`, cross-built for the board |
+| `make deploy` | copies it to the board with the DFX files and starts it |
+| `make svc-board-test` | runs the contract test against the board |
 
 CivetWeb and cJSON are fetched at pinned hashes and compiled into the binary;
 see `build.md`.  The service's build ID is the repository revision at build
 time.
+
+## Deployment
+
+`make deploy` runs `tools/deploy-service.py` over SSH to `PLUTO_HOST`:
+
+| Step | Action |
+|---|---|
+| 1 | refuse if a partial bitstream or overlay differs from its hash in the DFX manifest |
+| 2 | stop a running service with `SIGTERM` and wait for it to exit |
+| 3 | replace `/opt/plutosky` on the board: `bin/plutosky-service`, `dfx/manifest.json` with the files it names, and `ui/` when `--ui-dir` is given |
+| 4 | compare the hash of every installed file on the board |
+| 5 | start the service, wait for its status reply, write its URL to `build/svc/board-url` |
+
+- The service listens on the board address the SSH session reached, and on
+  the board's loopback.  It does not listen on the board's other interfaces
+- Port: `SVC_PORT`, default 8080.  The vendor web server holds port 80 on
+  the stock ramdisk
+- `/opt/plutosky` is in RAM: a reboot removes it, and `make deploy` puts it
+  back
+- Log: `/var/log/plutosky-service.log` on the board
+- `make deploy DEPLOY_ARGS=--stop` stops the service and does nothing else
+- The firmware revision (`bundle_repo`) is `null`: the SD card is not
+  mounted on the stock ramdisk, so the bundle manifest is not readable
+- Stop the service before `make shell-test` or `make exit-test`: those tools
+  drive the shell registers themselves
 
 ## Options
 

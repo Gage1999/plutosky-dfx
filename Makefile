@@ -18,6 +18,10 @@ VIVADO_ENV := $(if $(VIVADO_SETTINGS),source $(VIVADO_SETTINGS) >/dev/null &&,)
 MKIMAGE ?= mkimage
 JOBS ?= $(shell nproc)
 
+# userspace follows the ramdisk's C library, so the service gets the toolchain ADI's Buildroot selects
+LINARO_NAME := gcc-linaro-7.3.1-2018.05-x86_64_arm-linux-gnueabihf
+SVC_CROSS := $(BUILD)/toolchain-linaro/$(LINARO_NAME)/bin/arm-linux-gnueabihf-
+
 TOOLCHAIN_NAME := arm-gnu-toolchain-13.3.rel1-x86_64-arm-none-linux-gnueabihf
 CROSS_COMPILE := $(BUILD)/toolchain/$(TOOLCHAIN_NAME)/bin/arm-none-linux-gnueabihf-
 
@@ -57,9 +61,14 @@ SVC_SRC := sw/service
 SVC_OUT := $(BUILD)/svc
 CIVETWEB := $(SVC_OUT)/third_party/civetweb-1.16
 CJSON := $(SVC_OUT)/third_party/cJSON-1.7.19
-SVC_SOURCES := $(wildcard $(SVC_SRC)/*.c)
+SVC_BOARD_SOURCES := $(wildcard $(SVC_SRC)/hw_board*.c)
+SVC_COMMON_SOURCES := $(filter-out $(SVC_BOARD_SOURCES) $(SVC_SRC)/hw_fake.c,$(wildcard $(SVC_SRC)/*.c))
 SVC_HEADERS := $(wildcard $(SVC_SRC)/*.h)
 SVC_HOST := $(SVC_OUT)/host/plutosky-service
+SVC_TARGET := $(SVC_OUT)/target/plutosky-service
+SVC_TARGET_CFLAGS := -std=gnu11 -O2 -g -pthread
+SVC_PORT ?= 8080
+SVC_BOARD_URL := $(SVC_OUT)/board-url
 SVC_INCLUDES := -I$(CIVETWEB)/include -I$(CJSON)
 SVC_DEFINES := -DNO_SSL -DNO_CGI -DUSE_WEBSOCKET
 HOST_CC ?= cc
@@ -81,7 +90,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test clean distclean help FORCE
+	svc-host svc-test svc deploy svc-board-test clean distclean help FORCE
 
 all: bundle
 
@@ -110,6 +119,9 @@ help:
 	@echo "exit-test        Phase 1 exit test (DFX-13): partial loads of null-v1, then all board checks"
 	@echo "svc-host         build the device service for the build host, with the fake hardware layer"
 	@echo "svc-test         start the host service and run the API contract test against it"
+	@echo "svc              cross-build the device service for the board, with the real hardware layer"
+	@echo "deploy           copy the service and the DFX files to the board over SSH and start it"
+	@echo "svc-board-test   run the API contract test against the service make deploy started"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -331,16 +343,46 @@ $(SVC_OUT)/host/third_party.o: $(SVC_OUT)/third_party/.extracted
 	$(HOST_CC) $(SVC_HOST_CFLAGS) -w -c $(CJSON)/cJSON.c -o $(SVC_OUT)/host/cJSON.o
 	$(HOST_CC) -r -nostdlib $(SVC_OUT)/host/civetweb.o $(SVC_OUT)/host/cJSON.o -o $@
 
-$(SVC_HOST): $(SVC_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/host/third_party.o $(SVC_OUT)/build_id.h
+$(SVC_HOST): $(SVC_COMMON_SOURCES) $(SVC_SRC)/hw_fake.c $(SVC_HEADERS) $(SVC_OUT)/host/third_party.o $(SVC_OUT)/build_id.h
 	$(HOST_CC) $(SVC_HOST_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
-		$(SVC_SOURCES) $(SVC_OUT)/host/third_party.o -o $@
+		$(SVC_COMMON_SOURCES) $(SVC_SRC)/hw_fake.c $(SVC_OUT)/host/third_party.o -o $@
 
 svc-test: $(SVC_HOST)
 	tools/svc-contract-test.py --spawn $(SVC_HOST) --dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json \
 		--ui-dir $(SVC_FIXTURES)/ui
 
+svc: $(SVC_TARGET)
+
+LINARO_TARBALL := $(DOWNLOADS)/toolchain/$(LINARO_NAME).tar.xz
+
+$(LINARO_TARBALL): | $(BUILD)/.fetched
+
+$(BUILD)/toolchain-linaro/.extracted: $(LINARO_TARBALL)
+	mkdir -p $(BUILD)/toolchain-linaro
+	tar -xJf $< -C $(BUILD)/toolchain-linaro
+	@touch $@
+
+$(SVC_OUT)/target/third_party.o: $(SVC_OUT)/third_party/.extracted $(BUILD)/toolchain-linaro/.extracted
+	@mkdir -p $(dir $@)
+	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) -w $(SVC_DEFINES) $(SVC_INCLUDES) -c $(CIVETWEB)/src/civetweb.c -o $(SVC_OUT)/target/civetweb.o
+	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) -w -c $(CJSON)/cJSON.c -o $(SVC_OUT)/target/cJSON.o
+	$(SVC_CROSS)gcc -r -nostdlib $(SVC_OUT)/target/civetweb.o $(SVC_OUT)/target/cJSON.o -o $@
+
+$(SVC_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/target/third_party.o $(SVC_OUT)/build_id.h
+	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
+		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
+
+# deploys what make bitstream and make rm last built, like make load-rm
+deploy: $(SVC_TARGET)
+	tools/deploy-service.py --binary $(SVC_TARGET) --dfx-manifest $(DFX)/manifest.json --port $(SVC_PORT) \
+		--url-file $(SVC_BOARD_URL) $(DEPLOY_ARGS)
+
+svc-board-test:
+	@test -f $(SVC_BOARD_URL) || { echo "svc-board-test: run make deploy first"; exit 1; }
+	tools/svc-contract-test.py --url $$(cat $(SVC_BOARD_URL))
+
 clean:
-	rm -rf $(SVC_OUT)/host $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
+	rm -rf $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL)$(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)

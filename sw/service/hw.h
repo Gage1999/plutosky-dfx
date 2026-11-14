@@ -27,7 +27,6 @@ struct hw_module_id {
 	unsigned version_major, version_minor, version_patch;
 	unsigned abi_major, abi_minor;
 	unsigned frame_bytes;
-	bool loaded_from_partial;
 };
 
 struct hw_fpga_manager {
@@ -80,13 +79,17 @@ void hw_close(void);
 
 int hw_read_kernel_release(char *text, unsigned size);
 int hw_read_static_id(struct hw_static_id *id);
+/* -ENODEV when no module is loaded or the loaded one is held in reset; not an error for the caller */
 int hw_read_module_id(struct hw_module_id *id);
 int hw_read_fpga_manager(struct hw_fpga_manager *manager);
 int hw_read_radio(struct hw_radio *radio);
 int hw_read_radio_limits(struct hw_radio_limits *limits);
 int hw_read_counters(struct hw_counters *counters);
 
-/* Read one register of the loaded module's extension window, by its offset in the module register map */
+/*
+ * Read one register of the loaded module's extension window, by its offset in the module register map
+ * -ENODEV as for hw_read_module_id
+ */
 int hw_read_module_extension(uint32_t offset, uint32_t *value);
 
 #endif

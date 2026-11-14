@@ -4,6 +4,7 @@
  */
 #include "status.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@ struct snapshot {
 	int result;
 	char kernel[64];
 	struct hw_static_id static_id;
+	bool module_present;
 	struct hw_module_id module;
 	struct hw_fpga_manager fpga_manager;
 	struct hw_radio radio;
@@ -46,20 +48,31 @@ void status_init(const struct service_config *service_config)
 static void collect_snapshot(void *argument)
 {
 	struct snapshot *snapshot = argument;
-	const struct profile_info *info;
+	const struct profile_info *info = NULL;
 	int result;
 
 	if ((result = hw_read_kernel_release(snapshot->kernel, sizeof(snapshot->kernel))) == 0 &&
 	    (result = hw_read_static_id(&snapshot->static_id)) == 0 &&
-	    (result = hw_read_module_id(&snapshot->module)) == 0 &&
 	    (result = hw_read_fpga_manager(&snapshot->fpga_manager)) == 0 &&
 	    (result = hw_read_radio(&snapshot->radio)) == 0 &&
 	    (result = hw_read_radio_limits(&snapshot->limits)) == 0)
 		result = hw_read_counters(&snapshot->counters);
 
-	info = profile_info_find(snapshot->module.module_id);
+	if (result == 0) {
+		result = hw_read_module_id(&snapshot->module);
+		snapshot->module_present = result == 0;
+		if (result == -ENODEV)
+			result = 0;
+	}
+	if (snapshot->module_present)
+		info = profile_info_find(snapshot->module.module_id);
 	for (int i = 0; result == 0 && info && i < info->parameter_count; i++)
 		result = hw_read_module_extension(info->parameters[i].extension_offset, &snapshot->parameters[i]);
+	// the module can go into reset between two reads: report it as absent, not as a failure
+	if (result == -ENODEV) {
+		snapshot->module_present = false;
+		result = 0;
+	}
 	snapshot->result = result;
 }
 
@@ -173,8 +186,12 @@ static cJSON *capabilities_json(const struct hw_radio_limits *limits)
 	return object;
 }
 
+/* The loaded module, or JSON null when none is answering */
 static cJSON *module_json(const struct snapshot *snapshot)
 {
+	if (!snapshot->module_present)
+		return cJSON_CreateNull();
+
 	const struct manifest_module *entry = manifest_find_by_id(config.manifest, snapshot->module.module_id);
 	const struct profile_info *info = profile_info_find(snapshot->module.module_id);
 	const struct hw_module_id *module = &snapshot->module;
@@ -198,7 +215,6 @@ static cJSON *module_json(const struct snapshot *snapshot)
 		cJSON_AddNullToObject(object, "build_id");
 		cJSON_AddNullToObject(object, "partial_sha256");
 	}
-	cJSON_AddStringToObject(object, "loaded_from", module->loaded_from_partial ? "partial" : "boot");
 	cJSON_AddNumberToObject(object, "frame_bytes", module->frame_bytes);
 	for (int i = 0; info && i < info->parameter_count; i++)
 		cJSON_AddNumberToObject(parameters, info->parameters[i].name, snapshot->parameters[i]);

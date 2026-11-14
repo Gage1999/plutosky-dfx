@@ -77,7 +77,6 @@ int hw_read_module_id(struct hw_module_id *id)
 	id->version_major = 1;
 	id->abi_major = 1;
 	id->frame_bytes = FRAME_HEADER_BYTES + 8 * fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4];
-	id->loaded_from_partial = false;
 	return 0;
 }
 

@@ -3,8 +3,8 @@
 The HTTP and WebSocket contract between the device service and the browser UI.
 
 Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
-`GET /api/v1/profiles` and static files, on the build host only.  Every other
-endpoint answers 501 `not_implemented`.
+`GET /api/v1/profiles` and static files, on the build host and on the board.
+Every other endpoint answers 501 `not_implemented`.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -87,7 +87,6 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "rm_abi": "1.0",
     "build_id": "085d63bf",
     "partial_sha256": "1d157f9d9ee83416794f3d2f8a7a72af3e339834003c857007e19fcc32eb0771",
-    "loaded_from": "boot",
     "frame_bytes": 4096,
     "parameters": {"frame_period_us": 100000, "payload_words": 508}
   },
@@ -143,8 +142,8 @@ Field notes:
 | `firmware.bundle_repo` | repository revision from the SD bundle manifest; `null` when the service was started without one |
 | `firmware.static_*` | read from the shell's `axi_sysid` (STA-04) |
 | `firmware.manifest_static_match` | whether the DFX manifest was built against the booted static design (DFX-06); when false, every mode request is refused |
+| `module` | the module answering in the partition; `null` when none is: no module loaded since boot, or the loaded one held in reset.  The service loads its default profile at start, so `null` is then a passing state; that start-up load is not implemented yet |
 | `module.profile` | profile name; `null` with `module_id` still reported if the identity registers match no manifest entry |
-| `module.loaded_from` | `boot` for the module inside the boot bitstream, `partial` after a switch |
 | `module.build_id`, `partial_sha256` | from the manifest entry for the loaded module |
 | `module.frame_bytes` | read from the module's control registers |
 | `dfx.state` | `IDLE`, `ACTIVE`, `SWITCHING` or `DEGRADED`; the system states in `concept-of-operations.md` |

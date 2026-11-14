@@ -221,9 +221,22 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Later endpoints | radio, mode, stream, captures and `/ws` answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 
-The same script tests a running service with `--url <base-url>`, which is how
-it will run against the board.  It proves the shape of the replies, not that
-the values match real hardware.
+`make svc-board-test` runs the same script against the board, at the URL
+`make deploy` recorded (BLD-11).  The service there uses the board hardware
+layer, so the reply values come from the shell registers, the `axi_sysid`
+ROM, the FPGA manager and the radio driver.
+
+- a board with no module loaded since boot reports `"module": null`; the
+  module checks are then printed as `skip`.  `--require-module` turns that
+  into a failure
+- to test with a module: `make load-rm RM=null_v1`, then `make deploy`
+- the static file checks need a UI bundle on the board, which arrives with
+  the UI; they do not run yet
+
+The script proves the shape of the replies.  That the board values are the
+right ones was checked by hand against `devmem` and sysfs reads on
+2026-11-14: static commit, module identity, frame size, parameters, radio
+settings and limits all matched.
 
 ## Phase 1 measurements
 
