@@ -65,7 +65,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm clean distclean help FORCE
+	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test clean distclean help FORCE
 
 all: bundle
 
@@ -91,6 +91,7 @@ help:
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
 	@echo "shell-test       run the static shell and egress DMA checks over SSH"
 	@echo "load-rm          load RM=<name> from the DFX manifest onto the board and check it"
+	@echo "exit-test        Phase 1 exit test (DFX-13): partial loads of null-v1, then all board checks"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -286,6 +287,9 @@ shell-test:
 # loads what make rm and the manifest last built: make load-rm RM=<name>
 load-rm:
 	tools/load-rm.py $(RM) --manifest $(DFX)/manifest.json
+
+exit-test:
+	tools/dfx-exit-test.py --manifest $(DFX)/manifest.json $(EXIT_TEST_ARGS)
 
 clean:
 	rm -rf $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)

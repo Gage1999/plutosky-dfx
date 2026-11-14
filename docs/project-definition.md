@@ -156,7 +156,7 @@ image (see `build.md`).
 |---|---|---|---|
 | Pre-1. DFX kernel | Linux 6.1 with FPGA manager, ConfigFS overlays, bridge, PR decoupler, FPGA region | Boots with radio, SD and USB network working; overlay and region interfaces present | Done 2026-07-29 |
 | 0. Owned baseline | Locally built PL design in `BOOT.bin`, matching device tree, reproducible build | Radio probes, PRBS bit exact, DDS loopback tone through DMA; ten cold boots | Done 2026-10-04 |
-| 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Next |
+| 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Exit criterion met 2026-11-14: `make exit-test` |
 | 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | Not started |
 | 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Not started |
 | 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |

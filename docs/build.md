@@ -28,7 +28,7 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke` and `make shell-test` |
+| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm` and `make exit-test` |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 
 ## Targets
@@ -53,6 +53,7 @@ lists them.
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 | `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
 | `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
+| `make exit-test` | none | Phase 1 exit test (DFX-13): repeated partial loads of `null-v1`, then the board checks, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
 expects; all of it is gitignored.  `make bitstream` always defers to ADI's

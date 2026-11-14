@@ -53,7 +53,7 @@ Out of scope for version 1:
 | PLT-02 | The kernel shall be ADI Linux 6.1 built with FPGA manager, FPGA region, FPGA bridge, PR decoupler, runtime DT overlay and ConfigFS overlay support | Pre-1 | I, T | met 2026-07-29 |
 | PLT-03 | The board shall boot unattended from its SD card into Linux with the AD9363, SD storage and USB RNDIS network working | Pre-1 | T | met 2026-07-29 |
 | PLT-04 | The board shall complete ten consecutive cold boots, each passing on-board checks 1 to 3 in `verification.md` | 0 | T | met 2026-10-13 on the GCC 13.3 kernel with the USB PHY reset; first met 2026-10-04 |
-| PLT-05 | The FSBL shall load the static design with `null-v1` in the reconfigurable partition from `BOOT.bin` on every reset | 1 | T | open |
+| PLT-05 | The FSBL shall load the static design with `null-v1` in the reconfigurable partition from `BOOT.bin` on every reset | 1 | T | met 2026-11-14: after a warm reboot with no overlay applied, `make shell-test` passes on the `BOOT.bin` design.  A cold boot of this build has not been run |
 | PLT-06 | A power cycle shall return the board to BOOTING with the boot design restored and no repair step | 0 | T | met: PL configuration is volatile |
 | PLT-07 | No part of the system shall write the QSPI flash | 0 | I | met |
 | PLT-08 | The PL baseline shall not depend on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI) | 0 | I | met |
@@ -67,7 +67,7 @@ Out of scope for version 1:
 | BLD-02 | The fetch step shall reject any download whose SHA-256 does not match `third_party/downloads.lock` | 0 | T | met: `make fetch` |
 | BLD-03 | Rebuilding the same inputs from the same checkout path shall produce byte-identical `BOOT.bin`, device tree, `uEnv.txt` and kernel image | 0 | T | met: `build.md`, Reproducibility |
 | BLD-04 | `make bundle` shall write a manifest with the SHA-256 of every bundle file and the bitstream, plus the repository and submodule revisions | 0 | I | met |
-| BLD-05 | The build shall write a manifest pairing board and part, static build ID, static full bitstream hash, RM ID and version, partial bitstream hash, overlay hash and RM ABI version | 1 | I | partly met: `build/dfx/manifest.json` has every field except the overlay hash, which waits for the overlays |
+| BLD-05 | The build shall write a manifest pairing board and part, static build ID, static full bitstream hash, RM ID and version, partial bitstream hash, overlay hash and RM ABI version | 1 | I | met 2026-11-13: `build/dfx/manifest.json` |
 | BLD-06 | The build shall fail if the packaged `BOOT.bin` header does not carry the expected `fsbl_length` | 0 | T | met: `tools/make-boot.sh` |
 | BLD-07 | The pristine vendor device tree decompilation shall recompile to the vendor DTB byte for byte | 0 | T | met: `make check-dts` |
 | BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |
@@ -79,10 +79,10 @@ Out of scope for version 1:
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| STA-01 | The static design shall contain the AD9363 interface, ADI ADC core, clocks and resets, AXI interconnect, interrupt controller, DMA engines, memory interfaces and the stream gates | 1 | I | open |
-| STA-02 | The design shall have exactly one reconfigurable partition, located between an ingress and an egress stream gate | 1 | I | open |
-| STA-03 | Software shall be able to close each stream gate, isolating the RP from the static capture and output paths | 1 | T | open |
-| STA-04 | The static shell shall report its build ID through an `axi_sysid` register readable from Linux | 1 | T | open |
+| STA-01 | The static design shall contain the AD9363 interface, ADI ADC core, clocks and resets, AXI interconnect, interrupt controller, DMA engines, memory interfaces and the stream gates | 1 | I | met 2026-11-12: block design in `hw/plutosky/`, cells listed in `static-shell.md`; `make smoke` and `make shell-test` pass |
+| STA-02 | The design shall have exactly one reconfigurable partition, located between an ingress and an egress stream gate | 1 | I | met 2026-11-12: one `HD.RECONFIGURABLE` cell in `hw/dfx/static_impl.tcl`, between `ingress_gate` and `egress_gate`; `pr_verify` in `verification.md` |
+| STA-03 | Software shall be able to close each stream gate, isolating the RP from the static capture and output paths | 1 | T | met 2026-11-12: `make shell-test` opens and closes both gates on the board; isolation with random RM outputs in `shell_tb` |
+| STA-04 | The static shell shall report its build ID through an `axi_sysid` register readable from Linux | 1 | T | met 2026-11-13: `tools/load-rm.py` reads the commit and clean flag from `axi_sysid` and compares them with the manifest |
 | STA-05 | PS7 configuration values (DDR delays, MIO, bank voltages, IRQ mode) shall come from the vendor hand-off for this board, not from ADI's pluto project | 0 | I | met |
 | STA-06 | `FCLK_CLK1` shall be 200 MHz, as the `IDELAYCTRL` reference | 0 | I | met |
 | STA-07 | The AD9363 control GPIO EMIO assignment shall match the contract in `hardware-design.md`, and the device tree shall name the same lines | 0 | I, T | met 2026-09-07 |
@@ -95,13 +95,13 @@ Every reconfigurable module (RM) shall satisfy all of these.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | open: values in `rm-interface.md` |
-| RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | open: format in `rm-interface.md` |
-| RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | open: values in `rm-interface.md` |
-| RM-04 | The identity registers shall report module ID and ABI version | 1 | T | open: values in `rm-interface.md` |
-| RM-05 | Clocks and resets shall enter the RP only through declared partition pins; no RM shall create a clock or change static timing constraints | 1 | I | open |
-| RM-06 | On reset or quiesce an RM shall stop accepting input, drain or abort output deterministically, assert `idle`, and keep all outputs validly driven | 1 | T | open: values in `rm-interface.md` |
-| RM-07 | An RM shall support a short self-test with a known pattern that the service can run after load | 1 | T | open: values in `rm-interface.md` |
+| RM-01 | Input shall be AXI4-Stream complex samples from the static capture path, with I/Q width, signedness, channel order, `tvalid`/`tready` and `tlast` policy defined and versioned | 1 | I | met 2026-11-12: ABI 1.0 in `rm-interface.md` |
+| RM-02 | Output shall be AXI4-Stream frames to the static output DMA, with a header or metadata channel carrying mode, sequence, timestamp, rate and payload shape | 1 | I | met 2026-11-12: ABI 1.0 in `rm-interface.md`; header fields checked by `make shell-test` |
+| RM-03 | Control shall be one fixed AXI4-Lite register map for identity, capability flags, reset and idle, configuration, counters and interrupt status; mode-specific controls shall sit in a versioned extension window | 1 | I, T | met 2026-11-12: ABI 1.0 in `rm-interface.md`; `null_v1_tb` and the `identity` step of `make shell-test` |
+| RM-04 | The identity registers shall report module ID and ABI version | 1 | T | met 2026-11-13: `make load-rm` compares both with the manifest |
+| RM-05 | Clocks and resets shall enter the RP only through declared partition pins; no RM shall create a clock or change static timing constraints | 1 | I | met for `null-v1` 2026-11-12: its only clock and reset are the `rm_clk` and `rm_resetn` ports, and it has no clock primitive or constraint; `pr_verify` shows static unchanged |
+| RM-06 | On reset or quiesce an RM shall stop accepting input, drain or abort output deterministically, assert `idle`, and keep all outputs validly driven | 1 | T | met for `null-v1` 2026-11-12: `null_v1_tb` quiesce and reset checks; `IDLE` reached in the stop order of `make shell-test` |
+| RM-07 | An RM shall support a short self-test with a known pattern that the service can run after load | 1 | T | met for `null-v1` 2026-11-12: `null_v1_tb`; signature checked on the board by `make shell-test` |
 
 ## DFX transaction (DFX)
 
@@ -109,21 +109,21 @@ Scenario S3 in `concept-of-operations.md`.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | open |
+| DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | open: no service yet; partial loads are made by `tools/load-rm.py` over SSH |
 | DFX-02 | The service shall reject a mode request while a capture or another transition is active | 2 | T | open |
-| DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | open |
-| DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | open |
-| DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | open |
-| DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | open |
-| DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | open |
+| DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | open: no service yet; the close and quiesce order runs in `make shell-test`, with no timeout |
+| DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | open: no service yet; `tools/load-rm.py` holds the RM in reset and removes the old overlay before the load |
+| DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | open: no service yet; `tools/load-rm.py` loads only modules in the manifest, through the FPGA manager |
+| DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | open: no service yet; `tools/load-rm.py` makes this check, refusal tested 2026-11-14 |
+| DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | open: no service yet; `tools/load-rm.py` makes this check, a corrupted partial was refused with the PL unchanged 2026-11-14 |
 | DFX-08 | A completed switch shall apply user settings, re-arm DMA, open the ingress gate and publish a new stream epoch; the previous stream shall be marked discontinuous | 2 | T | open |
 | DFX-09 | On any failure the service shall gate the stream, report the failing stage and a kernel log reference, and load `null-v1` or the prior known-good module | 5 | T | open |
-| DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | open |
-| DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | open |
-| DFX-12 | Every driver bound to a PL address shall be unbound before the PL is reprogrammed; the PL shall never be programmed over JTAG while Linux runs | 1 | I | open |
-| DFX-13 | Loading `null-v1` as a partial image shall leave SSH, the network and IIO alive, with RM counters and a DMA test passing | 1 | T | open |
+| DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | open: no service yet |
+| DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | open: no web service yet; everything else shown by `make exit-test` |
+| DFX-12 | Before the PL is reprogrammed, every driver bound to an address in the logic being replaced shall be unbound: every PL driver for a full load, the RM's drivers for a partial load.  The PL shall never be programmed over JTAG while Linux runs | 1 | I | met 2026-11-14: `tools/load-rm.py` removes the RM overlay, and with it the RM device, before each partial load; full loads and JTAG follow `hardware-design.md` |
+| DFX-13 | Loading `null-v1` as a partial image shall leave SSH, the network and IIO alive, with RM counters and a DMA test passing | 1 | T | met 2026-11-14: `make exit-test`, see `verification.md` |
 | DFX-14 | 100 consecutive switches between `null-v1` and `spectrum-v1` shall complete with no kernel fault and no DMA hang | 3 | T | open |
-| DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | open |
+| DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | open: no service yet; `make load-rm` compares the IDs, the self-test runs in `make shell-test` |
 
 ## Radio control (RAD)
 
@@ -170,8 +170,8 @@ Scenario S2.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | open |
-| NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | open |
+| NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | met 2026-11-12: `null_v1_tb` and `make shell-test` |
+| NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | met 2026-11-14: boot bitstream checked after a reboot with no overlay, partial image by `make exit-test` |
 | SPEC-01 | `spectrum-v1` shall window, FFT, compute magnitude with log scaling, and decimate frames | 3 | T | open |
 | SPEC-02 | Spectrum mode shall deliver live spectrum and waterfall rows at a bounded rate (provisional 10 rows per second) | 3 | T | open |
 | NBFM-01 | `nbfm-v1` shall apply a channel filter and decimator, an FM discriminator and an audio decimator | 4 | T | open |
@@ -214,7 +214,7 @@ before.  Until then the values below are TBD and the provisional limits apply.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | open |
+| PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in `verification.md` |
 | PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | TBD |
 | PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | TBD |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | open |
@@ -240,8 +240,6 @@ documents.
 
 | Item | Blocks | Resolve by |
 |---|---|---|
-| RM stream widths, signedness, channel order and `tlast` policy | RM-01 | Phase 1 design |
-| Output frame header format | RM-02, SVC-04 | Phase 1 design |
 | IQ capture file format and sample width | IQ-03 | Phase 4 design |
 | Drop and latency acceptance limits, long-run duration | PRF-02, PRF-03 | Phase 3 measurements |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |

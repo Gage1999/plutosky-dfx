@@ -168,6 +168,70 @@ Behavior and limits:
   in reset.  `STATUS.EGRESS_FAULT` stays set from the `framing` step until
   the egress gate is next opened
 
+## DFX exit test
+
+`make exit-test` (`tools/dfx-exit-test.py`) is the Phase 1 exit test,
+DFX-13.  It loads `null-v1` as a partial image with `tools/load-rm.py`
+several times, then runs the smoke test and the shell test.  The board must
+already run the static build named in the manifest.
+
+| Step | Pass condition |
+|---|---|
+| `load N` | `load-rm` passes: hashes, static build ID, load, RM identity and `BUILD_ID`; a host ping every 0.2 s during the load loses no reply |
+| `static kept` | a random value written to the shell's `SCRATCH` before the first load reads back unchanged, the kernel boot ID is unchanged, and `INGRESS_BEATS` and `EGRESS_FRAMES` have not gone back.  A full PL load or a reboot would reset all three |
+| `smoke` | `make smoke` passes: drivers, PRBS, DDS loopback through the IIO DMA |
+| `shell-test` | `make shell-test` passes: RM counters and the egress DMA |
+| `kernel log` | no new kernel line reports an oops, bug, warning, error or timeout |
+
+The kernel logs `OF: overlay: WARNING: memory leak will occur if overlay
+removed` for each property the overlay adds to `rm-region`.  This is
+expected for an overlay on a base-tree node and is not counted as a fault.
+
+Options, passed through `EXIT_TEST_ARGS`: `--cycles N` partial loads, 3 by
+default.  Exit status is as for the smoke test.
+
+Limits:
+
+- the full bitstream already holds the same `null-v1` build, so the RM
+  registers cannot show the partition was rewritten.  The evidence is the
+  manager reaching `operating` after a load with the partial flag, and the
+  earlier failure mode: a load without the flag erased the PL
+- a load during a running IIO capture or open gates is not tested; the
+  service does not exist yet
+
+Run on 2026-11-14, static build `085d63bf`: 3 loads, ping 17/17, 18/18 and
+17/17, static state kept, smoke and shell test pass, no kernel fault.
+
+## Phase 1 measurements
+
+Baseline for PRF-01, release build of commit `085d63b`, measured or read on
+2026-11-14.  Nothing has been optimized.
+
+| Measurement | Value |
+|---|---|
+| RF configuration | RX LO 2400 MHz, 30.72 MSPS, RF bandwidth 18 MHz, gain mode `slow_attack` |
+| Sample rate seen by the shell | 30.8 M beats per second over 2 s, hand timed, 2026-11-12 build |
+| Whole design | 13567 of 53200 LUTs (25.5 %), 22732 of 106400 flip-flops (21.4 %), 9.5 of 140 block RAM tiles, 28 of 220 DSP blocks |
+| Timing, static with `null-v1` | met, WNS +0.343 ns, WHS +0.029 ns |
+| Partition with `null-v1` | 564 of 14000 LUTs (4.0 %), 785 of 28000 flip-flops (2.8 %), 0 of 40 block RAM tiles, 0 of 60 DSP blocks |
+| Full bitstream | 2114380 bytes |
+| `null-v1` partial `.bit.bin` | 479008 bytes, compressed |
+| Partial load time | 0.05 to 0.06 s over 8 loads |
+| Shell test | 8 frames out of 8, 21863155 input beats, none dropped, no framing error outside the `framing` step, no CDC overflow |
+| Partial loads | 12 on 2026-11-14, none failed |
+| Static bitstream SHA-256 | `ed1e6edd...` |
+| `null-v1` partial SHA-256 | `1d157f9d...` |
+| `null-v1` overlay SHA-256 | `127e2826...` |
+| Kernel | `6.1.0-23073-gf3da30df6004` |
+
+The full hashes are in `build/dfx/manifest.json`.  The utilization and
+timing numbers are from `build/dfx/static/reports/`.
+
+The load time is what `tools/load-rm.py` prints: the time the overlay apply
+takes on the board, from `/proc/uptime`, so in steps of 10 ms.  It covers
+programming the partition and probing the RM device, not the file copy
+over SSH.
+
 ## Static shell build checks
 
 Done once on the 2026-11-12 build with the static shell and `null-v1`
@@ -215,9 +279,6 @@ DFX build of commit `879a4fa`, 2026-11-12, from a clean tree:
 
 Not checked yet:
 
-- no partial bitstream has been loaded on the board
-- the `.bit.bin` form is what `bootgen` writes for the FPGA manager; it is
-  proven only when a partial load succeeds
 - a module other than `null-v1`
 - whether synthesizing the static design twice gives the same netlist.  The
   manifest hash covers the `.bit` file with its header, so two identical

@@ -138,6 +138,8 @@ def remove_current_overlay():
 def apply_overlay(overlay_name):
     """Apply the RM overlay with the manager's partial flag set, then clear the flag.
 
+    Returns the seconds the apply took on the board, at the 10 ms step of /proc/uptime.
+
     The pinned kernel ignores partial-fpga-config and takes the sysfs flag
     instead: a load with the flag at 0 erases the whole PL.
     """
@@ -147,7 +149,9 @@ echo 1 > {MANAGER_FLAGS}
 if [ "$(cat {MANAGER_FLAGS})" != "1" ]; then echo 0 > {MANAGER_FLAGS}; echo "refused=flag"; exit 0; fi
 n=$(dmesg | wc -l)
 mkdir {OVERLAY_SLOT}
+echo "start=$(cut -d' ' -f1 /proc/uptime)"
 if cat {FIRMWARE_DIR}/{overlay_name} > {OVERLAY_SLOT}/dtbo; then echo "apply=ok"; else echo "apply=failed"; fi
+echo "end=$(cut -d' ' -f1 /proc/uptime)"
 echo 0 > {MANAGER_FLAGS}
 echo "state=$(cat {MANAGER_STATE})"
 [ -e {RM_DEVICE} ] && echo "device=present" || echo "device=missing"
@@ -167,6 +171,7 @@ dmesg | tail -n +$((n + 1)) | sed 's/^/log=/'
         detail = "; ".join(log) or "no kernel messages"
         raise LoadFailed(f"load failed (apply {result.get('apply')}, manager {result.get('state')}, "
                          f"RM device {result.get('device')}): {detail}. Reset the board before retrying")
+    return float(result["end"]) - float(result["start"])
 
 
 def check_identity(rm):
@@ -204,7 +209,7 @@ def main():
         upload(files["partial"], files["partial"].name)
         upload(files["overlay"], files["overlay"].name)
         remove_current_overlay()
-        apply_overlay(files["overlay"].name)
+        load_seconds = apply_overlay(files["overlay"].name)
         regs = check_identity(rm)
     except BoardUnreachable as error:
         print(f"load-rm: board {HOST} not reachable: {error}", file=sys.stderr)
@@ -213,7 +218,7 @@ def main():
         print(f"load-rm: {error}", file=sys.stderr)
         return 1
     print(f"load-rm: {args.module} loaded on {HOST}: module {regs['module']}, "
-          f"BUILD_ID {regs['build']:08x}, static {commit[:8]}")
+          f"BUILD_ID {regs['build']:08x}, static {commit[:8]}, load {load_seconds:.2f} s")
     return 0
 
 
