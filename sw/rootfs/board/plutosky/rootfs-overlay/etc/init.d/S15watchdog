@@ -1,0 +1,14 @@
+#!/bin/sh
+# Feed the hardware watchdog, so a stalled CPU resets the board
+
+case "$1" in
+start)
+	printf "Starting watchdog: "
+	watchdog -t 5 -T 10 /dev/watchdog && echo "OK" || echo "FAIL"
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+esac

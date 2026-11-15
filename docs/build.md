@@ -8,10 +8,11 @@ how reproducibility was verified.
 | Input | Pinned by | Notes |
 |---|---|---|
 | ADI HDL | submodule `third_party/adi-hdl` at `065c8f186` | IP library builds inside it; ADI's `.gitignore` covers the output |
-| ADI Linux | submodule `third_party/adi-linux` at `v6.1-23073-gf3da30df6004` | built out of tree into `build/linux` |
+| ADI Linux | submodule `third_party/adi-linux` at `v6.1-23073-gf3da30df6004` | exported to `build/linux-src`, patched from `sw/linux/patches/`, built out of tree into `build/linux` |
+| ADI Buildroot | submodule `third_party/adi-buildroot` at `e783aadcce` (2023.02.5) | builds the root filesystem into `build/buildroot`.  It downloads its package sources into `build/downloads/buildroot` and checks each against the hash files in its own tree |
 | Vendor `BOOT.bin`, `uramdisk.image.gz`, `uEnv.txt`, `devicetree.dtb` | SHA-256 in `third_party/downloads.lock` | OpenSourceSDRLab repository at a pinned commit |
 | Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
-| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | cross-compiles the device service (`make svc`), which must match the ramdisk's C library (glibc 2.25).  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
+| Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | cross-compiles the device service (`make svc`) and is the external toolchain of the Buildroot build, so the service and the root filesystem share one C library (glibc 2.25).  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
 | CivetWeb, cJSON | submodules `third_party/civetweb` at `v1.16` and `third_party/cjson` at `v1.7.19` | the device service's HTTP and JSON libraries, both MIT; compiled into the service binary |
 | Vite, TypeScript, `playwright-core` | exact versions and integrity hashes in `sw/ui/package-lock.json` | build-time packages for the UI and its browser test, installed by `npm ci` into `sw/ui/node_modules/`; none ships in the bundle |
 | Node.js, npm | host packages, Node.js 22 | builds the UI; nothing from Node runs on the board |
@@ -33,6 +34,7 @@ lists them.
 | `MKIMAGE` | `mkimage` binary |
 | `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm` and `make exit-test` |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
+| `ROOTFS_ROOT_PASSWORD` | root password built into the root filesystem, for the serial console; empty locks the account |
 
 ## Targets
 
@@ -44,10 +46,11 @@ lists them.
 | `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see `verification.md` |
 | `make release` | `build/dfx/`, `build/sd/` | a build whose IDs all name the current commit; see "Release build" |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
-| `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig` |
+| `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig`, with `sw/linux/patches/` applied to an export of the pinned source |
+| `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see `boot-chain.md`.  The first run downloads and builds every package, about half an hour |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
-| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image` and `devicetree_image` set from `KERNEL_IMAGE` and `DTB_IMAGE`, and `bootargs` from `KERNEL_BOOTARGS` (see `boot-chain.md`) |
-| `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, ramdisk, `uEnv.txt` and `manifest.json`; the directory is emptied first |
+| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image`, `devicetree_image` and `ramdisk_image` set from `KERNEL_IMAGE`, `DTB_IMAGE` and `RAMDISK_IMAGE`, `bootargs` from `KERNEL_BOOTARGS`, and the `stockboot` fallback command (see `boot-chain.md`) |
+| `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, both ramdisks, `uEnv.txt`, the module files staged by `tools/stage-dfx.py` and `manifest.json`; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog` and Vivado's xsim |
 | `make reports` | none | lists the reports in `build/dfx/static/reports/`, written by the implementation run |
@@ -60,7 +63,8 @@ lists them.
 | `make svc-test` | none | starts the host service on a free local port and runs `tools/svc-contract-test.py` against it, see `verification.md` |
 | `make svc` | `build/svc/target/plutosky-service` | the device service cross-built with Linaro GCC 7.3 and the board hardware layer.  The toolchain is extracted into `build/toolchain-linaro/` on first use |
 | `make deploy` | `build/svc/board-url` | builds `make svc`, then installs and starts the service on the board over SSH; see `device-service.md`.  `SVC_PORT` sets the port, default 8080 |
-| `make svc-board-test` | none | runs `tools/svc-contract-test.py` against the URL `make deploy` recorded |
+| `make svc-attach` | `build/svc/board-url` | records the URL of the service the board's root filesystem started at boot, so the board tests run with nothing deployed |
+| `make svc-board-test` | none | runs `tools/svc-contract-test.py` against the URL `make deploy` or `make svc-attach` recorded |
 | `make ui` | `build/ui/` | type-checks and bundles the browser UI; see `ui.md` |
 | `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see `ui.md` |
 | `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see `verification.md` |
@@ -78,8 +82,12 @@ inputs change:
   the block design or the shell RTL changes, and a module only when its own
   sources change.  A change to `null-v1` alone re-runs the implementation,
   which gives a new static build
-- `kernel` rebuilds when the defconfig or the `third_party/adi-linux` pin
-  changes
+- `kernel` rebuilds when the defconfig, a patch in `sw/linux/patches/` or
+  the `third_party/adi-linux` pin changes; a patch or pin change exports the
+  source again and rebuilds everything
+- `rootfs` rebuilds when the service, the UI, a file in `sw/rootfs/` or the
+  `third_party/adi-buildroot` pin changes.  The ramdisk is not byte
+  reproducible: file times in the archive follow the build
 - `uenv` regenerates on every run, so `KERNEL_IMAGE` and `DTB_IMAGE` given on
   the command line take effect, but the file is replaced only when its content
   changes

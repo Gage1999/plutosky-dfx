@@ -11,6 +11,7 @@ BUILD := $(REPO_ROOT)/build
 DOWNLOADS := $(BUILD)/downloads
 ADI_HDL_DIR := $(REPO_ROOT)/third_party/adi-hdl
 LINUX_SRC := $(REPO_ROOT)/third_party/adi-linux
+BUILDROOT_SRC := $(REPO_ROOT)/third_party/adi-buildroot
 export ADI_HDL_DIR PLUTO_HOST BACKUP_DIR
 
 # empty VIVADO_SETTINGS means Vivado 2023.2 is already on PATH
@@ -48,11 +49,19 @@ RMS ?= $(STATIC_RM)
 submodule_head = $(shell git -C $(1) rev-parse --absolute-git-dir 2>/dev/null)/HEAD
 ADI_HDL_HEAD := $(call submodule_head,$(ADI_HDL_DIR))
 LINUX_HEAD := $(call submodule_head,$(LINUX_SRC))
+BUILDROOT_HEAD := $(call submodule_head,$(BUILDROOT_SRC))
+
+# the kernel is built from an export of the submodule with sw/linux/patches applied, so the submodule stays clean
+KERNEL_SRC := $(BUILD)/linux-src
+KERNEL_PATCHES := $(sort $(wildcard sw/linux/patches/*.patch))
 
 KERNEL_OUT := $(BUILD)/linux
 KERNEL_IMAGE ?= uImage-plutosky
 KERNEL_TITLE ?= Linux 6.1 PlutoSky DFX
 DTB_IMAGE ?= devicetree-plutosky.dtb
+RAMDISK_IMAGE ?= uramdisk-plutosky.image.gz
+# the vendor ramdisk stays on the card as the fallback boot: run stockboot at the U-Boot prompt
+STOCK_RAMDISK := uramdisk.image.gz
 # U-Boot's built-in bootargs plus the of_id that binds generic-uio nodes to uio_pdrv_genirq
 KERNEL_BOOTARGS := console=ttyPS0,115200n8 root=/dev/ram rw earlyprintk uio_pdrv_genirq.of_id=generic-uio
 SD_DIR := $(BUILD)/sd
@@ -87,6 +96,12 @@ UI_BACKEND ?= mock
 UI_BACKEND_URL = $(if $(filter board,$(UI_BACKEND)),$(shell cat $(SVC_BOARD_URL) 2>/dev/null),http://127.0.0.1:$(SVC_PORT))
 UENV := $(BUILD)/uenv/uEnv.txt
 
+ROOTFS_SRC := sw/rootfs
+ROOTFS_OUT := $(BUILD)/buildroot
+ROOTFS_SOURCES := $(shell find $(ROOTFS_SRC) -type f)
+BUILDROOT_DL := $(DOWNLOADS)/buildroot
+BUILDROOT_MAKE := $(MAKE) -C $(BUILDROOT_SRC) O=$(ROOTFS_OUT) BR2_EXTERNAL=$(REPO_ROOT)/$(ROOTFS_SRC) BR2_DL_DIR=$(BUILDROOT_DL)
+
 # pin every kernel build stamp to the source commit so rebuilds are reproducible
 SOURCE_DATE_EPOCH := $(shell git -C $(LINUX_SRC) log -1 --format=%ct 2>/dev/null)
 KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH) 2>/dev/null)" \
@@ -94,12 +109,13 @@ KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH)
 # vmlinux debug info feeds the build-ID note copied into zImage, so the checkout
 # path must be mapped out of it too or the image differs per checkout
 KERNEL_PREFIX_MAP := -ffile-prefix-map=$(REPO_ROOT)/=
-KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE) \
+KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE) \
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-board-test ui ui-dev ui-test ui-board-test clean distclean help FORCE
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs \
+	clean distclean help FORCE
 
 all: bundle
 
@@ -111,9 +127,10 @@ help:
 	@echo "dfx-check        implement null-v1 again against the locked static design and run pr_verify"
 	@echo "release          from a clean tree: rebuild so every build ID is HEAD, then dfx-check and bundle"
 	@echo "boot             package BOOT.bin (vendor FSBL + bitstream + vendor U-Boot)"
-	@echo "kernel           build the Linux uImage from sw/linux/plutosky_dfx_defconfig"
+	@echo "kernel           build the Linux uImage from sw/linux/plutosky_dfx_defconfig, with sw/linux/patches applied"
+	@echo "rootfs           build the root filesystem ramdisk with Buildroot, holding the device service and the UI"
 	@echo "dtb              compile sw/devicetree/plutosky.dts"
-	@echo "uenv             generate uEnv.txt selecting KERNEL_IMAGE and DTB_IMAGE"
+	@echo "uenv             generate uEnv.txt selecting KERNEL_IMAGE, DTB_IMAGE and RAMDISK_IMAGE"
 	@echo "bundle           assemble the SD card file set and manifest in build/sd"
 	@echo "check            check-dts and check-defconfig"
 	@echo "check-dts        vendor device tree round trip, then diff against plutosky.dts"
@@ -135,7 +152,8 @@ help:
 	@echo "ui-board-test    the same browser test against the service make deploy started"
 	@echo "svc              cross-build the device service for the board, with the real hardware layer"
 	@echo "deploy           copy the service, the UI and the DFX files to the board over SSH and start it"
-	@echo "svc-board-test   run the API contract test against the service make deploy started"
+	@echo "svc-attach       record the URL of the service the board started at boot, for the board tests"
+	@echo "svc-board-test   run the API contract test against the service make deploy or make svc-attach recorded"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -230,8 +248,16 @@ $(BUILD)/boot/BOOT.bin: $(BITSTREAM) $(BUILD)/toolchain/.extracted tools/make-bo
 
 kernel: $(BUILD)/kernel/$(KERNEL_IMAGE)
 
+# .scmversion carries the release suffix git would have given, since the export has no git data
+$(KERNEL_SRC)/.patched: $(LINUX_HEAD) $(KERNEL_PATCHES)
+	rm -rf $(KERNEL_SRC) && mkdir -p $(KERNEL_SRC)
+	git -C $(LINUX_SRC) archive HEAD | tar -x -C $(KERNEL_SRC)
+	for patch in $(KERNEL_PATCHES); do patch -s -d $(KERNEL_SRC) -p1 < $$patch; done
+	echo "$$(git -C $(LINUX_SRC) describe | sed -E 's/^v[^-]*//')-plutosky" > $(KERNEL_SRC)/.scmversion
+	@touch $@
+
 $(BUILD)/kernel/$(KERNEL_IMAGE): sw/linux/plutosky_dfx_defconfig $(BUILD)/toolchain/.extracted \
-		$(LINUX_HEAD)
+		$(KERNEL_SRC)/.patched
 	mkdir -p $(KERNEL_OUT) $(BUILD)/kernel
 	cp sw/linux/plutosky_dfx_defconfig $(KERNEL_OUT)/.config
 	$(KERNEL_MAKE) olddefconfig
@@ -256,16 +282,36 @@ $(UENV): $(BUILD)/.fetched FORCE
 	mkdir -p $(@D)
 	sed -e 's/^kernel_image=.*/kernel_image=$(KERNEL_IMAGE)/' \
 		-e 's/^devicetree_image=.*/devicetree_image=$(DTB_IMAGE)/' \
+		-e 's/^ramdisk_image=.*/ramdisk_image=$(RAMDISK_IMAGE)/' \
 		$(DOWNLOADS)/vendor/uEnv.txt > $@.new
 	echo 'bootargs=$(KERNEL_BOOTARGS)' >> $@.new
+	echo 'stockboot=setenv ramdisk_image $(STOCK_RAMDISK); load mmc 0 $${fit_load_address} $${kernel_image} && load mmc 0 $${devicetree_load_address} $${devicetree_image} && load mmc 0 $${ramdisk_load_address} $${ramdisk_image} && bootm $${fit_load_address} $${ramdisk_load_address} $${devicetree_load_address}' >> $@.new
 	if cmp -s $@.new $@; then rm $@.new; else mv $@.new $@; fi
 
 # emptied first: the manifest hashes every file present, so leftovers would be listed
-bundle: boot kernel dtb uenv
+bundle: boot kernel dtb uenv rootfs
 	rm -rf $(SD_DIR) && mkdir -p $(SD_DIR)
 	cp $(BUILD)/boot/BOOT.bin $(BUILD)/kernel/$(KERNEL_IMAGE) $(BUILD)/dt/$(DTB_IMAGE) \
-		$(DOWNLOADS)/vendor/uramdisk.image.gz $(UENV) $(SD_DIR)/
+		$(BUILD)/rootfs/$(RAMDISK_IMAGE) $(DOWNLOADS)/vendor/$(STOCK_RAMDISK) $(UENV) $(SD_DIR)/
+	tools/stage-dfx.py $(DFX)/manifest.json $(SD_DIR)
 	tools/write-manifest.py $(SD_DIR) $(BITSTREAM)
+
+rootfs: $(BUILD)/rootfs/$(RAMDISK_IMAGE)
+
+# Buildroot fetches its package sources itself and checks them against its own hash files;
+# the toolchain tarball is the one already pinned in downloads.lock
+# exported for this target only, so the password is not echoed with the recipe
+$(BUILD)/rootfs/$(RAMDISK_IMAGE): export PLUTOSKY_ROOT_PASSWORD = $(ROOTFS_ROOT_PASSWORD)
+
+# .env is a prerequisite because the root password comes from it
+$(BUILD)/rootfs/$(RAMDISK_IMAGE): $(SVC_TARGET) $(UI_BUNDLE) $(ROOTFS_SOURCES) $(BUILDROOT_HEAD) $(wildcard .env)
+	mkdir -p $(BUILDROOT_DL)/toolchain-external-linaro-arm $(@D)
+	ln -sf $(LINARO_TARBALL) $(BUILDROOT_DL)/toolchain-external-linaro-arm/
+	$(BUILDROOT_MAKE) plutosky_defconfig
+	PLUTOSKY_SERVICE=$(SVC_TARGET) PLUTOSKY_UI_DIR=$(UI_OUT) \
+		PLUTOSKY_VERSION=$$(git describe --always --dirty) $(BUILDROOT_MAKE)
+	$(MKIMAGE) -A arm -O linux -T ramdisk -C gzip -n "PlutoSky DFX root filesystem" \
+		-d $(ROOTFS_OUT)/images/rootfs.cpio.gz $@
 
 check: check-dts check-defconfig
 
@@ -415,12 +461,17 @@ deploy: $(SVC_TARGET) $(UI_BUNDLE)
 	tools/deploy-service.py --binary $(SVC_TARGET) --dfx-manifest $(DFX)/manifest.json --ui-dir $(UI_OUT) \
 		--port $(SVC_PORT) --url-file $(SVC_BOARD_URL) $(DEPLOY_ARGS)
 
+# for a board running the service from its root filesystem, with nothing deployed
+svc-attach:
+	@mkdir -p $(SVC_OUT)
+	tools/deploy-service.py --attach --url-file $(SVC_BOARD_URL)
+
 svc-board-test:
-	@test -f $(SVC_BOARD_URL) || { echo "svc-board-test: run make deploy first"; exit 1; }
+	@test -f $(SVC_BOARD_URL) || { echo "svc-board-test: run make deploy or make svc-attach first"; exit 1; }
 	tools/svc-contract-test.py --url $$(cat $(SVC_BOARD_URL)) --expect-ui
 
 clean:
-	rm -rf $(UI_OUT) $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL) $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
+	rm -rf $(UI_OUT) $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL) $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(BUILD)/rootfs $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)

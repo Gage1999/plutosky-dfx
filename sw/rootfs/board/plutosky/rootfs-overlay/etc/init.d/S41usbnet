@@ -1,0 +1,22 @@
+#!/bin/sh
+# Give the USB link its fixed address and hand the host its address over DHCP
+
+. /etc/plutosky.conf
+
+case "$1" in
+start)
+	printf "Starting USB network: "
+	printf 'start %s\nend %s\ninterface usb0\noption subnet %s\n' \
+		$USB_HOST_ADDRESS $USB_HOST_ADDRESS $USB_NETMASK > /etc/udhcpd.conf
+	ifconfig usb0 $USB_ADDRESS netmask $USB_NETMASK up &&
+		start-stop-daemon -S -q -p /var/run/udhcpd.pid -x /usr/sbin/udhcpd -- /etc/udhcpd.conf &&
+		echo "OK" || echo "FAIL"
+	;;
+stop)
+	start-stop-daemon -K -q -p /var/run/udhcpd.pid 2>/dev/null
+	ifconfig usb0 down
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+esac

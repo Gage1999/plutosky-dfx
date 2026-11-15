@@ -1,0 +1,13 @@
+diff --git a/drivers/fpga/fpga-mgr.c b/drivers/fpga/fpga-mgr.c
+index 37b32ce40f9c..40e2fe7f8e30 100644
+--- a/drivers/fpga/fpga-mgr.c
++++ b/drivers/fpga/fpga-mgr.c
+@@ -594,7 +594,7 @@ static int fpga_mgr_firmware_load(struct fpga_manager *mgr,
+ 	mgr->state = FPGA_MGR_STATE_FIRMWARE_REQ;
+ 
+ 	/* flags indicates whether to do full or partial reconfiguration */
+-	info->flags = mgr->flags;
++	info->flags |= mgr->flags;
+ 	memcpy(info->key, mgr->key, ENCRYPTED_KEY_LEN);
+ 
+ 	ret = request_firmware(&fw, image_name, dev);

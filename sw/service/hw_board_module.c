@@ -50,6 +50,21 @@ static int write_all(int fd, const char *data, size_t bytes)
 }
 
 /* Copy a file into the firmware directory under its own name, replacing an older copy only when complete */
+/*
+ * Remove an overlay slot whose apply failed, when the kernel says it reverted the overlay itself
+ * Returns 0 when the slot is gone, -ENOTRECOVERABLE when it must be left alone
+ */
+static int discard_failed_slot(void)
+{
+	char status[32];
+
+	// "applied" after a failed apply is a kernel without the fix: removing that slot faults it
+	if (board_read_text(OVERLAY_SLOT "/status", status, sizeof(status)) != 0 ||
+	    strncmp(status, "unapplied", 9) != 0)
+		return -ENOTRECOVERABLE;
+	return rmdir(OVERLAY_SLOT) == 0 ? 0 : -ENOTRECOVERABLE;
+}
+
 static int copy_to_firmware(const char *source_path)
 {
 	static char data[COPY_BYTES];
@@ -117,9 +132,9 @@ int hw_module_remove(void)
 	board_uio_close(&board_module);
 	if (access(OVERLAY_SLOT, F_OK) != 0)
 		return errno == ENOENT ? 0 : -errno;
-	// a slot with no device is one whose apply failed: removing it faults this kernel
+	// a slot with no device is one whose apply failed
 	if (!module_device_exists())
-		return -ENOTRECOVERABLE;
+		return discard_failed_slot();
 	return rmdir(OVERLAY_SLOT) == 0 ? 0 : -errno;
 }
 
@@ -132,8 +147,12 @@ int hw_module_load(const char *partial_path, const char *overlay_path)
 
 	board_reg_write(&board_shell, SHELL_CONTROL, SHELL_CONTROL_RM_RESET);
 	board_uio_close(&board_module);
-	if (access(OVERLAY_SLOT, F_OK) == 0)
-		return module_device_exists() ? -EBUSY : -ENOTRECOVERABLE;
+	if (access(OVERLAY_SLOT, F_OK) == 0) {
+		if (module_device_exists())
+			return -EBUSY;
+		if ((result = discard_failed_slot()) != 0)
+			return result;
+	}
 	if ((result = read_file(overlay_path, overlay, sizeof(overlay), &overlay_bytes)) != 0 ||
 	    (result = copy_to_firmware(partial_path)) != 0)
 		return result;
@@ -157,6 +176,10 @@ int hw_module_load(const char *partial_path, const char *overlay_path)
 			result = -errno;
 	}
 	set_partial_flag(false);
+	if (result != 0 && discard_failed_slot() == 0) {
+		fprintf(stderr, "board: the module load failed (%s); the kernel reverted the overlay\n", strerror(-result));
+		return result;
+	}
 
 	if (result == 0 && (hw_read_fpga_manager(&manager) != 0 || strcmp(manager.state, "operating") != 0))
 		result = -EIO;

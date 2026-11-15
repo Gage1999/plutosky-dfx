@@ -120,7 +120,7 @@ int hw_write_module_extension(uint32_t offset, uint32_t value);
 /*
  * Replacing the module in the partition; the stream must be stopped first
  * -ENOTRECOVERABLE from either call: a failed load has left the kernel unable to load or remove
- * a module until the board is reset
+ * a module until the board is reset. After any other error from a load another load may be tried
  */
 
 /* Hold the module in reset and remove its register device; 0 also when no module was loaded */

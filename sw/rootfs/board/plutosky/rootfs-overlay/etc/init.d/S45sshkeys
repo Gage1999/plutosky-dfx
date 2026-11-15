@@ -1,0 +1,30 @@
+#!/bin/sh
+# Copy the SSH login key and host key from the board's key store, mounted read-only
+
+. /etc/plutosky.conf
+
+STORE=/mnt/keys
+
+case "$1" in
+start)
+	printf "Restoring SSH keys: "
+	mkdir -p $STORE /root/.ssh /etc/dropbear
+	chmod 700 /root/.ssh
+	# read-only: a read-write jffs2 mount would write to the QSPI flash
+	if mount -t jffs2 -o ro $KEY_STORE $STORE 2>/dev/null; then
+		cp $STORE/ssh/authorized_keys /root/.ssh/authorized_keys 2>/dev/null &&
+			chmod 600 /root/.ssh/authorized_keys
+		cp $STORE/ssh/host_keys/dropbear_*_host_key /etc/dropbear/ 2>/dev/null &&
+			chmod 600 /etc/dropbear/dropbear_*_host_key
+		umount $STORE
+		[ -f /root/.ssh/authorized_keys ] && echo "OK" || echo "no login key in the store"
+	else
+		echo "no key store"
+	fi
+	;;
+stop)
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+esac

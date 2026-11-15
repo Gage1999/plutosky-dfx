@@ -1,0 +1,31 @@
+#!/bin/sh
+# Create the USB gadget: one RNDIS network function, nothing else
+
+. /etc/plutosky.conf
+
+GADGET=/sys/kernel/config/usb_gadget/plutosky
+
+case "$1" in
+start)
+	printf "Starting USB gadget: "
+	mount -t configfs configfs /sys/kernel/config 2>/dev/null
+	mkdir -p $GADGET/strings/0x409 $GADGET/functions/rndis.0 $GADGET/configs/c.1/strings/0x409
+	echo $USB_VENDOR_ID > $GADGET/idVendor
+	echo $USB_PRODUCT_ID > $GADGET/idProduct
+	echo "$USB_MANUFACTURER" > $GADGET/strings/0x409/manufacturer
+	echo "$USB_PRODUCT" > $GADGET/strings/0x409/product
+	echo $USB_HOST_MAC > $GADGET/functions/rndis.0/host_addr
+	echo $USB_DEVICE_MAC > $GADGET/functions/rndis.0/dev_addr
+	echo "RNDIS" > $GADGET/configs/c.1/strings/0x409/configuration
+	echo 500 > $GADGET/configs/c.1/MaxPower
+	ln -s $GADGET/functions/rndis.0 $GADGET/configs/c.1
+	controller=$(ls /sys/class/udc | head -n 1)
+	[ -n "$controller" ] && echo $controller > $GADGET/UDC && echo "OK" || echo "FAIL"
+	;;
+stop)
+	echo "" > $GADGET/UDC
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+esac

@@ -6,7 +6,8 @@ root filesystem with the binary, the DFX manifest with the files it names and
 an optional UI bundle, checks every hash on the board, then starts the service
 and waits for its status reply. The service listens on the board address the
 SSH connection arrived at, and on the board's loopback.
-With --stop it only stops the service.
+With --stop it only stops the service. With --attach it installs nothing and
+records the URL of the service the board's root filesystem started at boot.
 Exit status: 0 running and answering, 1 refused or failed, 2 board not reachable.
 """
 
@@ -33,6 +34,7 @@ INSTALL_DIR = "/opt/plutosky"
 PID_FILE = "/var/run/plutosky-service.pid"
 LOG_FILE = "/var/log/plutosky-service.log"
 BINARY_NAME = "plutosky-service"
+BOARD_SETTINGS = "/etc/plutosky.conf"
 
 
 class BoardUnreachable(Exception):
@@ -134,6 +136,16 @@ echo "$address"
     return f"http://{address}:{port}"
 
 
+def boot_service_url():
+    """Return the base URL of the service started at boot, from the board's own settings file."""
+    address, port = remote(f"""
+. {BOARD_SETTINGS}
+[ -d /proc/$(cat {PID_FILE} 2>/dev/null || echo none) ] || {{ echo "no service is running" >&2; exit 1; }}
+echo $USB_ADDRESS $SERVICE_PORT
+""").split()
+    return f"http://{address}" + ("" if port == "80" else f":{port}")
+
+
 def wait_until_up(url):
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
@@ -161,18 +173,24 @@ def main():
     parser.add_argument("--port", type=int, default=8080, help="port the service listens on (default 8080)")
     parser.add_argument("--url-file", type=Path, help="write the service's base URL to this file")
     parser.add_argument("--stop", action="store_true", help="stop the service and do nothing else")
+    parser.add_argument("--attach", action="store_true",
+                        help="install nothing; record the URL of the service started at boot")
     arguments = parser.parse_args()
-    if not arguments.stop and not (arguments.binary and arguments.dfx_manifest):
-        parser.error("--binary and --dfx-manifest are required unless --stop is given")
+    if not (arguments.stop or arguments.attach) and not (arguments.binary and arguments.dfx_manifest):
+        parser.error("--binary and --dfx-manifest are required unless --stop or --attach is given")
 
     try:
         if arguments.stop:
             print(f"deploy: {'stopped the service' if stop_service() else 'no service was running'} on {HOST}")
             return 0
-        files = collect_files(arguments.binary, arguments.dfx_manifest, arguments.ui_dir)
-        stop_service()
-        install(files)
-        url = start_service(arguments.port, bool(arguments.ui_dir))
+        if arguments.attach:
+            files = {}
+            url = boot_service_url()
+        else:
+            files = collect_files(arguments.binary, arguments.dfx_manifest, arguments.ui_dir)
+            stop_service()
+            install(files)
+            url = start_service(arguments.port, bool(arguments.ui_dir))
         status = wait_until_up(url)
     except BoardUnreachable as error:
         print(f"deploy: board {HOST} not reachable: {error}", file=sys.stderr)

@@ -9,13 +9,15 @@ and the rules that keep kernel, device tree and bitstream consistent.
 |---|---|---|---|
 | FSBL and U-Boot | `BOOT.bin` | boot mode pins | vendor binaries, repackaged by `tools/make-boot.sh` |
 | PL bitstream | inside `BOOT.bin` | FSBL loads it before U-Boot starts | `hw/plutosky/` |
-| Kernel | `uImage-plutosky` | `kernel_image` in `uEnv.txt` | ADI Linux 6.1 + `sw/linux/plutosky_dfx_defconfig` |
+| Kernel | `uImage-plutosky` | `kernel_image` in `uEnv.txt` | ADI Linux 6.1 + `sw/linux/patches/` + `sw/linux/plutosky_dfx_defconfig` |
 | Device tree | `devicetree-plutosky.dtb` | `devicetree_image` | `sw/devicetree/plutosky.dts` |
-| Root filesystem | `uramdisk.image.gz` | `ramdisk_image` | vendor binary, unmodified |
-| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the two selectors above rewritten and a `bootargs` line added |
+| Root filesystem | `uramdisk-plutosky.image.gz` | `ramdisk_image` | ADI Buildroot + `sw/rootfs/`, holding the device service and the UI |
+| Fallback root filesystem | `uramdisk.image.gz` | `run stockboot` at the U-Boot prompt | vendor binary, unmodified |
+| Module files | `dfx-manifest.json`, `<name>_partial.bit.bin`, `<name>.dtbo` | read by the root filesystem at boot | the DFX build, see `build.md` |
+| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the three selectors above rewritten, and a `bootargs` and a `stockboot` line added |
 
-`make bundle` produces this whole set in `build/sd/`.  Only the FSBL, U-Boot and
-the ramdisk are still vendor code.
+`make bundle` produces this whole set in `build/sd/`.  Only the FSBL and U-Boot
+are still vendor code on the normal boot path.
 
 This differs from ADI's plutosdr-fw flow, which puts the kernel and bitstream
 into a FIT image and keeps `boot.bin` to the FSBL and U-Boot.  The PlutoSky
@@ -62,7 +64,15 @@ another machine.  Keep the previous `BOOT.bin` available before replacing it.
 ## Kernel
 
 Source: ADI Linux at `v6.1-23073-gf3da30df6004`, pinned as
-`third_party/adi-linux`.  Built out of tree so the submodule stays clean.
+`third_party/adi-linux`, with the patches in `sw/linux/patches/` applied.
+The build exports the pinned commit into `build/linux-src`, applies the
+patches there and builds out of tree, so the submodule stays clean.  The
+release string is ADI's plus `-plutosky`.
+
+| Patch | Change |
+|---|---|
+| `0001-of-remove-an-overlay-whose-apply-failed.patch` | `drivers/of/overlay.c`: the changeset list is set up before the apply, so removing an overlay whose phandle fixup failed no longer dereferences a null pointer.  `drivers/of/configfs.c`: a failed apply is reverted at once and the slot's `status` reads `unapplied` |
+| `0002-fpga-mgr-keep-the-partial-flag-from-the-overlay.patch` | `drivers/fpga/fpga-mgr.c`: the manager's `flags` file is combined with the flags parsed from the overlay instead of replacing them, so `partial-fpga-config` in an overlay is honored |
 Toolchain: Arm GNU Toolchain 13.3.rel1 (GCC 13.3), chosen so no checkout path
 is compiled into the image (see `build.md`).
 
@@ -150,10 +160,49 @@ the vendor `devicetree.dtb` name.
 
 ## Root filesystem
 
-Vendor `uramdisk.image.gz`, Buildroot 2023.02.5, unmodified.  Mounted as a RAM
-root, so runtime changes do not persist.  No source is available.  Building a
-root filesystem from source is future work, needed once the device service is
-packaged.
+`uramdisk-plutosky.image.gz`, built by `make rootfs` from ADI's Buildroot
+(`third_party/adi-buildroot`, version 2023.02.5) and the external tree in
+`sw/rootfs/`.  It is a RAM root: runtime changes do not persist.
+
+| File in `sw/rootfs/` | Role |
+|---|---|
+| `configs/plutosky_defconfig` | package selection: busybox with ADI's configuration, dropbear, avahi, libiio with the local backend and its tools |
+| `board/plutosky/post-build.sh` | installs the service and the UI into `/opt/plutosky`, sets the root login |
+| `board/plutosky/rootfs-overlay/etc/plutosky.conf` | every appliance setting: link addresses, USB identity, service port, default profile |
+| `board/plutosky/rootfs-overlay/etc/init.d/` | the start-up scripts below |
+
+Start-up order, after Buildroot's own logging and device scripts:
+
+| Script | Action |
+|---|---|
+| `S15watchdog` | feeds the hardware watchdog, so a stalled CPU resets the board |
+| `S23usbgadget` | creates the USB gadget with one RNDIS network function |
+| `S40network` | Buildroot's script: loopback |
+| `S41usbnet` | gives `usb0` its fixed address and starts `udhcpd`, which hands the host one address |
+| `S45sshkeys` | mounts the QSPI key store read-only, copies `ssh/authorized_keys` and `ssh/host_keys/` out of it, unmounts |
+| `S50avahi-daemon`, `S50dropbear` | mDNS name and SSH |
+| `S60plutosky` | mounts the SD card read-only, copies the module files and `manifest.json` to `/opt/plutosky`, unmounts, starts the device service on port 80 of the USB address and loopback |
+
+Not started, unlike the vendor ramdisk: `iiod`, the vendor web server, the
+USB drive and serial functions, the firmware updater, Ethernet and Wi-Fi
+configuration, and scripts from QSPI or from a USB stick.  Nothing mounts
+QSPI read-write.
+
+The root account takes its password from `ROOTFS_ROOT_PASSWORD` in `.env`;
+with none the account is locked and only SSH key login works.
+
+### Fallback boot
+
+The vendor ramdisk stays on the card.  At the U-Boot prompt on the serial
+console (interrupt the 3 s countdown):
+
+```text
+run stockboot
+```
+
+This boots the same kernel and device tree with `uramdisk.image.gz`.  The
+device service is then not started at boot; `make deploy` installs it as
+before.
 
 ## Runtime DFX interfaces
 
@@ -182,7 +231,7 @@ Loading a module (`make load-rm RM=<name>`, `tools/load-rm.py`):
 |---|---|
 | 1 | refuse unless the local partial and overlay match the DFX manifest and the board's `axi_sysid` commit and clean flag equal the manifest's static build |
 | 2 | copy both files to `/lib/firmware` and compare hashes on the board |
-| 3 | remove the overlay of the module loaded before, after setting `RM_RESET`.  A slot whose apply failed has no RM device; it is refused, since `rmdir` of it faults this kernel |
+| 3 | remove the overlay of the module loaded before, after setting `RM_RESET`.  A slot whose apply failed has no RM device; the tool refuses it, since `rmdir` of it faults a kernel without patch 0001 |
 | 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads need the manager's `flags` set" in `hardware-design.md`) |
 | 5 | require manager state `operating` and the RM device `44a20000.rm` |
 | 6 | release `RM_RESET`, compare `MAGIC`, `ABI_VERSION`, `MODULE_ID` and `BUILD_ID` with the manifest, put the RM back in reset |

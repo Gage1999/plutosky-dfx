@@ -7,8 +7,9 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 7: the service runs on the build host with a fake hardware
-layer and on the board with the real one.  It serves status, profiles and
+Phase 2, step 8: the service runs on the build host with a fake hardware
+layer and on the board with the real one, where the root filesystem starts
+it at boot on port 80.  It serves status, profiles and
 the UI bundle (`ui.md`), sets the radio, loads modules into the partition,
 starts and stops the loaded module's stream, and sends its frames and JSON
 events over the WebSocket.
@@ -234,7 +235,8 @@ codes are in `api.md`.
   again, then `null-v1` with its defaults if that fails
   (`MODE_ROLLBACK_PROFILE`); with neither restored the partition stays in
   reset and the state is `DEGRADED`
-- No restore is tried after a load that returned `-ENOTRECOVERABLE`
+- No restore is tried after a load that returned `-ENOTRECOVERABLE`.  Any
+  other load error leaves the slot free, and the restore runs
 - Measured on the board: a `null-v1` to `null-v1` switch takes about 0.16 s
   from the request to `ACTIVE`
 
@@ -243,18 +245,25 @@ Hardware layer calls for a switch, in `hw_board_module.c` on the board:
 | Call | On the board |
 |---|---|
 | `hw_module_remove` | set `RM_RESET`, unmap the module window, remove the overlay slot in configfs |
-| `hw_module_load` | copy the partial bitstream to `/lib/firmware`, set the FPGA manager's `flags` to 1 and read it back, create the overlay slot and write the overlay, which programs the partition; set `flags` back to 0; require the manager in `operating` and the module's UIO device present |
+| `hw_module_load` | copy the partial bitstream to `/lib/firmware`, set the FPGA manager's `flags` to 1 and read it back, create the overlay slot and write the overlay, which programs the partition; set `flags` back to 0; after a failed write, remove the slot if the kernel reverted the overlay; require the manager in `operating` and the module's UIO device present |
 | `hw_module_release` | clear `RM_RESET`, wait for the decoupler, check the module `MAGIC` |
 | `hw_module_self_test` | write and read back `SCRATCH`, start the self-test, wait for pass or fail |
 | `hw_log_reference` | the kernel uptime, for the error report |
 
 Two kernel hazards shape `hw_module_load`:
 
-- With `flags` at 0 the pinned kernel loads a partial bitstream as a full
-  one and erases the PL, so the load is refused unless `flags` reads back 1
-- An overlay whose apply failed must not be removed: the removal faults this
-  kernel.  A failed load therefore returns `-ENOTRECOVERABLE`, the slot is
-  left in place, and no further load is tried until the board is reset
+- With `flags` at 0 ADI's kernel loads a partial bitstream as a full one
+  and erases the PL, so the load is refused unless `flags` reads back 1.
+  Kernel patch 0002 (`boot-chain.md`) honors the overlay's own flag; the
+  write and read-back stay, so the service is also safe on a kernel without
+  the patch
+- On ADI's kernel an overlay whose apply failed must not be removed: the
+  removal faults the kernel.  With kernel patch 0001 the kernel reverts a
+  failed apply itself and the slot's `status` reads `unapplied`.  The
+  service removes a failed slot only when it reads that; the load then
+  returns the kernel's error and can be retried.  When `status` reads
+  `applied` after a failure, the load returns `-ENOTRECOVERABLE`, the slot
+  is left in place, and no further load is tried until the board is reset
 
 ## Profiles
 
@@ -283,9 +292,32 @@ CivetWeb and cJSON are pinned submodules, compiled into the binary;
 see `build.md`.  The service's build ID is the repository revision at build
 time.
 
+## Start at boot
+
+The root filesystem (`sw/rootfs/`, see `boot-chain.md`) holds the service in
+`/opt/plutosky/bin` and the UI in `/opt/plutosky/ui`.  Its start script
+`S60plutosky`:
+
+| Step | Action |
+|---|---|
+| 1 | wait up to 5 s for the SD card, mount it read-only |
+| 2 | copy `dfx-manifest.json`, every `*.bit.bin` and `*.dtbo`, and the bundle's `manifest.json` into `/opt/plutosky`, then unmount the card |
+| 3 | start the service with `--default-profile`, `--bundle-manifest`, and `--listen` on the USB address and loopback |
+
+- Settings come from `/etc/plutosky.conf` in the root filesystem: the USB
+  address, `SERVICE_PORT` (80) and `DEFAULT_PROFILE` (`null-v1`)
+- The module files are RAM copies; the service checks their hashes against
+  the manifest before every switch, as after a deploy
+- `/etc/init.d/S60plutosky stop`, `start` and `restart` control it
+- `make svc-attach` records its URL in `build/svc/board-url`, so
+  `make svc-board-test`, `make ui-board-test` and `make exit-test` run with
+  nothing deployed
+- Log: `/var/log/plutosky-service.log`, as for a deployed service
+
 ## Deployment
 
-`make deploy` runs `tools/deploy-service.py` over SSH to `PLUTO_HOST`:
+`make deploy` is the development path: it replaces the copy in RAM, on the
+new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.py` over SSH to `PLUTO_HOST`:
 
 | Step | Action |
 |---|---|
@@ -297,14 +329,15 @@ time.
 
 - The service listens on the board address the SSH session reached, and on
   the board's loopback.  It does not listen on the board's other interfaces
-- Port: `SVC_PORT`, default 8080.  The vendor web server holds port 80 on
-  the stock ramdisk
-- `/opt/plutosky` is in RAM: a reboot removes it, and `make deploy` puts it
-  back
+- Port: `SVC_PORT`, default 8080.  The service started at boot is stopped
+  first; it comes back at the next boot.  On the vendor ramdisk the vendor
+  web server holds port 80
+- `/opt/plutosky` is in RAM: a reboot brings back what the root filesystem
+  holds, or nothing on the vendor ramdisk
 - Log: `/var/log/plutosky-service.log` on the board
 - `make deploy DEPLOY_ARGS=--stop` stops the service and does nothing else
-- The firmware revision (`bundle_repo`) is `null`: the SD card is not
-  mounted on the stock ramdisk, so the bundle manifest is not readable
+- The firmware revision (`bundle_repo`) is `null` for a deployed service:
+  only the start script passes `--bundle-manifest`
 - Stop the service before `make shell-test`, `make load-rm` or
   `make exit-test EXIT_TEST_DIRECT=1`: those tools drive the shell registers
   themselves.  Plain `make exit-test` goes through the service

@@ -1,0 +1,37 @@
+diff --git a/drivers/of/configfs.c b/drivers/of/configfs.c
+index 6d8f58e5cb5b..3f7d3f2f7a6a 100644
+--- a/drivers/of/configfs.c
++++ b/drivers/of/configfs.c
+@@ -54,6 +54,11 @@ static int create_overlay(struct cfs_overlay_item *overlay, void *blob)
+ 	if (err < 0) {
+ 		pr_err("%s: Failed to create overlay (err=%d)\n",
+ 		       __func__, err);
++		/* revert what was applied while the blob is still valid */
++		if (overlay->ov_id > 0 && of_overlay_remove(&overlay->ov_id) < 0)
++			pr_err("%s: failed overlay left in place\n", __func__);
++		else
++			overlay->ov_id = -1;
+ 		return err;
+ 	}
+ 
+diff --git a/drivers/of/overlay.c b/drivers/of/overlay.c
+index d9d57098700a..51aefd51e2d0 100644
+--- a/drivers/of/overlay.c
++++ b/drivers/of/overlay.c
+@@ -752,8 +752,6 @@ static int init_overlay_changeset(struct overlay_changeset *ovcs)
+ 	if (!of_node_is_root(ovcs->overlay_root))
+ 		pr_debug("%s() ovcs->overlay_root is not root\n", __func__);
+ 
+-	of_changeset_init(&ovcs->cset);
+-
+ 	cnt = 0;
+ 
+ 	/* fragment nodes */
+@@ -1012,6 +1010,7 @@ int of_overlay_fdt_apply(const void *overlay_fdt, u32 overlay_fdt_size,
+ 
+ 	INIT_LIST_HEAD(&ovcs->ovcs_list);
+ 	list_add_tail(&ovcs->ovcs_list, &ovcs_list);
++	of_changeset_init(&ovcs->cset);
+ 
+ 	/*
+ 	 * Must create permanent copy of FDT because of_fdt_unflatten_tree()

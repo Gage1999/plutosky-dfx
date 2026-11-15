@@ -1,0 +1,49 @@
+#!/bin/sh
+# Start the device service with the module files copied from the SD card
+
+. /etc/plutosky.conf
+
+INSTALL=/opt/plutosky
+PID_FILE=/var/run/plutosky-service.pid
+LOG_FILE=/var/log/plutosky-service.log
+CARD=/mnt/sd
+
+# the card is read-only and unmounted again at once, so a power cut cannot damage it
+copy_module_files() {
+	n=0
+	while [ ! -b $SD_DEVICE ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+	mkdir -p $CARD $INSTALL/dfx
+	mount -t vfat -o ro $SD_DEVICE $CARD || return 1
+	cp $CARD/dfx-manifest.json $INSTALL/dfx/manifest.json &&
+		cp $CARD/*.bit.bin $CARD/*.dtbo $INSTALL/dfx/ &&
+		cp $CARD/manifest.json $INSTALL/bundle-manifest.json
+	result=$?
+	umount $CARD
+	return $result
+}
+
+case "$1" in
+start)
+	printf "Starting plutosky-service: "
+	copy_module_files || { echo "FAIL: no module files on $SD_DEVICE"; exit 1; }
+	start-stop-daemon -S -b -m -p $PID_FILE -x /bin/sh -- -c \
+		"exec $INSTALL/bin/plutosky-service --dfx-manifest $INSTALL/dfx/manifest.json \
+		--bundle-manifest $INSTALL/bundle-manifest.json --ui-dir $INSTALL/ui \
+		--default-profile $DEFAULT_PROFILE \
+		--listen $USB_ADDRESS:$SERVICE_PORT,127.0.0.1:$SERVICE_PORT >> $LOG_FILE 2>&1" &&
+		echo "OK" || echo "FAIL"
+	;;
+stop)
+	printf "Stopping plutosky-service: "
+	start-stop-daemon -K -q -p $PID_FILE && echo "OK" || echo "not running"
+	rm -f $PID_FILE
+	;;
+restart)
+	"$0" stop
+	sleep 1
+	"$0" start
+	;;
+*)
+	echo "Usage: $0 {start|stop|restart}"
+	exit 1
+esac
