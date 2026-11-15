@@ -13,6 +13,8 @@ how reproducibility was verified.
 | Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
 | Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | cross-compiles the device service (`make svc`), which must match the ramdisk's C library (glibc 2.25).  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
 | CivetWeb, cJSON | submodules `third_party/civetweb` at `v1.16` and `third_party/cjson` at `v1.7.19` | the device service's HTTP and JSON libraries, both MIT; compiled into the service binary |
+| Vite, TypeScript, `playwright-core` | exact versions and integrity hashes in `sw/ui/package-lock.json` | build-time packages for the UI and its browser test, installed by `npm ci` into `sw/ui/node_modules/`; none ships in the bundle |
+| Node.js, npm | host packages, Node.js 22 | builds the UI; nothing from Node runs on the board |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
 | `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
 
@@ -59,6 +61,9 @@ lists them.
 | `make svc` | `build/svc/target/plutosky-service` | the device service cross-built with Linaro GCC 7.3 and the board hardware layer.  The toolchain is extracted into `build/toolchain-linaro/` on first use |
 | `make deploy` | `build/svc/board-url` | builds `make svc`, then installs and starts the service on the board over SSH; see `device-service.md`.  `SVC_PORT` sets the port, default 8080 |
 | `make svc-board-test` | none | runs `tools/svc-contract-test.py` against the URL `make deploy` recorded |
+| `make ui` | `build/ui/` | type-checks and bundles the browser UI; see `ui.md` |
+| `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see `ui.md` |
+| `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see `verification.md` |
 | `make exit-test` | none | Phase 1 exit test (DFX-13): repeated partial loads of `null-v1`, then the board checks, see `verification.md` |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow

@@ -1,0 +1,171 @@
+/*
+ * Entry point of the PlutoSky UI: builds the page, keeps the shared state
+ * current from the WebSocket, and falls back to polling when it is closed
+ */
+import './style.css';
+import { getProfiles, getStatus } from './api';
+import { el, setText } from './dom';
+import { formatHz } from './format';
+import { countFrame, resetFrames } from './frames';
+import { radioView } from './radio';
+import { connectSocket } from './socket';
+import { changed, loadedProfile, setStatus, state, subscribe } from './state';
+import type { Link } from './state';
+import { countersView, systemView } from './status';
+import { streamView } from './stream';
+import type { ServerEvent } from './types';
+
+const POLL_MS = 2000;
+
+const LINK_TEXT: Record<Link, string> = {
+  connecting: 'Connecting',
+  live: 'Live',
+  polling: 'Polling: live link closed',
+  down: 'No answer from the service',
+};
+
+async function refreshStatus(): Promise<void> {
+  try {
+    setStatus(await getStatus());
+  } catch {
+    // the link state is decided by the WebSocket and the poll, not by one failed refresh
+  }
+}
+
+async function refreshProfiles(): Promise<void> {
+  try {
+    state.profiles = await getProfiles();
+    changed();
+  } catch {
+    // kept from the last successful read
+  }
+}
+
+function handleEvent(event: ServerEvent): void {
+  switch (event.type) {
+    case 'hello':
+      state.link = 'live';
+      state.epoch = null;
+      state.streamEnd = null;
+      resetFrames();
+      setStatus(event.status);
+      void refreshProfiles();
+      break;
+    case 'status':
+      if (state.status) {
+        Object.assign(state.status, {
+          dfx: event.dfx,
+          radio: event.radio,
+          counters: event.counters,
+          fpga_manager: event.fpga_manager,
+        });
+        changed();
+      }
+      break;
+    case 'transition':
+      if (state.status) {
+        Object.assign(state.status.dfx, {
+          state: event.state,
+          stage: event.stage,
+          transition_id: event.transition_id,
+        });
+        changed();
+      }
+      if (event.outcome) {
+        void refreshStatus();
+        void refreshProfiles();
+      }
+      break;
+    case 'epoch':
+      state.epoch = event;
+      state.streamEnd = null;
+      resetFrames();
+      void refreshStatus();
+      break;
+    case 'stream_end':
+      state.streamEnd = event;
+      state.epoch = null;
+      void refreshStatus();
+      break;
+  }
+}
+
+function buildPage(root: HTMLElement): void {
+  const link = el('span', 'badge');
+  const dfx = el('span', 'badge');
+  const module = el('span', 'headline');
+  const tuning = el('span', 'headline');
+  const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
+  mock.hidden = true;
+  const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
+  const radio = radioView();
+  const stream = streamView();
+  const system = systemView();
+  const counters = countersView();
+  root.append(header, mock, el('main', '', radio.panel, stream.panel, counters.panel, system.panel));
+
+  subscribe(() => {
+    const status = state.status;
+    setText(link, LINK_TEXT[state.link]);
+    link.className = `badge ${state.link === 'live' ? 'ok' : state.link === 'connecting' ? '' : 'warn'}`;
+    dfx.hidden = module.hidden = tuning.hidden = status === null;
+    if (status) {
+      const stage = status.dfx.stage ? `: ${status.dfx.stage}` : '';
+      setText(dfx, `${status.dfx.state}${stage}`);
+      dfx.className = `badge state-${status.dfx.state.toLowerCase()}`;
+      setText(module, status.module ? (loadedProfile()?.title ?? status.module.profile ?? 'Unknown module') : 'No module');
+      setText(tuning, `${formatHz(status.radio.center_frequency_hz)}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
+      mock.hidden = status.service.backend !== 'mock';
+    }
+    radio.update();
+    stream.update();
+    system.update();
+    counters.update();
+  });
+}
+
+function start(): void {
+  buildPage(document.getElementById('app')!);
+  changed();
+
+  connectSocket({
+    onEvent: handleEvent,
+    onFrame(header, payload) {
+      countFrame(header, payload);
+      changed();
+    },
+    onClose() {
+      if (state.link === 'live') {
+        state.link = 'connecting';
+        state.epoch = null;
+        changed();
+      }
+    },
+  });
+
+  // without the WebSocket (service restarting, or its client limit reached) status is still read by HTTP
+  const live = () => state.link === 'live';
+  setInterval(async () => {
+    if (live()) return;
+    try {
+      const status = await getStatus();
+      if (!live()) state.link = 'polling';
+      setStatus(status);
+      if (state.profiles.length === 0) void refreshProfiles();
+    } catch {
+      if (!live()) state.link = 'down';
+      changed();
+    }
+  }, POLL_MS);
+
+  // once a second: the frame rate, and a redraw so the uptime advances
+  let receivedBefore = 0;
+  setInterval(() => {
+    const received = state.frames.received;
+    state.frames.perSecond = Math.max(0, received - receivedBefore);
+    receivedBefore = received;
+    changed();
+  }, 1000);
+}
+
+start();

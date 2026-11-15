@@ -77,6 +77,14 @@ HOST_CC ?= cc
 SVC_HOST_CFLAGS := -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -pthread
 SVC_WARNINGS := -Wall -Wextra -Werror
 SVC_FIXTURES := $(SVC_SRC)/test/fixtures
+UI_SRC := sw/ui
+UI_OUT := $(BUILD)/ui
+UI_BUNDLE := $(UI_OUT)/index.html
+UI_SOURCES := $(wildcard $(UI_SRC)/src/*) $(UI_SRC)/index.html $(UI_SRC)/vite.config.ts $(UI_SRC)/tsconfig.json
+UI_PACKAGES := $(UI_SRC)/node_modules/.package-lock.json
+# what the UI dev server proxies to: mock (the host service) or board (the service make deploy started)
+UI_BACKEND ?= mock
+UI_BACKEND_URL = $(if $(filter board,$(UI_BACKEND)),$(shell cat $(SVC_BOARD_URL) 2>/dev/null),http://127.0.0.1:$(SVC_PORT))
 UENV := $(BUILD)/uenv/uEnv.txt
 
 # pin every kernel build stamp to the source commit so rebuilds are reproducible
@@ -91,7 +99,7 @@ KERNEL_MAKE := $(MAKE) -C $(LINUX_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc deploy svc-board-test clean distclean help FORCE
+	svc-host svc-test svc-mock svc deploy svc-board-test ui ui-dev ui-test ui-board-test clean distclean help FORCE
 
 all: bundle
 
@@ -120,8 +128,13 @@ help:
 	@echo "exit-test        Phase 1 exit test (DFX-13): partial loads of null-v1, then all board checks"
 	@echo "svc-host         build the device service for the build host, with the fake hardware layer"
 	@echo "svc-test         start the host service and run the API contract test against it"
+	@echo "svc-mock         run the host service on port SVC_PORT, serving the built UI"
+	@echo "ui               type-check and bundle the browser UI into build/ui"
+	@echo "ui-dev           run the UI dev server, proxying to UI_BACKEND=mock (default) or board"
+	@echo "ui-test          load the built UI in headless Chromium against the mock, or against URL=<base-url>"
+	@echo "ui-board-test    the same browser test against the service make deploy started"
 	@echo "svc              cross-build the device service for the board, with the real hardware layer"
-	@echo "deploy           copy the service and the DFX files to the board over SSH and start it"
+	@echo "deploy           copy the service, the UI and the DFX files to the board over SSH and start it"
 	@echo "svc-board-test   run the API contract test against the service make deploy started"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
@@ -346,6 +359,33 @@ svc-test: $(SVC_HOST)
 	tools/svc-contract-test.py --spawn $(SVC_HOST) --dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json \
 		--ui-dir $(SVC_FIXTURES)/ui
 
+# the host service with the fake hardware layer, serving the built UI: the offline development backend
+svc-mock: $(SVC_HOST) $(UI_BUNDLE)
+	$(SVC_HOST) --dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json --listen 127.0.0.1:$(SVC_PORT) --ui-dir $(UI_OUT)
+
+$(UI_PACKAGES): $(UI_SRC)/package.json $(UI_SRC)/package-lock.json
+	cd $(UI_SRC) && npm ci
+	@touch $@
+
+ui: $(UI_BUNDLE)
+
+$(UI_BUNDLE): $(UI_SOURCES) $(UI_PACKAGES)
+	cd $(UI_SRC) && npm run build
+	@touch $@
+
+# URL=<base-url> tests a service or dev server that is already running; without it the mock is started
+ui-test: $(SVC_HOST) $(UI_BUNDLE)
+	node $(UI_SRC)/test/ui-test.mjs $(if $(URL),--url $(URL),--spawn $(SVC_HOST) \
+		--dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json --ui-dir $(UI_OUT))
+
+ui-board-test: $(UI_PACKAGES)
+	@test -f $(SVC_BOARD_URL) || { echo "ui-board-test: run make deploy first"; exit 1; }
+	node $(UI_SRC)/test/ui-test.mjs --url $$(cat $(SVC_BOARD_URL))
+
+ui-dev: $(UI_PACKAGES)
+	@test -n "$(UI_BACKEND_URL)" || { echo "ui-dev: run make deploy first"; exit 1; }
+	cd $(UI_SRC) && PLUTOSKY_BACKEND=$(UI_BACKEND_URL) npm run dev
+
 svc: $(SVC_TARGET)
 
 LINARO_TARBALL := $(DOWNLOADS)/toolchain/$(LINARO_NAME).tar.xz
@@ -368,16 +408,16 @@ $(SVC_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_O
 		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
 
 # deploys what make bitstream and make rm last built, like make load-rm
-deploy: $(SVC_TARGET)
-	tools/deploy-service.py --binary $(SVC_TARGET) --dfx-manifest $(DFX)/manifest.json --port $(SVC_PORT) \
-		--url-file $(SVC_BOARD_URL) $(DEPLOY_ARGS)
+deploy: $(SVC_TARGET) $(UI_BUNDLE)
+	tools/deploy-service.py --binary $(SVC_TARGET) --dfx-manifest $(DFX)/manifest.json --ui-dir $(UI_OUT) \
+		--port $(SVC_PORT) --url-file $(SVC_BOARD_URL) $(DEPLOY_ARGS)
 
 svc-board-test:
 	@test -f $(SVC_BOARD_URL) || { echo "svc-board-test: run make deploy first"; exit 1; }
-	tools/svc-contract-test.py --url $$(cat $(SVC_BOARD_URL))
+	tools/svc-contract-test.py --url $$(cat $(SVC_BOARD_URL)) --expect-ui
 
 clean:
-	rm -rf $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL)$(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
+	rm -rf $(UI_OUT) $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL) $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(SD_DIR)
 
 distclean: clean
 	rm -rf $(BUILD)

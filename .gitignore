@@ -24,3 +24,6 @@ hw/**/static_build_id.json
 
 __pycache__/
 *.pyc
+
+# UI build-time packages, installed by npm ci
+/sw/ui/node_modules/

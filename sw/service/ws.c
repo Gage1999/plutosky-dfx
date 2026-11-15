@@ -54,7 +54,7 @@ struct client {
 	struct queue_item queue[QUEUE_MAX];
 	int head, count, frames_queued, events_queued;
 	bool dropped_since_sent, limited_since_sent;
-	int64_t last_frame_ns;
+	int64_t next_frame_ns;
 	uint8_t send_buffer[FRAME_BUFFER_BYTES];
 };
 
@@ -410,7 +410,7 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 
 		if (!client->used || client->failed)
 			continue;
-		if (client->last_frame_ns && now - client->last_frame_ns < FRAME_INTERVAL_NS) {
+		if (now < client->next_frame_ns) {
 			client->limited_since_sent = true;
 			continue;
 		}
@@ -425,7 +425,11 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 			flags |= FLAG_RATE_LIMITED;
 		client->dropped_since_sent = false;
 		client->limited_since_sent = false;
-		client->last_frame_ns = now;
+		// paced from the schedule, not the last arrival: frames arriving at exactly
+		// the limit would otherwise lose every one that timing jitter brings early
+		client->next_frame_ns += FRAME_INTERVAL_NS;
+		if (client->next_frame_ns < now)
+			client->next_frame_ns = now;
 		frame->references++;
 		enqueue_locked(client, (struct queue_item){.frame = frame, .service_flags = flags});
 	}

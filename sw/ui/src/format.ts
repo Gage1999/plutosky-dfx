@@ -1,0 +1,41 @@
+/* Text formatting for values shown on the page */
+
+/* A number with at most `decimals` places and no trailing zeros */
+export function trimmed(value: number, decimals: number): string {
+  return value.toFixed(decimals).replace(/\.?0+$/, '');
+}
+
+export function formatHz(hz: number): string {
+  const magnitude = Math.abs(hz);
+  if (magnitude >= 1e9) return `${trimmed(hz / 1e9, 9)} GHz`;
+  if (magnitude >= 1e6) return `${trimmed(hz / 1e6, 6)} MHz`;
+  if (magnitude >= 1e3) return `${trimmed(hz / 1e3, 3)} kHz`;
+  return `${hz} Hz`;
+}
+
+export function formatCount(count: number): string {
+  return count.toLocaleString('en-US');
+}
+
+export function formatDuration(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const parts = [`${minutes} min`, `${seconds % 60} s`];
+  if (hours || days) parts.unshift(`${hours} h`);
+  if (days) parts.unshift(`${days} d`);
+  return parts.join(' ');
+}
+
+/* Unix seconds as a UTC date and time */
+export function formatUnixTime(seconds: number): string {
+  return `${new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+export function shortHash(hash: string): string {
+  return hash.length > 12 ? hash.slice(0, 12) : hash;
+}
+
+export function yesNo(value: boolean): string {
+  return value ? 'yes' : 'no';
+}

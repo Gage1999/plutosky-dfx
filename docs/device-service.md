@@ -7,10 +7,10 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 5: the service runs on the build host with a fake hardware
+Phase 2, step 6: the service runs on the build host with a fake hardware
 layer and on the board with the real one.  It serves status, profiles and
-static files, sets the radio, starts and stops the loaded module's stream,
-and sends its frames and JSON events over the WebSocket.
+the UI bundle (`ui.md`), sets the radio, starts and stops the loaded
+module's stream, and sends its frames and JSON events over the WebSocket.
 
 ## Layers
 
@@ -150,7 +150,7 @@ Board specifics, in `hw_board_stream.c`:
 |---|---|
 | Frame buffers | a fixed pool of 64, each large enough for the largest frame; allocated once, about 4 MB |
 | Per client | a queue of at most 32 frames and 16 events, and a sender thread that does the blocking socket writes |
-| Publishing a frame | under one lock, for each client: skip if 50 ms have not passed since its last frame, drop and count if its queue is full, otherwise queue a reference |
+| Publishing a frame | under one lock, for each client: skip if its next 50 ms slot has not come, drop and count if its queue is full, otherwise queue a reference.  Slots are paced from a schedule, not from the last frame's arrival, so a module producing exactly 20 frames per second has all of them forwarded despite timing jitter |
 | Events | copied to each client's queue; a client with no room for one is marked failed and closed |
 | Late joiner | the latest `epoch` event is kept and queued after `hello` |
 | Status event | a ticker thread builds it once a second while any client is connected |
@@ -209,7 +209,8 @@ Each parameter names the extension register it maps to.
 | `make svc-host` | `build/svc/host/plutosky-service`, with sanitizers |
 | `make svc-test` | runs the contract test against it; see `verification.md` |
 | `make svc` | `build/svc/target/plutosky-service`, cross-built for the board |
-| `make deploy` | copies it to the board with the DFX files and starts it |
+| `make deploy` | copies it to the board with the UI bundle and the DFX files and starts it |
+| `make svc-mock` | runs the host build on `SVC_PORT`, serving the UI bundle: the offline development backend |
 | `make svc-board-test` | runs the contract test against the board |
 
 CivetWeb and cJSON are pinned submodules, compiled into the binary;
@@ -224,7 +225,7 @@ time.
 |---|---|
 | 1 | refuse if a partial bitstream or overlay differs from its hash in the DFX manifest |
 | 2 | stop a running service with `SIGTERM` and wait for it to exit |
-| 3 | replace `/opt/plutosky` on the board: `bin/plutosky-service`, `dfx/manifest.json` with the files it names, and `ui/` when `--ui-dir` is given |
+| 3 | replace `/opt/plutosky` on the board: `bin/plutosky-service`, `dfx/manifest.json` with the files it names, and `ui/` when `--ui-dir` is given, which `make deploy` always does |
 | 4 | compare the hash of every installed file on the board |
 | 5 | start the service, wait for its status reply, write its URL to `build/svc/board-url` |
 

@@ -1,0 +1,149 @@
+# Browser UI
+
+Structure, build and test of the single-page UI the device service serves.
+
+## Status
+
+Phase 2, step 6: a status page, the radio form, stream start and stop, and
+the loaded module's parameters.  Mode switching arrives with
+`POST /api/v1/mode`; spectrum, audio and capture views arrive with their
+modules.
+
+## What the page shows
+
+| Card | Contents | Source |
+|---|---|---|
+| Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
+| Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
+| Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
+| Counters | the twelve counters of the status reply (SVC-08) | `status` events |
+| System | module, reconfiguration, firmware and service fields (SVC-07) | `hello` and status replies |
+
+A banner is shown when `service.backend` is `mock`.
+
+## Behavior
+
+- All state comes from the WebSocket: `hello` on connect, then `status` once
+  a second.  The page sends no periodic requests while the socket is open
+- After a successful request, an `epoch` or a `stream_end`, the page reads
+  `GET /api/v1/status` once, since those change fields the `status` event
+  does not carry (module parameters, the gain range)
+- If the socket closes the page retries it after 1 s, doubling to 5 s, and
+  meanwhile reads status every 2 s.  The link badge then says "Polling".
+  This is also what a fifth page sees: the service allows four sockets
+- A form field follows the device value until it is edited.  An edited field
+  is highlighted and keeps its text while live values keep arriving
+- Apply sends only the edited fields.  Revert drops the edits
+- The page checks only that a number is a number.  Ranges are checked by the
+  service, whose limits come from the driver; its error is shown at the
+  field the reply names
+- After a radio change the form shows the read-back.  When that differs from
+  the request, or the service adjusted the gain, a note says so
+- The gain field is editable only in `manual` gain mode; in the automatic
+  modes it shows the gain the chip has chosen
+- The antenna port control is disabled while `capabilities.rf_ports` has one
+  entry
+
+Units on the page:
+
+| Setting | Shown as | Sent as |
+|---|---|---|
+| Center frequency | MHz, up to six decimals | integer Hz |
+| Sample rate | MSPS, up to six decimals | integer samples per second |
+| RF bandwidth | MHz, up to six decimals | integer Hz |
+| Gain | dB | dB |
+
+## Module parameters
+
+The parameter form is generated from the loaded profile's `parameters` list
+in `GET /api/v1/profiles`: a text box for `integer` and `number`, a checkbox
+for `boolean`, a select for `enum`.  A new module needs no form code.
+
+## Received frames
+
+The stream card counts the binary frames this page receives in the current
+stream epoch.
+
+| Row | Meaning |
+|---|---|
+| Frames received, frames per second | frames of the current epoch |
+| Last sequence number | `sequence` of the newest frame |
+| Sequence numbers skipped | gaps in `sequence`; expected when the service rate-limits |
+| Frames marked rate limited | frames with `RATE_LIMITED` set |
+| Frames marked dropped before | frames with `CLIENT_DROPPED` set |
+| Frames from an old epoch, discarded | frames whose `stream_epoch` is not the latest `epoch` event's |
+| Frames with a wrong test pattern | `TEST_U64` frames where a payload word is not `(sequence << 32) or k`; "not checked" for other formats |
+
+The counts start again at every `epoch` event (UI-05).
+
+## Source layout
+
+Everything is in `sw/ui/`.  There is no framework and no runtime package:
+the bundle is the project's own code only, with no fonts or scripts from the
+internet.
+
+| File | Role |
+|---|---|
+| `index.html` | the page shell |
+| `src/main.ts` | builds the page, handles WebSocket events, polls when the socket is closed |
+| `src/types.ts` | the API's JSON shapes as TypeScript types |
+| `src/api.ts` | HTTP requests; all paths are relative |
+| `src/socket.ts` | the WebSocket, reconnection, binary frame header parsing |
+| `src/state.ts` | the shared state and the redraw queue |
+| `src/frames.ts` | per-epoch frame counts and the `TEST_U64` payload check |
+| `src/field.ts` | one form control that follows a live value until edited |
+| `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the cards |
+| `src/dom.ts`, `src/format.ts`, `src/style.css` | element helpers, text formatting, styles |
+| `test/ui-test.mjs` | the browser test |
+| `vite.config.ts` | bundle output and the development proxy |
+
+## Build
+
+Needs Node.js 22 and npm on the build host.  The board receives static files
+only.
+
+| Command | Result |
+|---|---|
+| `make ui` | installs the pinned packages, type-checks, bundles into `build/ui/` |
+| `make deploy` | builds the UI and installs it on the board with the service |
+| `make svc-mock` | runs the host service with the fake hardware layer on `SVC_PORT`, serving `build/ui/` |
+| `make ui-dev` | runs the Vite dev server on `127.0.0.1:5173`, proxying `/api` and `/ws` to the mock |
+| `make ui-dev UI_BACKEND=board` | the same, proxying to the service `make deploy` started |
+
+Build-time packages are pinned with exact versions and integrity hashes in
+`sw/ui/package-lock.json`; `make ui` installs them with `npm ci`.
+
+## Environments
+
+The same `build/ui/` bundle runs in all three (UI-02).  It uses relative
+paths only and takes the WebSocket address from the page's own address.
+
+| Environment | Page served by | API answered by |
+|---|---|---|
+| Deployed | the service on the board | the board |
+| Development | `make ui-dev UI_BACKEND=board` on the build host | the board, through the proxy |
+| Offline development | `make svc-mock`, or `make ui-dev` | the mock on the build host |
+
+The dev server listens on the build host's loopback only.  To reach it from
+another machine, publish it through the private VPN (NET-04, NET-05) and name
+the VPN host in `PLUTOSKY_ALLOWED_HOSTS`, a comma-separated list the dev
+server accepts in the `Host` header:
+
+    PLUTOSKY_ALLOWED_HOSTS=<vpn-hostname> make ui-dev UI_BACKEND=board
+
+`PLUTOSKY_UI_PORT` changes the dev server port.
+
+## Test
+
+`make ui-test` loads the built page in headless Chromium against the mock and
+compares what it shows with the API; see `verification.md`.
+
+| Command | Tests |
+|---|---|
+| `make ui-test` | the bundle served by a mock it starts itself |
+| `make ui-test URL=<base-url>` | a service or dev server already running |
+| `make ui-board-test` | the bundle served by the board |
+
+The test needs a headless Chromium once per machine:
+
+    cd sw/ui && npx playwright-core install chromium-headless-shell

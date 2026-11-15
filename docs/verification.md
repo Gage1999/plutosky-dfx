@@ -253,13 +253,42 @@ ROM, the FPGA manager and the radio driver.
   HTTP.  Measured by hand on 2026-11-14 over SSH: with one stalled client and
   64 KiB frames for 90 s, the service's resident memory stayed at 3256 kB and
   it used about 8 % of one CPU core
-- the static file checks need a UI bundle on the board, which arrives with
-  the UI; they do not run yet
+- the static file checks run against the fixture page on the build host and
+  against the real UI bundle on the board
 
 The script proves the shape of the replies.  That the board values are the
 right ones was checked by hand against `devmem` and sysfs reads on
 2026-11-14: static commit, module identity, frame size, parameters, radio
 settings and limits all matched.
+
+## UI browser test
+
+`make ui-test` loads the built UI in headless Chromium and drives it like a
+user, with `sw/ui/test/ui-test.mjs`.  It reads the API directly as well and
+compares the two.  `make ui-board-test` runs the same script against the
+board, and `make ui-test URL=<base-url>` against a dev server.
+
+| Check | Requirement |
+|---|---|
+| the page loads, its WebSocket opens, and it logs no errors | UI-01 |
+| the mock banner is shown for the mock and hidden for the board | |
+| kernel, static design, backend, module, DFX state, stream epoch and FPGA manager state match the status reply | UI-03, SVC-07 |
+| all twelve counters are shown; the page counts itself as a client | UI-03, SVC-08 |
+| the radio form shows the device's settings; Apply is off until an edit | |
+| a typed frequency reaches the radio and the form shows the read-back | RAD-01 |
+| an out-of-range frequency shows the service's error at its field and changes nothing | RAD-02 |
+| text that is not a number is refused on the page; Revert restores the value | |
+| Start stream gives `ACTIVE`; frames arrive and every test pattern is right | SVC-04 |
+| a typed module parameter is applied, the epoch goes up, the frame rate follows | |
+| an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
+
+- The script puts back the frequency, the parameter and the stream state it
+  found
+- Run on 2026-11-15 against the mock, the board, and the dev server proxying
+  to each: all checks passed with the same bundle (UI-02)
+- Not covered: the look of the page, the polling fallback when the WebSocket
+  is refused, and access from another machine through the VPN (NET-04,
+  NET-05)
 
 ## Phase 1 measurements
 

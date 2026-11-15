@@ -1,0 +1,242 @@
+/*
+ * Browser test of the built UI against a running service
+ * Loads the page in headless Chromium, compares what it shows with the API,
+ * and drives the radio form, the stream button and the parameter form
+ * Usage: ui-test.mjs --url <base-url>
+ *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
+ * Settings it changes are put back before it ends
+ */
+import { spawn } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { chromium } from 'playwright-core';
+
+const { values: options } = parseArgs({
+  options: {
+    url: { type: 'string' },
+    spawn: { type: 'string' },
+    'dfx-manifest': { type: 'string' },
+    'ui-dir': { type: 'string' },
+    port: { type: 'string', default: '18081' },
+  },
+});
+
+let failures = 0;
+
+function check(description, passed, detail = '') {
+  if (!passed) failures++;
+  console.log(`${passed ? 'pass' : 'FAIL'}  ${description}${passed || !detail ? '' : `: ${detail}`}`);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/* Starts the service and waits until it answers; returns the process and its base URL */
+async function spawnService() {
+  const base = `http://127.0.0.1:${options.port}`;
+  const child = spawn(
+    options.spawn,
+    ['--dfx-manifest', options['dfx-manifest'], '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${options.port}`],
+    { stdio: 'ignore' },
+  );
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      if ((await fetch(`${base}/api/v1/status`)).ok) return { child, base };
+    } catch {
+      // not listening yet
+    }
+    await sleep(100);
+  }
+  child.kill();
+  throw new Error('the service did not start');
+}
+
+async function run(base) {
+  const getStatus = async () => (await fetch(`${base}/api/v1/status`)).json();
+  // the display form of a value in MHz or MSPS, as the page writes it
+  const mega = (value) => (value / 1e6).toFixed(6).replace(/\.?0+$/, '');
+
+  let browser;
+  try {
+    browser = await chromium.launch();
+  } catch (error) {
+    console.error(`ui-test: headless Chromium did not start: ${error.message.split('\n')[0]}`);
+    console.error('ui-test: install it with: cd sw/ui && npx playwright-core install chromium-headless-shell');
+    return false;
+  }
+  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+  page.setDefaultTimeout(8000);
+  const pageErrors = [];
+  page.on('console', (message) => {
+    // the browser logs every refused request; the 400s here are the ones this test asks for
+    if (message.type() === 'error' && !message.text().includes('status of 400')) pageErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => pageErrors.push(String(error)));
+
+  const cell = (card, label) =>
+    page.locator(`.card.${card} tr`, { has: page.getByRole('rowheader', { name: label, exact: true }) }).locator('td');
+  const cellNumber = async (card, label) => Number((await cell(card, label).innerText()).replace(/,/g, ''));
+  const frequency = page.locator('#field-center-frequency');
+  const radioResult = page.locator('.card.radio .result');
+  const radioApply = page.locator('.card.radio button.primary');
+  const streamButton = page.locator('.card.stream .actions button.primary').first();
+  const period = page.locator('#field-frame-period');
+  const parameterApply = page.locator('.card.stream form button.primary');
+  const parameterResult = page.locator('.card.stream form .result');
+
+  const before = await getStatus();
+  await page.goto(`${base}/`);
+  try {
+    await page.locator('header .badge.ok', { hasText: 'Live' }).waitFor();
+    check('the page loads and its live link opens (UI-01)', true);
+  } catch {
+    check('the page loads and its live link opens (UI-01)', false, 'no Live badge');
+    await browser.close();
+    return false;
+  }
+
+  const mock = before.service.backend === 'mock';
+  check(`the mock banner is ${mock ? 'shown' : 'hidden'} for backend ${before.service.backend}`,
+    (await page.locator('.banner').isVisible()) === mock);
+
+  // status fields (SVC-07, UI-03)
+  const expected = [
+    ['system', 'Kernel', before.firmware.kernel],
+    ['system', 'Static design', before.firmware.static_commit.slice(0, 12)],
+    ['system', 'Backend', before.service.backend],
+    ['system', 'Name', before.module?.profile ?? 'none'],
+    ['system', 'State', before.dfx.state],
+    ['system', 'Stream epoch', String(before.dfx.stream_epoch)],
+    ['system', 'FPGA manager', before.fpga_manager.state],
+  ];
+  for (const [card, label, value] of expected) {
+    const shown = await cell(card, label).innerText();
+    check(`status field "${label}" matches the API (UI-03)`, shown.startsWith(value), `page "${shown}", API "${value}"`);
+  }
+  check('the radio form shows the frequency, rate and bandwidth read from the device',
+    (await frequency.inputValue()) === mega(before.radio.center_frequency_hz) &&
+      (await page.locator('#field-sample-rate').inputValue()) === mega(before.radio.sample_rate_sps) &&
+      (await page.locator('#field-rf-bandwidth').inputValue()) === mega(before.radio.rf_bandwidth_hz) &&
+      (await page.locator('#field-gain-mode').inputValue()) === before.radio.gain_mode);
+  check('Apply is off until a field is edited', await radioApply.isDisabled());
+
+  // counters (SVC-08, UI-03)
+  const counterLabels = [
+    'Input samples', 'Frames produced', 'Frames skipped by the module', 'Frames with saturation', 'Input overruns',
+    'DMA errors', 'Framing errors', 'Failed switches', 'Recovered faults', 'Connected pages', 'Frames sent to pages',
+    'Frames dropped for slow pages',
+  ];
+  const counterValues = await Promise.all(counterLabels.map((label) => cellNumber('counters', label)));
+  check('all twelve counters are shown as numbers (UI-03)', counterValues.every(Number.isFinite),
+    counterValues.join(' '));
+  // the count arrives with the first status event, up to a second after the page opens
+  await sleep(1500);
+  check('the page counts itself as a connected page', (await cellNumber('counters', 'Connected pages')) >= 1);
+
+  // radio form
+  const originalHz = before.radio.center_frequency_hz;
+  const targetHz = originalHz === 1090000000 ? 1095000000 : 1090000000;
+  await frequency.fill(mega(targetHz));
+  await radioApply.click();
+  await radioResult.filter({ hasText: 'Applied' }).waitFor();
+  let status = await getStatus();
+  check('a frequency typed in the form is applied to the radio', Math.abs(status.radio.center_frequency_hz - targetHz) <= 10,
+    `radio at ${status.radio.center_frequency_hz}`);
+  check('the form then shows the value read back', (await frequency.inputValue()) === mega(status.radio.center_frequency_hz),
+    await frequency.inputValue());
+
+  await frequency.fill('10');
+  await radioApply.click();
+  const fieldError = page.locator('.card.radio .field.invalid .field-error');
+  await fieldError.waitFor();
+  check('an out-of-range frequency shows the service error at its field', (await fieldError.innerText()).includes('center_frequency_hz'),
+    await fieldError.innerText());
+  check('and the radio is not changed (RAD-02)',
+    (await getStatus()).radio.center_frequency_hz === status.radio.center_frequency_hz);
+  await frequency.fill('abc');
+  await radioApply.click();
+  check('text that is not a number is refused on the page', (await fieldError.innerText()) === 'enter a number');
+  await page.locator('.card.radio button', { hasText: 'Revert' }).click();
+  check('Revert brings back the device value', (await frequency.inputValue()) === mega(status.radio.center_frequency_hz));
+
+  await frequency.fill(mega(originalHz));
+  await radioApply.click();
+  await radioResult.filter({ hasText: 'Applied' }).waitFor();
+  check('the original frequency is restored', (await getStatus()).radio.center_frequency_hz === originalHz);
+
+  // stream and module parameters
+  if (!before.module?.profile) {
+    check('a known module is loaded, so the stream can be tested', false, 'status has no module profile');
+  } else {
+    const wasRunning = before.dfx.state === 'ACTIVE';
+    const originalPeriod = before.module.parameters.frame_period_us;
+    if (!wasRunning) await streamButton.click();
+    await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
+    await sleep(2500);
+    status = await getStatus();
+    check('Start stream puts the service in ACTIVE', status.dfx.state === 'ACTIVE', status.dfx.state);
+    const received = await cellNumber('stream', 'Frames received by this page');
+    check('the page receives binary frames', received > 0, `${received} frames`);
+    check('every test frame has the right pattern', (await cellNumber('stream', 'Frames with a wrong test pattern')) === 0);
+
+    const epochBefore = status.dfx.stream_epoch;
+    const fastPeriod = originalPeriod === 50000 ? 40000 : 50000;
+    await period.fill(String(fastPeriod));
+    await parameterApply.click();
+    await parameterResult.filter({ hasText: 'Applied' }).waitFor();
+    await sleep(3000);
+    status = await getStatus();
+    check('a parameter typed in the generated form is applied', status.module.parameters.frame_period_us === fastPeriod);
+    check('the stream restarted under a new epoch', status.dfx.stream_epoch > epochBefore,
+      `${epochBefore} to ${status.dfx.stream_epoch}`);
+    check('the page shows the new epoch', (await page.locator('.card.stream .summary').innerText()).includes(`epoch ${status.dfx.stream_epoch}`));
+    const rate = await cellNumber('stream', 'Frames per second');
+    check('the frame rate on the page follows the new period', rate >= 0.7 * (1e6 / fastPeriod) && rate <= 21, `${rate} per second`);
+    check('no frame from the old epoch was counted in the new one',
+      (await cellNumber('stream', 'Frames with a wrong test pattern')) === 0);
+
+    await period.fill('0');
+    await parameterApply.click();
+    const parameterError = page.locator('.card.stream .field.invalid .field-error');
+    await parameterError.waitFor();
+    check('an out-of-range parameter shows the service error at its field', (await parameterError.innerText()).includes('frame_period_us'));
+    check('and the parameter is not changed', (await getStatus()).module.parameters.frame_period_us === fastPeriod);
+
+    await period.fill(String(originalPeriod));
+    await parameterApply.click();
+    await parameterResult.filter({ hasText: 'Applied' }).waitFor();
+    if (!wasRunning) {
+      await page.locator('.card.stream button', { hasText: 'Stop stream' }).click();
+      await page.locator('.card.stream button', { hasText: 'Start stream' }).waitFor();
+      await page.locator('.card.stream .summary', { hasText: 'Stopped' }).waitFor();
+    }
+    status = await getStatus();
+    check('the stream state and parameters are restored',
+      status.module.parameters.frame_period_us === originalPeriod && (status.dfx.state === 'ACTIVE') === wasRunning,
+      `${status.dfx.state}, period ${status.module.parameters.frame_period_us}`);
+  }
+
+  check('the page logged no errors', pageErrors.length === 0, pageErrors.join(' | '));
+  await browser.close();
+  return true;
+}
+
+let service = null;
+let base = options.url?.replace(/\/$/, '');
+if (!base) {
+  if (!options.spawn || !options['dfx-manifest'] || !options['ui-dir']) {
+    console.error('usage: ui-test.mjs --url <base-url> | --spawn <binary> --dfx-manifest <file> --ui-dir <dir>');
+    process.exit(2);
+  }
+  service = await spawnService();
+  base = service.base;
+}
+let completed = false;
+try {
+  completed = await run(base);
+} catch (error) {
+  console.error(`ui-test: stopped early: ${error.message.split('\n')[0]}`);
+} finally {
+  service?.child.kill();
+}
+const passed = completed && failures === 0;
+console.log(`ui-test: ${passed ? 'all checks passed' : completed ? `${failures} check(s) failed` : 'did not finish'}`);
+process.exit(passed ? 0 : 1);

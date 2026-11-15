@@ -35,6 +35,8 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
+| `sw/service/` | the device service: HTTP API, WebSocket, radio and stream control |
+| `sw/ui/` | the browser UI the service serves |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and shell test scripts |
 | `third_party/` | ADI HDL, ADI Linux, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
@@ -42,7 +44,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 ## Building
 
 Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
-`curl`, Python 3.
+`curl`, Python 3, and Node.js 22 with npm for the UI.
 
     git clone --recurse-submodules <repo-url>
     cd plutosky-dfx
