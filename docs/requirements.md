@@ -190,8 +190,8 @@ Scenario S2.
 | NET-01 | In deployment the laptop shall connect over USB RNDIS only; the board's Ethernet port shall not be used | 2 | I | open |
 | NET-02 | The deployed API shall need no login or pairing step | 2 | D | open |
 | NET-03 | The board shall never be bridged or routed onto another network, including the LAN and the development VPN | 2 | I | open |
-| NET-04 | In development the only remote path shall be an authenticated private VPN to the build host | 2 | I | open |
-| NET-05 | The build host shall publish the UI dev server on the VPN only, over HTTPS, proxying `/api` and `/ws` to the board | 2 | D | open |
+| NET-04 | In development the only remote path shall be SSH to the build host over an authenticated private VPN | 2 | I | open |
+| NET-05 | The build host shall serve the UI dev server on its loopback interface only, proxying `/api` and `/ws` to the board; another machine reaches it through an SSH port forward | 2 | D | open |
 | NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | open |
 | NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; a source-built root filesystem must keep the responder |
 

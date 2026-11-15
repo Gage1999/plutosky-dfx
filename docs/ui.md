@@ -129,12 +129,14 @@ paths only and takes the WebSocket address from the page's own address.
 | Development | `make ui-dev UI_BACKEND=board` on the build host | the board, through the proxy |
 | Offline development | `make svc-mock`, or `make ui-dev` | the mock on the build host |
 
-The dev server listens on the build host's loopback only.  To reach it from
-another machine, publish it through the private VPN (NET-04, NET-05) and name
-the VPN host in `PLUTOSKY_ALLOWED_HOSTS`, a comma-separated list the dev
-server accepts in the `Host` header:
+The dev server listens on the build host's loopback only (NET-05).  To reach
+it from another machine, forward the port over SSH (NET-04), then open
+`http://localhost:5173`:
 
-    PLUTOSKY_ALLOWED_HOSTS=<vpn-hostname> make ui-dev UI_BACKEND=board
+    ssh -L 5173:127.0.0.1:5173 <build-host>
+
+A request with a `Host` other than `localhost` is refused by the dev server
+unless that name is in `PLUTOSKY_ALLOWED_HOSTS`, a comma-separated list.
 
 `PLUTOSKY_UI_PORT` changes the dev server port.
 

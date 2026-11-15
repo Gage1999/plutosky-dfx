@@ -32,7 +32,7 @@ can grow over time.
 | Network UX, deployed | The board serves the application; the laptop (Ubuntu Linux primarily) needs only a modern browser, over the USB RNDIS link only |
 | Network UX, development | The board stays attached to a build host; a remote laptop reaches the application through that host.  See `concept-of-operations.md` |
 | DFX scope | Reconfigure PL only.  The PS, Linux, networking, web service, AD9363 control and static FPGA shell stay alive |
-| Trust boundary | Single-user appliance on a point-to-point USB link, so the API has no authentication and is never bridged onto another network.  In development the only remote path is an authenticated private VPN to the build host; the board is never placed on the LAN or the VPN directly |
+| Trust boundary | Single-user appliance on a point-to-point USB link, so the API has no authentication and is never bridged onto another network.  In development the only remote path is SSH to the build host over an authenticated private VPN, with the UI reached through an SSH port forward; the board is never placed on the LAN or the VPN directly |
 | Baseline hygiene | No dependence on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI).  Earlier custom firmware showed bitstream and device tree mismatches around them |
 
 ## Version 1 scope
@@ -158,8 +158,8 @@ image (see `build.md`).
 |---|---|---|---|
 | Pre-1. DFX kernel | Linux 6.1 with FPGA manager, ConfigFS overlays, bridge, PR decoupler, FPGA region | Boots with radio, SD and USB network working; overlay and region interfaces present | Done 2026-07-29 |
 | 0. Owned baseline | Locally built PL design in `BOOT.bin`, matching device tree, reproducible build | Radio probes, PRBS bit exact, DDS loopback tone through DMA; ten cold boots | Done 2026-10-04 |
-| 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Exit criterion met 2026-11-14: `make exit-test` |
-| 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | Not started |
+| 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Done 2026-11-14: `make exit-test` |
+| 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | In progress: service, API, UI, WebSocket stream and `POST /api/v1/mode` with rollback work on the board; source-built root filesystem and exit test remain |
 | 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Not started |
 | 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |
 | 5. Hardening | Rollback, compatibility gate, RF safety defaults, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |

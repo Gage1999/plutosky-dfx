@@ -333,8 +333,8 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 - Run on 2026-11-15 against the mock, the board, and the dev server proxying
   to each: all checks passed with the same bundle (UI-02)
 - Not covered: the look of the page, the polling fallback when the WebSocket
-  is refused, and access from another machine through the VPN (NET-04,
-  NET-05)
+  is refused, and access from another machine through an SSH port
+  forward (NET-04, NET-05)
 
 ## Phase 1 measurements
 

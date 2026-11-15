@@ -86,13 +86,15 @@ flowchart LR
 
 | Link | Carries | Used for |
 |---|---|---|
-| Laptop -> build host | VPN | SSH, browser access to the UI, Vivado GUI over a tunnel |
+| Laptop -> build host | VPN | SSH; browser access to the UI and the Vivado GUI through SSH port forwards |
 | Build host -> board, OTG USB | USB RNDIS network | SSH, service deployment, API and WebSocket traffic, SD backups |
 | Build host -> board, DEBUG USB | JTAG and console UART | Boot and kernel debugging, recovering a hung PS |
 
 Browser access in development:
 
-- the build host publishes the UI dev server on the VPN only, over HTTPS
+- the UI dev server listens on the build host's loopback interface only
+- the laptop reaches it through an SSH port forward; nothing is published on
+  the VPN
 - the dev server proxies `/api` and `/ws` to the board over the RNDIS link
 - nothing on the board is published beyond the build host
 - the board is never placed on the LAN or the VPN directly
@@ -329,7 +331,7 @@ Applies to maintainers.
 |---|---|
 | Transmit | none in version 1; RX-only default, conservative gain and bandwidth controls |
 | Trust | single-user appliance on a point-to-point USB link; no authentication; never bridged or routed onto another network |
-| Remote access | development only through an authenticated private VPN to the build host; the board itself is never reachable from it |
+| Remote access | development only through SSH to the build host over an authenticated private VPN; the board itself is never reachable from the VPN |
 | PL reprogramming | only through the service's transaction; never over JTAG under running Linux |
 | Artifacts | only a bundle matching the booted static build ID may load |
 | Limits | see "Provisional limits"; requests beyond them are rejected before start |
