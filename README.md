@@ -18,7 +18,7 @@ sources and hash-checked vendor binaries.
 | Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
 | Reproducible build from this repo | done, see `docs/build.md` |
 | Static shell with stream gates and `null-v1` partial module | done: `null-v1` partial loads on the board in 0.05 to 0.06 s with SSH, network and IIO alive (`make exit-test`) |
-| Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; the Phase 2 exit test remains |
+| Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; `make phase2-test` passes; the laptop run of the exit criterion remains |
 | Spectrum, NBFM and IQ recorder modes | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.

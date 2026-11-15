@@ -202,9 +202,8 @@ Limits:
   registers cannot show the partition was rewritten.  The evidence is the
   manager reaching `operating` after a load with the partial flag, and the
   earlier failure mode: a load without the flag erased the PL
-- a failed load is never provoked on the board: an overlay that fails to
-  apply cannot be removed on this kernel, and the board then needs a reset.
-  Rollback is tested on the build host only
+- the test provokes no failed load on the board.  Rollback is tested on the
+  build host, and once by hand on the board; see the service contract test
 
 Run on 2026-11-14, direct form, static build `085d63bf`: 3 loads, ping
 17/17, 18/18 and 17/17, static state kept, smoke and shell test pass, no
@@ -247,7 +246,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Memory under overload | host only: once the stalled client's queue is full, memory grows by less than a quarter of what buffering its frames would add |
 | Client limit | a fifth WebSocket is refused with 409 |
 | Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
-| Later endpoints | mode and captures answer 501 `not_implemented` until their step |
+| Later endpoints | captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 
 `make svc-board-test` runs the same script against the board, at the URL
@@ -346,6 +345,32 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 - Not covered: the look of the page, the polling fallback when the WebSocket
   is refused, and access from another machine through an SSH port
   forward (NET-04, NET-05)
+
+## Phase 2 exit test
+
+`make phase2-test` (`tools/phase2-test.py`) runs the control plane checks in
+one pass.  The board must have booted the service from its root filesystem:
+the test deploys nothing.
+
+| Step | Pass condition | Requirement |
+|---|---|---|
+| contract test, mock | `make svc-test` passes | SVC-10 |
+| UI test, mock | `make ui-test` passes | UI-02 |
+| boot service | the service process on the board runs `/opt/plutosky/bin/plutosky-service` | PLT-09 |
+| attach | `make svc-attach` finds the service at the address in `/etc/plutosky.conf` | NET-06 |
+| contract test, board | `make svc-board-test` passes | SVC-03 |
+| UI test, board | `make ui-board-test` passes | UI-02, UI-03 |
+| UI test, dev server | a dev server proxying to the board passes `make ui-test`, and refuses a connection on the build host's address on the board link | UI-02, NET-05 |
+| DFX exit test | `make exit-test` passes | DFX-11 |
+
+Exit status: 0 all passed, 1 a step failed, 2 the board was not reachable.
+
+- Run on 2026-11-15, service and static build as flashed, 9 minutes after a
+  power cycle: 7 of 7 steps passed; 3 switches at 0.16 to 0.17 s each
+- Not covered: a browser on another machine.  The Phase 2 exit criterion
+  also needs a laptop to configure the receiver and see live status, once
+  through an SSH port forward to the build host and once connected to the
+  board's USB port
 
 ## Phase 1 measurements
 

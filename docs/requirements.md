@@ -57,7 +57,7 @@ Out of scope for version 1:
 | PLT-06 | A power cycle shall return the board to BOOTING with the boot design restored and no repair step | 0 | T | met: PL configuration is volatile |
 | PLT-07 | No part of the system shall write the QSPI flash | 0 | I | met |
 | PLT-08 | The PL baseline shall not depend on third-party PL additions (Maia SDR, UARTLite, expansion-header SPI) | 0 | I | met |
-| PLT-09 | The root filesystem shall package the device service and UI bundle so they survive a reboot without redeployment | 2 | T | open |
+| PLT-09 | The root filesystem shall package the device service and UI bundle so they survive a reboot without redeployment | 2 | T | met 2026-11-15: after a power cycle and after warm reboots the service and UI run from the ramdisk; `make phase2-test` passes with nothing deployed |
 
 ## Build and artifact traceability (BLD)
 
@@ -73,7 +73,7 @@ Out of scope for version 1:
 | BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |
 | BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.292 ns |
 | BLD-10 | Machine-specific paths and hosts shall come from `.env`, which is not committed | 0 | I | met |
-| BLD-11 | The device service shall be cross-compiled with the toolchain matching the root filesystem's C library, independent of the kernel toolchain | 2 | I | open |
+| BLD-11 | The device service shall be cross-compiled with the toolchain matching the root filesystem's C library, independent of the kernel toolchain | 2 | I | met 2026-11-15: `make svc` and the Buildroot build both use Linaro GCC 7.3 (glibc 2.25); the kernel is built with Arm GCC 13.3 |
 
 ## Static shell (STA)
 
@@ -109,21 +109,21 @@ Scenario S3 in `concept-of-operations.md`.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | open: no service yet; partial loads are made by `tools/load-rm.py` over SSH |
-| DFX-02 | The service shall reject a mode request while a capture or another transition is active | 2 | T | open |
-| DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | open: no service yet; the close and quiesce order runs in `make shell-test`, with no timeout |
-| DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | open: no service yet; `tools/load-rm.py` holds the RM in reset and removes the old overlay before the load |
-| DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | open: no service yet; `tools/load-rm.py` loads only modules in the manifest, through the FPGA manager |
-| DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | open: no service yet; `tools/load-rm.py` makes this check, refusal tested 2026-11-14 |
-| DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | open: no service yet; `tools/load-rm.py` makes this check, a corrupted partial was refused with the PL unchanged 2026-11-14 |
-| DFX-08 | A completed switch shall apply user settings, re-arm DMA, open the ingress gate and publish a new stream epoch; the previous stream shall be marked discontinuous | 2 | T | open |
+| DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | met 2026-11-15: the API takes a profile name and the service makes the load; the browser has no other path.  `tools/load-rm.py` remains a development tool, run over SSH with the service stopped |
+| DFX-02 | The service shall reject a mode request while a capture or another transition is active | 2 | T | met 2026-11-15 for a transition: a second mode request during a switch is refused with 409 `busy` (contract test, board).  The capture case waits for captures in Phase 4 |
+| DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | met 2026-11-15: the service closes the ingress gate and waits up to 1 s for the module to go idle (`sw/service/hw_board_stream.c`).  A module that does not go idle is tested on the build host only |
+| DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | met 2026-11-15: the service stops the stream and the DMA, then removes the old overlay before the load; the stage order is checked over the WebSocket on the board |
+| DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | met 2026-11-15: the service loads only profiles in its manifest, through the FPGA manager; an unknown profile and a path as a name are refused (contract test, board) |
+| DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | met 2026-11-15: the service compares the manifest's static build ID with `axi_sysid` before every load.  The refusal is tested on the build host only |
+| DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | met 2026-11-15: both hashes are checked before the load; a damaged partial bitstream is refused on the board with the state unchanged (`make exit-test`).  A damaged overlay file has not been tested |
+| DFX-08 | A completed switch shall apply user settings, re-arm DMA, open the ingress gate and publish a new stream epoch; the previous stream shall be marked discontinuous | 2 | T | met 2026-11-15: contract test on the board: the old stream ends with reason `switch`, the request's parameters are applied, a new epoch follows |
 | DFX-09 | On any failure the service shall gate the stream, report the failing stage and a kernel log reference, and load `null-v1` or the prior known-good module | 5 | T | open |
-| DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | open: no service yet |
-| DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | open: no web service yet; everything else shown by `make exit-test` |
+| DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | met 2026-11-15: the stream is stopped before a load and restarts only after the identity check and self-test.  That the stream cannot start in `DEGRADED` is tested on the build host only |
+| DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | met 2026-11-15: `make exit-test` through the service: no ping lost in any switch, status answered during the switch, smoke and contract tests pass afterwards |
 | DFX-12 | Before the PL is reprogrammed, every driver bound to an address in the logic being replaced shall be unbound: every PL driver for a full load, the RM's drivers for a partial load.  The PL shall never be programmed over JTAG while Linux runs | 1 | I | met 2026-11-14: `tools/load-rm.py` removes the RM overlay, and with it the RM device, before each partial load; full loads and JTAG follow `hardware-design.md` |
 | DFX-13 | Loading `null-v1` as a partial image shall leave SSH, the network and IIO alive, with RM counters and a DMA test passing | 1 | T | met 2026-11-14: `make exit-test`, see `verification.md` |
 | DFX-14 | 100 consecutive switches between `null-v1` and `spectrum-v1` shall complete with no kernel fault and no DMA hang | 3 | T | open |
-| DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | open: no service yet; `make load-rm` compares the IDs, the self-test runs in `make shell-test` |
+| DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | met 2026-11-15: stage `PROBE_AND_SELF_TEST` compares the build ID and runs the self-test before the stream reopens (contract test, board).  A mismatch and a failed self-test are tested on the build host only |
 
 ## Radio control (RAD)
 
@@ -131,37 +131,37 @@ Scenario S2.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| RAD-01 | The operator shall be able to set center frequency, sample rate, RF bandwidth, gain mode and gain, and antenna port, applied through the AD9363 IIO interface | 2 | D | open |
-| RAD-02 | The service shall reject an invalid radio setting with a reason, without changing the radio | 2 | T | open |
-| RAD-03 | Settings outside 325 MHz to 3.8 GHz, or above 20 MHz RF bandwidth, shall be accepted but flagged as unguaranteed | 2 | T | open |
-| RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | open |
-| RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | open |
+| RAD-01 | The operator shall be able to set center frequency, sample rate, RF bandwidth, gain mode and gain, and antenna port, applied through the AD9363 IIO interface | 2 | D | met 2026-11-15: all six settings are set through the API on the board (contract test); the UI form is tested for the frequency in headless Chromium |
+| RAD-02 | The service shall reject an invalid radio setting with a reason, without changing the radio | 2 | T | met 2026-11-15: contract test on the board: each rejected request names its reason and leaves the radio unchanged |
+| RAD-03 | Settings outside 325 MHz to 3.8 GHz, or above 20 MHz RF bandwidth, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board |
+| RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | met 2026-11-15: contract test on the board: the reply and the next status reply show the read-back |
+| RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | met 2026-11-15: the API has no transmit setting and refuses one; the service powers down the TX oscillator and sets full attenuation at start; status reports no transmit capability (contract test, board) |
 | RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open |
-| RAD-07 | Sample rates from 2.083 to 30.72 MSPS shall be supported; rates above 30.72 MSPS, up to 61.44 MSPS, shall be accepted but flagged as unguaranteed | 2 | T | open |
+| RAD-07 | Sample rates from 2.083 to 30.72 MSPS shall be supported; rates above 30.72 MSPS, up to 61.44 MSPS, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board: the lowest rate accepted, a rate above 30.72 MSPS flagged |
 
 ## Device service and API (SVC)
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| SVC-01 | A single native C service shall be the only hardware authority: IIO, `/dev` interfaces, DMA buffers, capture files and DFX transactions | 2 | I | open |
-| SVC-02 | The service shall serve the UI as a static bundle with no server-side rendering | 2 | I | open |
-| SVC-03 | The service shall implement the `/api/v1` endpoints and `/ws` listed in `project-definition.md` | 2 | T | open |
-| SVC-04 | The control plane shall use JSON; sample-derived data shall use binary WebSocket payloads | 2 | I | open |
-| SVC-05 | The browser shall receive only derived data (spectrum rows, audio, bounded captures), never raw AD936x-rate samples | 2 | I, T | open |
-| SVC-06 | The service shall validate RF settings, RM parameters, capture limits and personality names, and shall never accept a filesystem path from a client | 2 | T | open |
-| SVC-07 | Status shall report firmware and build IDs, loaded RM with version and hash, DFX state, FPGA manager state, radio state, capabilities and counters | 2 | T | open |
-| SVC-08 | Counters shall include input samples, output frames, dropped frames, overruns, DMA errors, switch failures and recoverable errors | 2 | T | open |
-| SVC-09 | Under overload the service shall apply backpressure or drop and count frames, never buffer without bound | 2 | T | open |
-| SVC-10 | A mock backend shall implement the same endpoints with synthetic data and serve as an API contract test | 2 | T | open |
-| SVC-11 | A script shall deploy the service and UI bundle to the board over SSH | 2 | D | open |
+| SVC-01 | A single native C service shall be the only hardware authority: IIO, `/dev` interfaces, DMA buffers, capture files and DFX transactions | 2 | I | met 2026-11-15: one C service in `sw/service/`; the root filesystem ships no `iiod`.  The smoke test, shell test and `load-rm` remain development tools that reach the hardware over SSH.  No captures yet |
+| SVC-02 | The service shall serve the UI as a static bundle with no server-side rendering | 2 | I | met 2026-11-15: the service serves the files of `build/ui` as they are |
+| SVC-03 | The service shall implement the `/api/v1` endpoints and `/ws` listed in `project-definition.md` | 2 | T | met 2026-11-15 for status, profiles, radio, stream, mode and `/ws` (contract test, mock and board).  The capture endpoints answer 501 until Phase 4 |
+| SVC-04 | The control plane shall use JSON; sample-derived data shall use binary WebSocket payloads | 2 | I | met 2026-11-15: JSON requests and events, binary WebSocket frames (contract test, board) |
+| SVC-05 | The browser shall receive only derived data (spectrum rows, audio, bounded captures), never raw AD936x-rate samples | 2 | I, T | met 2026-11-15 for `null-v1`: the only sample-derived data is the module's test frames, forwarded at no more than 20 frames/s |
+| SVC-06 | The service shall validate RF settings, RM parameters, capture limits and personality names, and shall never accept a filesystem path from a client | 2 | T | met 2026-11-15 for radio settings, module parameters and profile names (contract test, board).  Capture limits wait for Phase 4 |
+| SVC-07 | Status shall report firmware and build IDs, loaded RM with version and hash, DFX state, FPGA manager state, radio state, capabilities and counters | 2 | T | met 2026-11-15: contract test on the board; values checked by hand against `devmem` and sysfs on 2026-11-14 |
+| SVC-08 | Counters shall include input samples, output frames, dropped frames, overruns, DMA errors, switch failures and recoverable errors | 2 | T | met 2026-11-15: contract test on the board |
+| SVC-09 | Under overload the service shall apply backpressure or drop and count frames, never buffer without bound | 2 | T | met 2026-11-15: contract test on the board: frames for a stalled client are dropped and counted.  Memory stayed flat in a 90 s run measured by hand on 2026-11-14 |
+| SVC-10 | A mock backend shall implement the same endpoints with synthetic data and serve as an API contract test | 2 | T | met 2026-11-15: `make svc-test` and `make ui-test` run against the mock |
+| SVC-11 | A script shall deploy the service and UI bundle to the board over SSH | 2 | D | met 2026-11-15: `make deploy` |
 
 ## Browser UI (UI)
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| UI-01 | The UI shall work in a current browser on Ubuntu Linux with nothing else installed on the laptop | 2 | D | open |
-| UI-02 | The same UI bundle shall run unchanged in the deployed, development and offline development environments | 2 | D | open |
-| UI-03 | The UI shall show the status fields in SVC-07 and the counters in SVC-08 | 2 | D | open |
+| UI-01 | The UI shall work in a current browser on Ubuntu Linux with nothing else installed on the laptop | 2 | D | open: all checks pass in headless Chromium on Ubuntu, on the build host (`make ui-board-test`).  The run on the laptop has not been made |
+| UI-02 | The same UI bundle shall run unchanged in the deployed, development and offline development environments | 2 | D | met 2026-11-15: `make phase2-test` runs the browser test with one bundle served by the mock, by the board, and by the dev server |
+| UI-03 | The UI shall show the status fields in SVC-07 and the counters in SVC-08 | 2 | D | met 2026-11-15: `make ui-board-test` compares the page with the status reply |
 | UI-04 | The UI shall offer Spectrum, Narrowband FM and IQ recorder as selectable modes | 3 | D | open |
 | UI-05 | During a switch the UI shall show a switching state, and on a new stream epoch shall reset waterfall and audio buffers | 3 | D | open |
 | UI-06 | In DEGRADED the UI shall show the failing stage and the kernel log reference | 5 | D | open |
@@ -187,13 +187,13 @@ Scenario S2.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| NET-01 | In deployment the laptop shall connect over USB RNDIS only; the board's Ethernet port shall not be used | 2 | I | open |
-| NET-02 | The deployed API shall need no login or pairing step | 2 | D | open |
-| NET-03 | The board shall never be bridged or routed onto another network, including the LAN and the development VPN | 2 | I | open |
-| NET-04 | In development the only remote path shall be SSH to the build host over an authenticated private VPN | 2 | I | open |
-| NET-05 | The build host shall serve the UI dev server on its loopback interface only, proxying `/api` and `/ws` to the board; another machine reaches it through an SSH port forward | 2 | D | open |
-| NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | open |
-| NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; a source-built root filesystem must keep the responder |
+| NET-01 | In deployment the laptop shall connect over USB RNDIS only; the board's Ethernet port shall not be used | 2 | I | open: the board side is in place: the USB gadget has the RNDIS function only and the Ethernet port is not configured.  The laptop has not been connected to this gadget |
+| NET-02 | The deployed API shall need no login or pairing step | 2 | D | met 2026-11-15: every test request is made over the RNDIS link with no credentials |
+| NET-03 | The board shall never be bridged or routed onto another network, including the LAN and the development VPN | 2 | I | met 2026-11-15: the board has one route, to the RNDIS subnet, no gateway, and forwarding off; the build host does not bridge the link or advertise a route to it |
+| NET-04 | In development the only remote path shall be SSH to the build host over an authenticated private VPN | 2 | I | met 2026-11-15: nothing on the build host publishes the board or the dev server; the board is reached through SSH to the build host |
+| NET-05 | The build host shall serve the UI dev server on its loopback interface only, proxying `/api` and `/ws` to the board; another machine reaches it through an SSH port forward | 2 | D | open: the dev server listens on loopback only and proxies to the board (`make phase2-test`).  Access from another machine through an SSH port forward has not been run |
+| NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | met 2026-11-15: the address is set in `/etc/plutosky.conf` in the root filesystem; the board answered there after a power cycle and after warm reboots |
+| NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; resolves from the build host with the source-built root filesystem 2026-11-15 |
 
 ## Operations and maintenance (OPS)
 
@@ -203,7 +203,7 @@ Scenario S2.
 | OPS-02 | A boot-file change shall be preceded by a read-only SD snapshot and made with the console attached | 0 | I | met: `make flash` snapshots first; console per S10 |
 | OPS-03 | The project device tree shall deploy under its own filename and never overwrite the vendor `devicetree.dtb` | 0 | I | met |
 | OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
-| OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | open |
+| OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | met 2026-11-15: `make deploy` replaces the running service, UI and module files over SSH.  A change to what starts at boot needs a new bundle and `make flash` |
 | OPS-06 | A smoke test shall run the on-board checks in `verification.md` over SSH and report pass or fail per step | 1 | T | met: `make smoke` |
 | OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open |
 
