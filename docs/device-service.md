@@ -259,9 +259,11 @@ Two kernel hazards shape `hw_module_load`:
   the patch
 - On ADI's kernel an overlay whose apply failed must not be removed: the
   removal faults the kernel.  With kernel patch 0001 the kernel reverts a
-  failed apply itself and the slot's `status` reads `unapplied`.  The
-  service removes a failed slot only when it reads that; the load then
-  returns the kernel's error and can be retried.  When `status` reads
+  failed apply itself and the slot's `status` reads `unapplied`.  configfs
+  does not pass the apply error to the writer, so the service sees the
+  failure as a missing module device.  It removes a failed slot only when
+  `status` reads `unapplied`; the load then returns an error that can be
+  retried.  When `status` reads
   `applied` after a failure, the load returns `-ENOTRECOVERABLE`, the slot
   is left in place, and no further load is tried until the board is reset
 

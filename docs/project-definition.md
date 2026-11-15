@@ -28,7 +28,7 @@ can grow over time.
 |---|---|
 | Board | PlutoSky (Fishball) with `xc7z020clg400-2` and AD9363, 1 GB DDR3.  Part identification evidence is in `hardware-design.md` |
 | RF range | AD9363 guarantees 325 MHz to 3.8 GHz and 20 MHz channel bandwidth; settings outside that are allowed but flagged as unguaranteed |
-| Platform baseline | Locally built PL design, Linux 6.1 ADI kernel with DFX support, locally edited device tree.  Vendor FSBL, U-Boot and ramdisk.  See `boot-chain.md` |
+| Platform baseline | Locally built PL design, Linux 6.1 ADI kernel with DFX support, locally edited device tree, root filesystem built from ADI Buildroot.  Vendor FSBL and U-Boot.  See `boot-chain.md` |
 | Network UX, deployed | The board serves the application; the laptop (Ubuntu Linux primarily) needs only a modern browser, over the USB RNDIS link only |
 | Network UX, development | The board stays attached to a build host; a remote laptop reaches the application through that host.  See `concept-of-operations.md` |
 | DFX scope | Reconfigure PL only.  The PS, Linux, networking, web service, AD9363 control and static FPGA shell stay alive |

@@ -176,15 +176,16 @@ int hw_module_load(const char *partial_path, const char *overlay_path)
 			result = -errno;
 	}
 	set_partial_flag(false);
-	if (result != 0 && discard_failed_slot() == 0) {
-		fprintf(stderr, "board: the module load failed (%s); the kernel reverted the overlay\n", strerror(-result));
-		return result;
-	}
 
 	if (result == 0 && (hw_read_fpga_manager(&manager) != 0 || strcmp(manager.state, "operating") != 0))
 		result = -EIO;
 	if (result == 0 && !module_device_exists())
 		result = -EIO;
+	// configfs does not pass an apply error to the writer, so a failed apply shows up in the checks above
+	if (result != 0 && discard_failed_slot() == 0) {
+		fprintf(stderr, "board: the module load failed (%s); the kernel reverted the overlay\n", strerror(-result));
+		return result;
+	}
 	if (result != 0) {
 		fprintf(stderr, "board: the module load failed (%s); the overlay slot is left in place\n", strerror(-result));
 		return -ENOTRECOVERABLE;

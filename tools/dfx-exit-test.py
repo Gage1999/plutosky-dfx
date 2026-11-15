@@ -166,7 +166,10 @@ def switch_through_service(url, build_id):
 
 def corrupt_partial_refused(url, partial):
     """Damage the service's copy of the partial bitstream, ask for it, then put the file back; returns problems."""
-    path = f"{SERVICE_DFX_DIR}/{partial}"
+    # a deployed service keeps the build's directories, one started at boot holds the files flat
+    path = remote(f"find {SERVICE_DFX_DIR} -name {partial.rsplit('/', 1)[-1]}").strip()
+    if not path or "\n" in path:
+        return [f"expected one copy of {partial} under {SERVICE_DFX_DIR} on the board, found: {path or 'none'}"]
     before = api(url, "GET", "/api/v1/status")[1]
     remote(f"cp {path} {path}.orig && echo damaged >> {path}")
     try:

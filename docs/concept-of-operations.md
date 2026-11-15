@@ -159,8 +159,9 @@ only while `make flash` runs; do not remove power then.
 | Outcome | status page shows firmware and build IDs, loaded module, FPGA manager state, radio state |
 | Failure | no network: developer connects the console (see S8) |
 
-Today the vendor ramdisk provides `iiod`, a busybox web server and SSH; the
-service and UI are planned.
+The root filesystem starts the device service on port 80 of the USB
+address; it also provides SSH and the mDNS name.  It starts no `iiod` and
+no other web server.
 
 ### S2: configure the radio
 
@@ -310,8 +311,9 @@ board" in `hardware-design.md`.
 | Static design, kernel, device tree, `BOOT.bin` | `make` targets, then replace files on the SD card | yes, plus a known-good SD image |
 
 The device service follows the root filesystem's toolchain, not the kernel's.
-The vendor ramdisk lives in RAM, so a reboot loses a deployed service until a
-root filesystem that packages it exists; until then redeploy after every boot.
+The root filesystem lives in RAM and holds the service and the UI as built
+by `make rootfs`.  A deployed service replaces that copy until the next
+reboot; to keep a change, build a new bundle and flash it.
 
 ### S10: update or roll back boot files
 
@@ -357,9 +359,10 @@ ramdisk:
 | Laptop address with no setup | present: `udhcpd` on `usb0` leases one fixed address, a pool of one |
 | Laptop resolves `.local` over the USB link | confirmed: `ping pluto.local` from the Ubuntu laptop on the OTG port answers, with no laptop configuration |
 
-The vendor name is `pluto`; a custom `<board-name>` needs the hostname changed,
-which the RAM root filesystem does not keep across reboots until a root
-filesystem built from source (see S9) packages it.
+The source-built root filesystem keeps the responder and the name `pluto`
+(`pluto.local` resolved from the build host 2026-11-15); it no longer
+announces `_iio._tcp`.  A custom `<board-name>` is one line,
+`BR2_TARGET_GENERIC_HOSTNAME` in `sw/rootfs/configs/plutosky_defconfig`.
 
 ## Provisional limits
 

@@ -172,7 +172,7 @@ Behavior and limits:
 
 `make exit-test` (`tools/dfx-exit-test.py`) is the DFX-13 test.  It loads
 `null-v1` as a partial image several times through the device service that
-`make deploy` started, then runs the board checks.  The board must already
+`make deploy` started or `make svc-attach` found, then runs the board checks.  The board must already
 run the static build named in the manifest.
 
 `make exit-test EXIT_TEST_DIRECT=1` is the Phase 1 form: the loads are made
@@ -251,7 +251,8 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 
 `make svc-board-test` runs the same script against the board, at the URL
-`make deploy` recorded (BLD-11).  The service there uses the board hardware
+`make deploy` recorded (BLD-11), or `make svc-attach` for the service the
+root filesystem started at boot (PLT-09).  The service there uses the board hardware
 layer, so the reply values come from the shell registers, the `axi_sysid`
 ROM, the FPGA manager and the radio driver.
 
@@ -300,6 +301,16 @@ Fault runs, build host only:
 Each failed switch is also checked for one more `switch_failures` and for
 `profile` and `restored` in the error.  In every `DEGRADED` case the test
 also checks that the stream cannot be started (DFX-10).
+
+On the board the faults above cannot be injected.  One was provoked by hand
+on 2026-11-15, on the kernel with `sw/linux/patches/`: a second manifest
+entry whose overlay names a label that does not exist, so its apply fails.
+
+| Check on the board | Result |
+|---|---|
+| the failing overlay written to a spare configfs slot | refused, `status` reads `unapplied`, `rmdir` succeeds, no kernel fault, a further slot can be made and removed |
+| `POST /api/v1/mode` for that entry | fails at `APPLY_OVERLAY`; `null-v1` is restored and streaming, `ACTIVE`, `restored` names it, `switch_failures` up by one |
+| `null-v1` overlay applied by hand with the manager's `flags` at 0 | loads as a partial image, static design untouched |
 
 The script proves the shape of the replies.  That the board values are the
 right ones was checked by hand against `devmem` and sysfs reads on
