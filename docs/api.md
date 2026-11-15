@@ -4,9 +4,9 @@ The HTTP and WebSocket contract between the device service and the browser UI.
 
 Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
 `GET /api/v1/profiles`, `PUT /api/v1/radio`, `PUT /api/v1/stream`,
-`PUT /api/v1/mode/parameters`, the WebSocket and static files, on the build
-host and on the board.  `POST /api/v1/mode` and the capture endpoints answer
-501 `not_implemented`.
+`POST /api/v1/mode`, `PUT /api/v1/mode/parameters`, the WebSocket and static
+files, on the build host and on the board.  The capture endpoints answer 501
+`not_implemented`.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -144,7 +144,7 @@ Field notes:
 | `firmware.bundle_repo` | repository revision from the SD bundle manifest; `null` when the service was started without one |
 | `firmware.static_*` | read from the shell's `axi_sysid` (STA-04) |
 | `firmware.manifest_static_match` | whether the DFX manifest was built against the booted static design (DFX-06); when false, every mode request is refused |
-| `module` | the module answering in the partition; `null` when none is: no module loaded since boot, or the loaded one held in reset.  The service loads its default profile at start, so `null` is then a passing state; that start-up load is not implemented yet |
+| `module` | the module answering in the partition; `null` when none is.  That is the case during every switch, including the load of the default profile right after the service starts, and after a failed switch where no module could be restored |
 | `module.profile` | profile name; `null` with `module_id` still reported if the identity registers match no manifest entry |
 | `module.build_id`, `partial_sha256` | from the manifest entry for the loaded module |
 | `module.frame_bytes` | read from the module's control registers |
@@ -152,7 +152,7 @@ Field notes:
 | `dfx.stage` | during `SWITCHING`, the stage from scenario S3: `STOP_INGRESS`, `DRAIN`, `QUIESCED`, `LOAD_RM`, `APPLY_OVERLAY`, `PROBE_AND_SELF_TEST`, `CONFIGURE` or `ROLLBACK`; otherwise `null` |
 | `dfx.transition_id` | ID of the latest transition; 0 before the first |
 | `dfx.stream_epoch` | counts up each time the stream restarts; see "Stream epochs" |
-| `dfx.last_error` | `null`, or `{"transition_id", "stage", "code", "message", "log_reference"}` for the latest failed transition |
+| `dfx.last_error` | `null`, or `{"transition_id", "stage", "code", "message", "log_reference", "profile", "restored"}` for the latest failed transition.  It stays after a later switch succeeds.  `log_reference` says where in the kernel log to look: the kernel uptime when the switch began.  `profile` is the profile that was asked for; `restored` is the profile running after the rollback, or `null` when no module could be restored |
 | `fpga_manager` | the kernel FPGA manager's `state` and `flags` files |
 | `radio` | read back from the device at the time of the request, never a cached request |
 | `capabilities.*.min`, `max` | hard limits, read from the driver's `_available` files |
@@ -178,8 +178,9 @@ Counters:
 | `ws_frames_sent` | binary frames sent, summed over clients | service start |
 | `ws_frames_dropped` | binary frames dropped for slow clients (SVC-09) | service start |
 
-Module counters are not read while `dfx.state` is `SWITCHING`: the status
-reply then repeats the last values read.
+Nothing is read from the hardware while `dfx.state` is `SWITCHING`: the
+status reply then repeats the radio settings and counters last read, with
+`module` as `null`.
 
 ## GET /api/v1/profiles
 
@@ -356,8 +357,13 @@ Reply, 202:
 | `profile` not in the profile list | 404 `not_found` |
 | a parameter fails the profile's schema | 400, nothing is changed |
 | profile listed but `loadable` is false | 409 `wrong_state` |
+| the partial bitstream or the overlay does not match its hash in the manifest | 409 `wrong_state`, nothing is changed and a running stream keeps running (DFX-07) |
+| the modules were built for another static design | 409 `wrong_state` (DFX-06) |
 | a transition or capture is active | 409 `busy` (DFX-02) |
 | the named profile is already loaded | accepted: the module is reloaded and verified |
+
+The hashes are checked when the request arrives, before the switch is
+accepted, so a file that fails never starts a transition.
 
 Progress and the outcome arrive as `transition` events on the WebSocket and in
 `dfx` in the status reply.  A client that has no WebSocket polls status until
@@ -368,7 +374,53 @@ Outcomes:
 | Outcome | `dfx.state` after | Meaning |
 |---|---|---|
 | `ok` | `ACTIVE` | new module loaded and verified, parameters applied, stream running under a new epoch (DFX-08) |
-| `rolled_back` | `DEGRADED` | a stage failed; `null-v1` or the previous module is loaded; `dfx.last_error` names the stage |
+| `rolled_back` | `ACTIVE` | a stage failed; the module that ran before is loaded and verified again and streams under a new epoch; `dfx.last_error` names the stage and the restored profile |
+| `rolled_back` | `DEGRADED` | a stage failed and no module could be restored; none is loaded and the stream is stopped |
+
+Stages and what can fail in each:
+
+| `stage` | Work | `code` on failure |
+|---|---|---|
+| `STOP_INGRESS`, `DRAIN`, `QUIESCED` | the running stream is stopped; a module that does not go idle within 1 s is reset, counted in `recoverable_errors`, and the switch goes on (DFX-03) | none |
+| `LOAD_RM` | the old module is held in reset and its register device removed (DFX-04) | `remove_failed` |
+| `APPLY_OVERLAY` | the partial bitstream is programmed and the new module's register device added | `load_failed` |
+| `PROBE_AND_SELF_TEST` | the module is released; its ID, interface version and build ID are compared with the manifest; its self-test runs (DFX-15) | `no_answer`, `identity_mismatch`, `self_test_failed` |
+| `CONFIGURE` | parameters are written and the stream starts | `configure_failed` |
+| `ROLLBACK` | after any failure: a module is restored, verified the same way and its stream started; see "After a failed switch" | none of its own |
+
+### After a failed switch
+
+The rollback tries two modules in order and stops at the first that loads,
+passes its checks and starts its stream:
+
+| Order | Module | Started with |
+|---|---|---|
+| 1 | the module that ran before the switch | the parameters it had |
+| 2 | `null-v1` | its default parameters |
+
+- The first is skipped when no known profile was loaded before the switch,
+  as at service start
+- A restored module streams under a new epoch, whether or not the stream was
+  running before the switch.  The state is `ACTIVE`, and
+  `dfx.last_error.restored` names the module
+- Each restore that fails is added to the message in `dfx.last_error`
+- `switch_failures` goes up by one for every `rolled_back` outcome
+
+Rules for `DEGRADED`:
+
+- It means only that nothing could be restored: no module is loaded and
+  `module` is `null`
+- A failed load can leave the kernel unable to load or remove a module until
+  the board is reset.  No restore is tried then; the message says so, and
+  every later mode request fails at `LOAD_RM`
+- `PUT /api/v1/stream` with `run` true is refused with 409 `wrong_state`,
+  since no module is loaded (DFX-10)
+- Any successful mode request leaves `DEGRADED`
+
+At start the service runs one such switch to its default profile.  If that
+profile cannot be loaded, the outcome is the same as a failed switch with no
+module before it: `null-v1` is loaded and streaming, and the reason is in
+`dfx.last_error`.
 
 ## PUT /api/v1/mode/parameters
 
@@ -422,7 +474,8 @@ Reply, 200:
 - `run` true with no module loaded, or with a module that is not a known
   profile, is 409 `wrong_state`: the DMA never runs against an unknown module
   (DFX-10)
-- After the service starts the stream is stopped
+- After the service starts the stream runs, started by the load of the
+  default profile
 - During `SWITCHING` the request waits; see "Requests during a switch"
 
 ## Requests during a switch
@@ -436,7 +489,8 @@ A switch takes on the order of a second.  What a request does in that time:
 | `PUT /api/v1/radio`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/stream` | queued, applied in arrival order when the switch ends, then answered |
 
 - A queued request that has waited 5 s (provisional) is dropped unapplied and
-  answered with `busy`
+  answered with `busy`.  A switch takes about 0.2 s on the board, so this
+  only happens if a load hangs
 - A queued parameter request is checked against the profile loaded when it
   runs, not the one loaded when it arrived
 - Only the reply to that one request is late.  Status requests and the
@@ -469,7 +523,7 @@ Every event has a `type`.
 |---|---|---|
 | `hello` | once, on connect | the full status object under `status`, so the UI needs no separate first request |
 | `status` | once per second (provisional) | `dfx`, `radio`, `counters` and `fpga_manager` from the status object |
-| `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`, and at the end `outcome` and `error` |
+| `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`; the last one has `stage` `null`, `outcome`, and for `rolled_back` an `error` with `stage`, `code`, `message`, `log_reference`, `profile` and `restored`, as in `dfx.last_error` |
 | `epoch` | when a stream starts, and after `hello` to a client that connects while one runs | the stream description below |
 | `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change`, `parameter_change` or `fault` |
 

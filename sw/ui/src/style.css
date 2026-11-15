@@ -114,6 +114,11 @@ h3 {
   color: var(--error);
 }
 
+.banner.error {
+  border-color: var(--error);
+  color: var(--error);
+}
+
 .banner {
   margin: 0 0 12px;
   padding: 8px 12px;

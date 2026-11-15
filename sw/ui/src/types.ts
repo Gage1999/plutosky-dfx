@@ -51,6 +51,9 @@ export interface DfxError {
   code: string;
   message: string;
   log_reference: string | null;
+  /* the profile that was asked for, and the one running after the rollback */
+  profile: string;
+  restored: string | null;
 }
 
 export interface Dfx {

@@ -11,6 +11,7 @@
 
 #include "hw.h"
 #include "hwthread.h"
+#include "mode.h"
 #include "profiles.h"
 #include "ws.h"
 
@@ -121,7 +122,7 @@ static const struct profile_info *loaded_profile(const struct manifest_module **
 	return info;
 }
 
-static bool start(struct api_error *error)
+bool stream_start(struct api_error *error)
 {
 	const struct manifest_module *entry;
 	const struct profile_info *info = loaded_profile(&entry, error);
@@ -217,7 +218,7 @@ void stream_resume(void)
 {
 	struct api_error error;
 
-	if (!start(&error)) {
+	if (!stream_start(&error)) {
 		fprintf(stderr, "stream: could not restart: %s\n", error.message);
 		count_error(false);
 	}
@@ -285,7 +286,7 @@ static void run_job(void *argument)
 
 	stream_get_view(&current);
 	if (job->run && !current.running) {
-		if (!start(job->error))
+		if (!stream_start(job->error))
 			return;
 	} else if (!job->run && current.running) {
 		stop("stopped");
@@ -293,7 +294,7 @@ static void run_job(void *argument)
 	stream_get_view(&current);
 	job->reply = cJSON_CreateObject();
 	cJSON_AddBoolToObject(job->reply, "run", current.running);
-	cJSON_AddStringToObject(job->reply, "state", current.running ? "ACTIVE" : "IDLE");
+	cJSON_AddStringToObject(job->reply, "state", mode_state_name());
 	cJSON_AddNumberToObject(job->reply, "stream_epoch", current.epoch);
 }
 
@@ -314,23 +315,18 @@ cJSON *stream_update(const cJSON *request, struct api_error *error)
 		return NULL;
 	}
 	job.run = cJSON_IsTrue(run);
-	hwthread_call(run_job, &job);
+	if (!hwthread_call_within(run_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
+		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		return NULL;
+	}
 	return job.reply;
 }
 
-static void parameters_job(void *argument)
+bool stream_parse_parameters(const struct profile_info *info, const char *profile_name, const cJSON *values,
+			     uint32_t *parameters, struct api_error *error)
 {
-	struct job *job = argument;
-	const cJSON *values = cJSON_GetObjectItemCaseSensitive(job->request, "parameters"), *item;
-	const struct manifest_module *entry;
-	const struct profile_info *info = loaded_profile(&entry, job->error);
-	uint32_t updated[PROFILE_PARAMETER_MAX];
-	bool was_running;
+	const cJSON *item;
 
-	if (!info)
-		return;
-	load_parameters(info);
-	memcpy(updated, stream.parameters, sizeof(updated));
 	cJSON_ArrayForEach(item, values) {
 		const struct profile_parameter *parameter = NULL;
 		int64_t value;
@@ -341,26 +337,57 @@ static void parameters_job(void *argument)
 				parameter = &info->parameters[index];
 		}
 		if (!parameter) {
-			api_error_set(job->error, 400, "unknown_field", item->string, "%.40s is not a parameter of %s",
-				      item->string, entry->name);
-			return;
+			api_error_set(error, 400, "unknown_field", item->string, "%.40s is not a parameter of %s",
+				      item->string, profile_name);
+			return false;
 		}
-		if (!api_parse_integer(item, &value, job->error))
-			return;
+		if (!api_parse_integer(item, &value, error))
+			return false;
 		if (value < parameter->min || value > parameter->max) {
-			api_error_set(job->error, 400, "out_of_range", parameter->name, "%s must be %lld to %lld",
+			api_error_set(error, 400, "out_of_range", parameter->name, "%s must be %lld to %lld",
 				      parameter->name, (long long)parameter->min, (long long)parameter->max);
-			return;
+			return false;
 		}
-		updated[index - 1] = (uint32_t)value;
+		parameters[index - 1] = (uint32_t)value;
 	}
+	return true;
+}
+
+void stream_get_parameters(const struct profile_info *info, uint32_t *parameters)
+{
+	load_parameters(info);
+	memcpy(parameters, stream.parameters, sizeof(stream.parameters));
+}
+
+void stream_set_parameters(const struct profile_info *info, const uint32_t *parameters)
+{
+	memcpy(stream.parameters, parameters, sizeof(stream.parameters));
+	stream.parameters_known = true;
+	stream.parameters_module = info->module_id;
+}
+
+static void parameters_job(void *argument)
+{
+	struct job *job = argument;
+	const cJSON *values = cJSON_GetObjectItemCaseSensitive(job->request, "parameters");
+	const struct manifest_module *entry;
+	const struct profile_info *info = loaded_profile(&entry, job->error);
+	uint32_t updated[PROFILE_PARAMETER_MAX];
+	bool was_running;
+
+	if (!info)
+		return;
+	load_parameters(info);
+	memcpy(updated, stream.parameters, sizeof(updated));
+	if (!stream_parse_parameters(info, entry->name, values, updated, job->error))
+		return;
 
 	// the module samples its parameters when it starts, so a running stream ends and a new one begins
 	was_running = stream_pause("parameter_change");
 	memcpy(stream.parameters, updated, sizeof(updated));
 	for (int i = 0; i < info->parameter_count; i++)
 		hw_write_module_extension(info->parameters[i].extension_offset, stream.parameters[i]);
-	if (was_running && !start(job->error))
+	if (was_running && !stream_start(job->error))
 		return;
 	job->reply = cJSON_CreateObject();
 	cJSON_AddItemToObject(job->reply, "parameters", parameters_json(info));
@@ -382,6 +409,9 @@ cJSON *stream_parameters_update(const cJSON *request, struct api_error *error)
 		api_error_set(error, 400, "invalid_value", "parameters", "parameters must be an object");
 		return NULL;
 	}
-	hwthread_call(parameters_job, &job);
+	if (!hwthread_call_within(parameters_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
+		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		return NULL;
+	}
 	return job.reply;
 }

@@ -11,6 +11,7 @@
 #include "api_error.h"
 #include "cJSON.h"
 #include "manifest.h"
+#include "profiles.h"
 
 struct stream_view {
 	bool running;
@@ -42,5 +43,22 @@ cJSON *stream_parameters_update(const cJSON *request, struct api_error *error);
  */
 bool stream_pause(const char *reason);
 void stream_resume(void);
+
+/*
+ * Check the values of a request against a profile's parameter schema and write the accepted ones
+ * over parameters, which holds one value per schema entry; false with error filled in on a bad one
+ * Touches no hardware, so any thread may call it
+ */
+bool stream_parse_parameters(const struct profile_info *info, const char *profile_name, const cJSON *values,
+			     uint32_t *parameters, struct api_error *error);
+
+/* Hardware thread only: copy out the values the loaded module of this profile runs with */
+void stream_get_parameters(const struct profile_info *info, uint32_t *parameters);
+
+/* Hardware thread only: make these the values the next start of this profile's module writes */
+void stream_set_parameters(const struct profile_info *info, const uint32_t *parameters);
+
+/* Hardware thread only: start the loaded module's stream under a new epoch; false with error filled in */
+bool stream_start(struct api_error *error);
 
 #endif

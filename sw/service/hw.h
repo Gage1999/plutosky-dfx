@@ -28,6 +28,7 @@ struct hw_module_id {
 	unsigned module_id;
 	unsigned version_major, version_minor, version_patch;
 	unsigned abi_major, abi_minor;
+	uint32_t build_id;
 	unsigned frame_bytes;
 };
 
@@ -115,6 +116,30 @@ int hw_read_module_extension(uint32_t offset, uint32_t *value);
 
 /* Write one register of the loaded module's extension window; -ENODEV as for hw_read_module_id */
 int hw_write_module_extension(uint32_t offset, uint32_t value);
+
+/*
+ * Replacing the module in the partition; the stream must be stopped first
+ * -ENOTRECOVERABLE from either call: a failed load has left the kernel unable to load or remove
+ * a module until the board is reset
+ */
+
+/* Hold the module in reset and remove its register device; 0 also when no module was loaded */
+int hw_module_remove(void);
+
+/*
+ * Program the partition with the partial bitstream and add the module's register device from its overlay
+ * The module is left in reset. After any failure the partition's contents are unknown
+ */
+int hw_module_load(const char *partial_path, const char *overlay_path);
+
+/* Take the loaded module out of reset; -ENODEV when nothing answers with the module magic */
+int hw_module_release(void);
+
+/* Check the module's register path and run its built-in self-test; -EIO on a failure, -ETIMEDOUT if it never ends */
+int hw_module_self_test(void);
+
+/* Write a short text that locates the present moment in the kernel log, for an error report */
+void hw_log_reference(char *text, unsigned size);
 
 /*
  * Start the loaded module's stream: reset it, write the setup, arm the DMA, open both gates

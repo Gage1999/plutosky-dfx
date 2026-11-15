@@ -5,6 +5,11 @@
 #ifndef HWTHREAD_H
 #define HWTHREAD_H
 
+#include <stdbool.h>
+
+// how long a request may wait behind a module switch before it is answered busy
+#define HWTHREAD_QUEUE_LIMIT_MS 5000
+
 typedef void (*hw_job_fn)(void *argument);
 typedef int (*hw_poll_fn)(void);
 
@@ -19,5 +24,14 @@ void hwthread_stop(void);
 
 /* Run job(argument) on the hardware thread and return when it has finished; jobs run in arrival order */
 void hwthread_call(hw_job_fn job, void *argument);
+
+/*
+ * As hwthread_call, but give up if the job has not started within wait_ms: it is then taken out of
+ * the queue unrun and false is returned. A job that has started is always waited for
+ */
+bool hwthread_call_within(hw_job_fn job, void *argument, unsigned wait_ms);
+
+/* Queue job(argument) and return at once; argument must stay valid until the job has run */
+int hwthread_post(hw_job_fn job, void *argument);
 
 #endif

@@ -1,7 +1,7 @@
 /*
  * Board hardware layer: the static shell, build ID ROM and module window through UIO devices,
  * and the FPGA manager through sysfs
- * Radio access is in hw_board_radio.c
+ * Radio access is in hw_board_radio.c, the stream in hw_board_stream.c, module loads in hw_board_module.c
  */
 #include "hw.h"
 
@@ -248,6 +248,11 @@ int board_module_ready(void)
 	return 0;
 }
 
+const char *board_manager_dir(void)
+{
+	return board.manager_dir;
+}
+
 void board_sleep_ms(void)
 {
 	const struct timespec step = {.tv_nsec = 1000000};
@@ -351,6 +356,7 @@ int hw_read_module_id(struct hw_module_id *id)
 	id->version_patch = version & 0xFF;
 	id->abi_major = abi >> 8 & 0xFF;
 	id->abi_minor = abi & 0xFF;
+	id->build_id = board_reg_read(&board_module, RM_BUILD_ID);
 	id->frame_bytes = board_reg_read(&board_module, RM_FRAME_BYTES);
 	return 0;
 }

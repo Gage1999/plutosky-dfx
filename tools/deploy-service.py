@@ -139,7 +139,11 @@ def wait_until_up(url):
     while time.monotonic() < deadline:
         try:
             with urllib.request.urlopen(url + "/api/v1/status", timeout=2) as reply:
-                return json.loads(reply.read())
+                status = json.loads(reply.read())
+            # the service loads its default profile right after it starts
+            if status["dfx"]["state"] != "SWITCHING":
+                return status
+            time.sleep(0.1)
         except urllib.error.HTTPError as error:
             raise DeployFailed(f"the service answers status with HTTP {error.code}; see {LOG_FILE}") from error
         except (urllib.error.URLError, OSError, ValueError):
@@ -181,7 +185,12 @@ def main():
     module = status.get("module") or {}
     print(f"deploy: service {status['service']['build_id']} running on {HOST} at {url}: "
           f"static {status['firmware']['static_commit'][:8]}, "
-          f"module {module.get('profile') or 'none answering'}, {len(files)} files installed")
+          f"module {module.get('profile') or 'none answering'}, state {status['dfx']['state']}, "
+          f"{len(files)} files installed")
+    error = status["dfx"].get("last_error")
+    if error:
+        print(f"deploy: the default profile did not load: {error['stage']}: {error['message']}", file=sys.stderr)
+        return 1
     return 0
 
 

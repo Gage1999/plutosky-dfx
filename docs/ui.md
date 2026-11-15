@@ -21,6 +21,11 @@ modules.
 
 A banner is shown when `service.backend` is `mock`.
 
+A red banner is shown while the latest switch is a failed one, from
+`dfx.last_error`: the mode asked for, the failing stage, the reason, what
+is running now and the kernel log reference (UI-06).  It goes away after
+the next successful switch.
+
 ## Behavior
 
 - All state comes from the WebSocket: `hello` on connect, then `status` once

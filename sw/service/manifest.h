@@ -37,6 +37,7 @@ struct manifest {
 int manifest_load(const char *path, struct manifest *manifest, char *error, size_t error_size);
 
 const struct manifest_module *manifest_find_by_id(const struct manifest *manifest, unsigned module_id);
+const struct manifest_module *manifest_find_by_name(const struct manifest *manifest, const char *name);
 
 /* Read a whole text file into a malloc'd, NUL-terminated buffer; NULL if missing or over 1 MiB */
 char *read_text_file(const char *path);

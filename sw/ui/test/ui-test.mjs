@@ -35,7 +35,8 @@ async function spawnService() {
   const child = spawn(
     options.spawn,
     ['--dfx-manifest', options['dfx-manifest'], '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${options.port}`],
-    { stdio: 'ignore' },
+    // the second module load of this run fails: the first is the default profile, the second the test's mode request
+    { stdio: 'ignore', env: { ...process.env, PLUTOSKY_FAKE_FAULTS: 'load:2' } },
   );
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
@@ -95,7 +96,7 @@ async function run(base) {
 
   const mock = before.service.backend === 'mock';
   check(`the mock banner is ${mock ? 'shown' : 'hidden'} for backend ${before.service.backend}`,
-    (await page.locator('.banner').isVisible()) === mock);
+    (await page.locator('.banner:not(.error)').isVisible()) === mock);
 
   // status fields (SVC-07, UI-03)
   const expected = [
@@ -212,6 +213,22 @@ async function run(base) {
     check('the stream state and parameters are restored',
       status.module.parameters.frame_period_us === originalPeriod && (status.dfx.state === 'ACTIVE') === wasRunning,
       `${status.dfx.state}, period ${status.module.parameters.frame_period_us}`);
+  }
+
+  // a failed switch: only the mock this test starts itself has a fault to make one fail
+  if (options.spawn) {
+    const banner = page.locator('.banner.error');
+    check('no failure message is shown before a switch fails', !(await banner.isVisible()));
+    await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
+    await banner.waitFor();
+    const text = await banner.innerText();
+    check('a failed switch shows the stage, the reason and what is running now',
+      text.includes('null-v1 failed at APPLY_OVERLAY') && text.includes('was restored and is running'), text);
+    await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
+    check('the restored module is streaming again', (await getStatus()).dfx.state === 'ACTIVE');
+    await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
+    await banner.waitFor({ state: 'hidden' });
+    check('the message goes away after the next successful switch', true);
   }
 
   check('the page logged no errors', pageErrors.length === 0, pageErrors.join(' | '));

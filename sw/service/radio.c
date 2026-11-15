@@ -278,7 +278,10 @@ cJSON *radio_update(const cJSON *body, struct api_error *error)
 
 	if (!parse_request(body, &request, error))
 		return NULL;
-	hwthread_call(apply_and_resume, &job);
+	if (!hwthread_call_within(apply_and_resume, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
+		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		return NULL;
+	}
 	if (job.failed)
 		return NULL;
 	reply = cJSON_CreateObject();

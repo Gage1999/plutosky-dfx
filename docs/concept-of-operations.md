@@ -114,7 +114,8 @@ stateDiagram-v2
     BOOTING --> HUNG: no console output
     IDLE --> SWITCHING: mode request
     SWITCHING --> ACTIVE: new module verified
-    SWITCHING --> DEGRADED: failure, rollback done
+    SWITCHING --> ACTIVE: failure, prior module or null-v1 restored
+    SWITCHING --> DEGRADED: failure, nothing restored
     ACTIVE --> SWITCHING: mode request
     ACTIVE --> IDLE: stop
     DEGRADED --> SWITCHING: mode request
@@ -131,7 +132,7 @@ stateDiagram-v2
 | IDLE | service up, radio configurable, no stream | `null-v1` | status page, controls |
 | ACTIVE | a personality is loaded and streaming, or a capture is running | the selected module | live spectrum, audio or capture progress |
 | SWITCHING | DFX transaction in progress, streams gated | changing | switching indicator, buffers reset |
-| DEGRADED | last switch failed; `null-v1` or the prior module is loaded | known good module | failing stage and log reference |
+| DEGRADED | last switch failed and no module could be restored | static shell, partition held in reset | failing stage and log reference |
 | HUNG | PS stalled, no network or console | any | board absent |
 
 `null-v1` is the initial module in the boot bitstream.  It does nothing except
@@ -203,18 +204,19 @@ stateDiagram-v2
 
     SWITCHING --> RUNNING: new stream epoch
     SWITCHING --> ROLLBACK: any failure
-    ROLLBACK --> DEGRADED: null-v1 or previous RM loaded
+    ROLLBACK --> RUNNING: previous RM or null-v1 restored, new stream epoch
+    ROLLBACK --> DEGRADED: nothing restored
 ```
 
-1. Reject a request while a capture or transition is active.
+1. Reject a request while a capture or transition is active, and one whose
+   partial image or overlay does not match its hash in the manifest.  Nothing
+   has been touched at that point, so a running stream keeps running.
 2. Close the static ingress gate and ask the RM to quiesce, with a short
    explicit timeout.  Mark the current WebSocket stream discontinuous.
 3. Stop the affected DMA stream and remove the old RM's device tree overlay
    and driver before programming the new partial bitstream.
-4. Check the partial image and overlay hashes against the manifest, and
-   refuse a mismatch before anything is programmed.  Load only the allow-listed
-   image through the Linux FPGA manager over PCAP, then apply the matching
-   overlay when the RM needs a driver node.  The manager's `flags` must read
+4. Load only the allow-listed image through the Linux FPGA manager over
+   PCAP, then apply the matching overlay when the RM needs a driver node.  The manager's `flags` must read
    1 before the load and go back to 0 after it; see "Partial loads need the
    manager's `flags` set" in `hardware-design.md`.
 5. Read module ID and ABI version from the fixed identity register and compare
@@ -222,8 +224,10 @@ stateDiagram-v2
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
    stream epoch to clients.
 7. On any failure, gate the stream, report the failing stage and kernel log
-   reference, and load `null-v1` or the prior known-good module.  Never leave
-   DMA running against an unknown PL configuration.
+   reference, and restore the module that ran before with the parameters
+   it had, or `null-v1` when that fails.  Restart the stream of the restored
+   module under a new epoch.  Never leave DMA running against an unknown PL
+   configuration.
 
 Rules that hold at every step:
 
@@ -275,10 +279,10 @@ the laptop's.
 | Item | Detail |
 |---|---|
 | Trigger | any failure in the S3 sequence |
-| System response | gate streams, roll back to `null-v1` or the prior module, enter DEGRADED |
-| Operator sees | the failing stage and a kernel log reference |
+| System response | gate streams, restore the prior module with its parameters, or `null-v1` when that fails, and restart the stream |
+| Operator sees | a message with the mode asked for, the failing stage, the reason, a kernel log reference and what is running now |
 | Operator action | retry the switch, pick another mode, or report the log |
-| If rollback also fails | the board may be unreachable: power cycle restores the boot design |
+| If nothing can be restored | DEGRADED with no module loaded; a mode request may recover, otherwise a power cycle restores the boot design |
 
 ### S8: recover a hung board
 

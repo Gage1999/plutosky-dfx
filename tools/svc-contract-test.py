@@ -6,22 +6,26 @@ Usage: svc-contract-test.py --url <base-url>
 
 With --url the service is already running, on the board or the build host.
 The radio checks change the receive settings and put back the ones they found.
-The stream checks start and stop the module's stream and leave it stopped.
-A board that has had no module loaded since boot reports none, and the module
-checks are then skipped unless --require-module is given.
+The stream and mode checks stop, start and reload the module; they end with
+null-v1 loaded and its stream running with default parameters.
 With --spawn the script starts the binary on a free local port, tests it and
-stops it. Prints pass or fail per check.
+stops it, then starts it again once per injected fault to test refusal and
+rollback, which only the fake hardware layer can provoke. Prints pass or fail
+per check.
 Exit status: 0 all checks passed, 1 a check failed, 2 the service was not reachable.
 """
 
 import argparse
 import base64
 import json
+import contextlib
 import os
+import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -36,6 +40,15 @@ FREQUENCY_TOLERANCE_HZ = 100
 # a bandwidth the fake driver is told to refuse, for the restore path; only used with --spawn
 FAKE_REJECTED_BANDWIDTH_HZ = 3141592
 FAKE_REJECT_VARIABLE = "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
+FAKE_FAULTS_VARIABLE = "PLUTOSKY_FAKE_FAULTS"
+FAKE_LOAD_MS_VARIABLE = "PLUTOSKY_FAKE_LOAD_MS"
+FAKE_STATIC_VARIABLE = "PLUTOSKY_FAKE_STATIC_COMMIT"
+# long enough that requests sent right after a mode request land inside the switch
+FAKE_LOAD_MS = 400
+SWITCH_STAGES = ["STOP_INGRESS", "DRAIN", "QUIESCED", "LOAD_RM", "APPLY_OVERLAY", "PROBE_AND_SELF_TEST", "CONFIGURE"]
+SWITCH_TIMEOUT = 15
+# the service's limit for a request queued behind a switch
+QUEUE_LIMIT_SECONDS = 5
 
 DFX_STATES = {"IDLE", "ACTIVE", "SWITCHING", "DEGRADED"}
 COUNTERS = [
@@ -46,7 +59,7 @@ COUNTERS = [
 RADIO_NUMBERS = ["center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz", "gain_db"]
 # endpoints of later steps: move each to its own checks when it is implemented
 NOT_YET = [
-    ("POST", "/api/v1/mode"), ("POST", "/api/v1/captures"), ("GET", "/api/v1/captures/1"),
+    ("POST", "/api/v1/captures"), ("GET", "/api/v1/captures/1"),
     ("DELETE", "/api/v1/captures/1"),
 ]
 
@@ -554,6 +567,10 @@ def check_stream(checker, base, memory_kb):
         return
     idle_epoch = reply["stream_epoch"]
     check_stream_errors(checker, base)
+    # WebSocket clients that are not this test's, such as an open UI page; client counts are relative to them
+    others = get_status(base).get("counters", {}).get("ws_clients", 0)
+    if others:
+        print(f"note  {others} other WebSocket client(s) connected; client counts are checked relative to that")
 
     try:
         client = WebSocket(base)
@@ -593,7 +610,7 @@ def check_stream(checker, base, memory_kb):
     checker.check("status: ACTIVE, the same epoch, frames counted while the stream runs",
                   body.get("dfx", {}).get("state") == "ACTIVE" and body["dfx"].get("stream_epoch") == epoch
                   and body.get("counters", {}).get("output_frames", 0) > 0
-                  and body["counters"].get("ws_frames_sent", 0) >= 5 and body["counters"].get("ws_clients") == 1,
+                  and body["counters"].get("ws_frames_sent", 0) >= 5 and body["counters"].get("ws_clients") == others + 1,
                   f"dfx {body.get('dfx')}, counters {body.get('counters')}")
     event = client.next_event("status") or {}
     checker.check("ws: periodic status event carries dfx, radio, counters and fpga_manager",
@@ -657,7 +674,7 @@ def check_stream(checker, base, memory_kb):
 
     extra = []
     try:
-        while len(extra) < WS_CLIENT_LIMIT - 1:
+        while len(extra) < WS_CLIENT_LIMIT - 1 - others:
             extra.append(WebSocket(base))
         try:
             WebSocket(base).close()
@@ -681,11 +698,11 @@ def check_stream(checker, base, memory_kb):
     client.close()
     put_json(base, "/api/v1/mode/parameters", {"parameters": NULL_V1_DEFAULTS})
     deadline = time.monotonic() + EVENT_TIMEOUT
-    while time.monotonic() < deadline and get_status(base).get("counters", {}).get("ws_clients") != 0:
+    while time.monotonic() < deadline and get_status(base).get("counters", {}).get("ws_clients") != others:
         time.sleep(0.2)
     body = get_status(base)
     checker.check("status: no clients left, stream IDLE, default parameters back",
-                  body.get("counters", {}).get("ws_clients") == 0 and body.get("dfx", {}).get("state") == "IDLE"
+                  body.get("counters", {}).get("ws_clients") == others and body.get("dfx", {}).get("state") == "IDLE"
                   and (body.get("module") or {}).get("parameters") == NULL_V1_DEFAULTS,
                   f"counters {body.get('counters')}, dfx {body.get('dfx')}")
 
@@ -731,6 +748,143 @@ def check_stalled_client(checker, base, client, memory_kb):
     stalled.close()
     put_json(base, "/api/v1/mode/parameters", {"parameters": NULL_V1_DEFAULTS})
     client.next_event("epoch")
+
+
+def wait_settled(base, timeout=SWITCH_TIMEOUT):
+    """Wait until no switch is running; returns the status body, or {} if one still is."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        body = get_status(base)
+        if body.get("dfx", {}).get("state") not in (None, "SWITCHING"):
+            return body
+        time.sleep(0.05)
+    return {}
+
+
+def post_mode(base, body):
+    status, _, payload = request(base, "POST", "/api/v1/mode", body)
+    return status, parse(payload)
+
+
+def collect_transition(client, transition_id, timeout=SWITCH_TIMEOUT):
+    """Read WebSocket events until the given transition ends; returns (stages, final event, other events)."""
+    stages, others = [], []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        message = client.receive(deadline - time.monotonic())
+        if message is None or message[0] == "close":
+            break
+        if message[0] != "text":
+            continue
+        event = parse(message[1]) or {}
+        if event.get("type") != "transition" or event.get("transition_id") != transition_id:
+            others.append(event)
+        elif "outcome" in event:
+            return stages, event, others
+        else:
+            stages.append(event.get("stage"))
+    return stages, None, others
+
+
+def check_mode_errors(checker, base):
+    for name, body, status, code, field in (
+            ("mode: an empty request", {}, 400, "invalid_value", "profile"),
+            ("mode: an unknown field", {"profile": "null-v1", "partial": "/tmp/x.bit"}, 400, "unknown_field", "partial"),
+            ("mode: a profile that is not in the manifest", {"profile": "no-such-mode"}, 404, "not_found", "profile"),
+            ("mode: a path as the profile name", {"profile": "../null_v1"}, 404, "not_found", "profile"),
+            ("mode: a parameter outside the profile's schema", {"profile": "null-v1", "parameters": {"payload_words": 9000}},
+             400, "out_of_range", "payload_words"),
+            ("mode: a parameter the profile does not have", {"profile": "null-v1", "parameters": {"bogus": 1}},
+             400, "unknown_field", "bogus")):
+        before = get_status(base)
+        got, reply = post_mode(base, body)
+        error = reply.get("error", {}) if isinstance(reply, dict) else {}
+        after = get_status(base)
+        checker.check(f"{name} gives {status} {code}, nothing changed",
+                      got == status and error.get("code") == code and error.get("field") == field
+                      and before.get("dfx") == after.get("dfx"), f"got {got} {error}")
+
+
+def check_mode(checker, base, timing_strict):
+    """POST /api/v1/mode: refusals, a switch with its events, and requests made during a switch."""
+    check_mode_errors(checker, base)
+    put_json(base, "/api/v1/stream", {"run": True})
+    before = wait_settled(base)
+    try:
+        client = WebSocket(base)
+    except (WebSocketRefused, OSError) as error:
+        checker.check("mode: a WebSocket client can connect", False, repr(error))
+        return
+    client.next_event("hello")
+
+    status, reply = post_mode(base, {"profile": "null-v1", "parameters": {"frame_period_us": 50000}})
+    transition = reply.get("transition_id") if isinstance(reply, dict) else None
+    if not checker.check("mode: a request is accepted with 202, SWITCHING and the next transition ID",
+                         status == 202 and reply.get("state") == "SWITCHING"
+                         and transition == before["dfx"]["transition_id"] + 1, f"got {status} {reply}"):
+        client.close()
+        return
+    # sent while the switch runs: a second mode request, a status read and a stream request
+    second_status, second = post_mode(base, {"profile": "null-v1"})
+    began = time.monotonic()
+    during = get_status(base)
+    status_seconds = time.monotonic() - began
+    in_switch = during.get("dfx", {}).get("state") == "SWITCHING"
+    queued_status, queued = put_json(base, "/api/v1/stream", {"run": True})
+    after_queued = get_status(base)
+    if in_switch or timing_strict:
+        checker.check("mode: a second request during the switch is refused with 409 busy (DFX-02)",
+                      second_status == 409 and second.get("error", {}).get("code") == "busy", f"got {second_status} {second}")
+        checker.check("mode: status is answered at once during the switch, with no module and a stage",
+                      in_switch and status_seconds < 0.3 and during.get("module") is None
+                      and during["dfx"].get("stage") in SWITCH_STAGES and during["dfx"].get("transition_id") == transition,
+                      f"{status_seconds:.2f} s, dfx {during.get('dfx')}")
+        checker.check("mode: a stream request during the switch waits and is answered after it",
+                      queued_status == 200 and queued.get("state") == "ACTIVE"
+                      and after_queued.get("dfx", {}).get("state") == "ACTIVE", f"got {queued_status} {queued}")
+    else:
+        checker.skip("mode: requests during the switch", "the switch had ended before they were sent")
+
+    stages, final, others = collect_transition(client, transition)
+    checker.check("ws: transition events name every stage in order", stages == SWITCH_STAGES, f"got {stages}")
+    checker.check("ws: the transition ends with outcome ok in ACTIVE",
+                  isinstance(final, dict) and final.get("outcome") == "ok" and final.get("state") == "ACTIVE"
+                  and final.get("stage") is None, f"got {final}")
+    ends = [event for event in others if event.get("type") == "stream_end"]
+    # a client that connects while a stream runs is first sent that stream's epoch event, which is not news here
+    epochs = [event for event in others if event.get("type") == "epoch"
+              and event.get("stream_epoch") != before["dfx"]["stream_epoch"]]
+    checker.check("ws: the old stream ends with reason switch and a new epoch follows (DFX-08)",
+                  len(ends) == 1 and ends[0].get("reason") == "switch"
+                  and ends[0].get("stream_epoch") == before["dfx"]["stream_epoch"] and len(epochs) == 1
+                  and epochs[0].get("stream_epoch") == before["dfx"]["stream_epoch"] + 1
+                  and epochs[0].get("parameters") == {**NULL_V1_DEFAULTS, "frame_period_us": 50000},
+                  f"ends {ends}, epochs {epochs}")
+    after = wait_settled(base)
+    module = after.get("module") or {}
+    checker.check("status after the switch: ACTIVE, module verified, parameters from the request, no error (DFX-15)",
+                  after.get("dfx", {}).get("state") == "ACTIVE" and after["dfx"].get("transition_id") == transition
+                  and after["dfx"].get("stage") is None and after["dfx"].get("last_error") == before["dfx"].get("last_error")
+                  and module.get("profile") == "null-v1"
+                  and module.get("parameters") == {**NULL_V1_DEFAULTS, "frame_period_us": 50000}
+                  and after["counters"]["switch_failures"] == before["counters"]["switch_failures"],
+                  f"dfx {after.get('dfx')}, module {module}")
+    epoch = after.get("dfx", {}).get("stream_epoch")
+    frames = client.frames(count=5, epoch=epoch)
+    problems = frame_problems(frames, epoch, module.get("frame_bytes", 0))
+    checker.check("ws: frames of the new epoch arrive from the reloaded module",
+                  len(frames) == 5 and not problems, f"{len(frames)} frames; " + "; ".join(problems))
+
+    # a client with no WebSocket follows the switch by polling status; also puts the default parameters back
+    status, reply = post_mode(base, {"profile": "null-v1"})
+    transition = reply.get("transition_id") if isinstance(reply, dict) else None
+    after = wait_settled(base)
+    checker.check("mode: a switch with no parameters starts the module with its defaults",
+                  status == 202 and after.get("dfx", {}).get("state") == "ACTIVE"
+                  and after["dfx"].get("transition_id") == transition
+                  and (after.get("module") or {}).get("parameters") == NULL_V1_DEFAULTS
+                  and after["dfx"].get("stream_epoch") == epoch + 1, f"got {status}, dfx {after.get('dfx')}")
+    client.close()
 
 
 def check_profiles(checker, base, status_body):
@@ -787,6 +941,7 @@ def check_static_files(checker, base):
 
 def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
     checker = Checker()
+    checker.check("the default profile finished loading after the service started", bool(wait_settled(base)))
     status_body = check_status(checker, base, require_module)
     check_profiles(checker, base, status_body)
     if status_body:
@@ -803,6 +958,230 @@ def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
         check_error(checker, base, method, path, 501, "not_implemented")
     if expect_ui:
         check_static_files(checker, base)
+    if status_body and status_body.get("module"):
+        check_mode(checker, base, fake_faults)
+    else:
+        checker.skip("mode checks", "no module is answering")
+    return checker.failures
+
+
+PRIOR_PARAMETERS = {"frame_period_us": 50000, "payload_words": 64}
+
+
+def failed_switch(checker, base, name, stage, code, restored, parameters):
+    """Request a switch that an injected fault makes fail; check what is running afterwards.
+
+    restored is the profile expected to run after the rollback with the given parameters, or None for no module.
+    """
+    put_json(base, "/api/v1/mode/parameters", {"parameters": PRIOR_PARAMETERS})
+    before = wait_settled(base)
+    client = WebSocket(base)
+    client.next_event("hello")
+    status, reply = post_mode(base, {"profile": "null-v1"})
+    transition = reply.get("transition_id") if isinstance(reply, dict) else None
+    stages, final, others = collect_transition(client, transition)
+    after = wait_settled(base)
+    error = after.get("dfx", {}).get("last_error") or {}
+    state = "ACTIVE" if restored else "DEGRADED"
+    expected_stages = SWITCH_STAGES[:SWITCH_STAGES.index(stage) + 1] + ["ROLLBACK"]
+    checker.check(f"{name}: the switch stops at {stage}, rolls back and ends {state} (DFX-09)",
+                  status == 202 and stages == expected_stages and isinstance(final, dict)
+                  and final.get("outcome") == "rolled_back" and final.get("state") == state
+                  and final.get("error", {}).get("stage") == stage and final["error"].get("code") == code
+                  and final["error"].get("restored") == restored, f"stages {stages}, final {final}")
+    checker.check(f"{name}: status reports the stage, the profile asked for, a log reference and one more failure",
+                  after.get("dfx", {}).get("state") == state and error.get("transition_id") == transition
+                  and error.get("stage") == stage and error.get("code") == code and error.get("profile") == "null-v1"
+                  and error.get("restored") == restored
+                  and isinstance(error.get("message"), str) and isinstance(error.get("log_reference"), str)
+                  and after["counters"]["switch_failures"] == before["counters"]["switch_failures"] + 1,
+                  f"dfx {after.get('dfx')}")
+    module = after.get("module") or {}
+    if restored:
+        epoch = after["dfx"].get("stream_epoch")
+        epochs = [event for event in others if event.get("type") == "epoch" and event.get("stream_epoch") == epoch]
+        frames = client.frames(count=3, epoch=epoch)
+        checker.check(f"{name}: {restored} is restored and streams again under a new epoch",
+                      module.get("profile") == restored and module.get("parameters") == parameters
+                      and epoch == before["dfx"]["stream_epoch"] + 1 and len(epochs) == 1 and len(frames) == 3
+                      and not frame_problems(frames, epoch, module.get("frame_bytes", 0)),
+                      f"module {module}, epoch {epoch}, {len(frames)} frames")
+    else:
+        status, reply = put_json(base, "/api/v1/stream", {"run": True})
+        checker.check(f"{name}: no module is loaded and no stream can be started (DFX-10)",
+                      after.get("module") is None and after["dfx"].get("stream_epoch") == before["dfx"]["stream_epoch"]
+                      and status == 409 and reply.get("error", {}).get("code") == "wrong_state",
+                      f"module {after.get('module')}, got {status} {reply}")
+    client.close()
+    return after
+
+
+def check_fault_recovers(checker, base, name, stage, code):
+    """The module that ran before comes back with the parameters it had, and a later request still works."""
+    after = failed_switch(checker, base, name, stage, code, "null-v1", PRIOR_PARAMETERS)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    recovered = wait_settled(base)
+    checker.check(f"{name}: the next mode request succeeds and keeps the error on record",
+                  status == 202 and recovered.get("dfx", {}).get("state") == "ACTIVE"
+                  and recovered["dfx"].get("last_error") == after["dfx"].get("last_error")
+                  and (recovered.get("module") or {}).get("parameters") == NULL_V1_DEFAULTS,
+                  f"got {status}, dfx {recovered.get('dfx')}")
+
+
+def check_fallback(checker, base):
+    """The previous module cannot be restored either, so null-v1 starts with its defaults."""
+    after = failed_switch(checker, base, "a failed load and a failed restore", "APPLY_OVERLAY", "load_failed",
+                          "null-v1", NULL_V1_DEFAULTS)
+    message = (after.get("dfx", {}).get("last_error") or {}).get("message", "")
+    checker.check("a failed load and a failed restore: the message names both failures",
+                  "restoring null-v1 failed" in message, message)
+
+
+def check_nothing_restored(checker, base):
+    failed_switch(checker, base, "three failed loads", "APPLY_OVERLAY", "load_failed", None, None)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    recovered = wait_settled(base)
+    checker.check("three failed loads: a later mode request leaves DEGRADED",
+                  status == 202 and recovered.get("dfx", {}).get("state") == "ACTIVE", f"dfx {recovered.get('dfx')}")
+
+
+def check_stuck_load(checker, base):
+    name = "a load the kernel cannot undo"
+    failed_switch(checker, base, name, "APPLY_OVERLAY", "load_failed", None, None)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    again = wait_settled(base)
+    error = again.get("dfx", {}).get("last_error") or {}
+    checker.check(f"{name}: a further request fails at LOAD_RM and says the board must be reset",
+                  status == 202 and again.get("dfx", {}).get("state") == "DEGRADED" and error.get("stage") == "LOAD_RM"
+                  and "reset" in error.get("message", "") and again.get("module") is None, f"dfx {again.get('dfx')}")
+
+
+def check_quiesce_timeout(checker, base):
+    before = wait_settled(base)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    after = wait_settled(base)
+    checker.check("a module that will not go idle: the switch still completes and the timeout is counted (DFX-03)",
+                  status == 202 and after.get("dfx", {}).get("state") == "ACTIVE"
+                  and after["counters"]["recoverable_errors"] == before["counters"]["recoverable_errors"] + 1,
+                  f"dfx {after.get('dfx')}, recoverable_errors {after.get('counters', {}).get('recoverable_errors')}")
+
+
+def check_default_fails(checker, base):
+    body = wait_settled(base)
+    error = body.get("dfx", {}).get("last_error") or {}
+    checker.check("the default profile fails to load at start: null-v1 is started by the rollback, error reported",
+                  body.get("dfx", {}).get("state") == "ACTIVE" and error.get("stage") == "APPLY_OVERLAY"
+                  and error.get("restored") == "null-v1" and (body.get("module") or {}).get("profile") == "null-v1"
+                  and body["counters"]["switch_failures"] == 1, f"dfx {body.get('dfx')}, module {body.get('module')}")
+
+
+def check_queue_limit(checker, base):
+    before = wait_settled(base)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    began = time.monotonic()
+    queued_status, queued = put_json(base, "/api/v1/stream", {"run": False})
+    waited = time.monotonic() - began
+    after = wait_settled(base)
+    checker.check("a request queued behind a slow switch is dropped after 5 s with 409 busy, unapplied",
+                  status == 202 and queued_status == 409 and queued.get("error", {}).get("code") == "busy"
+                  and QUEUE_LIMIT_SECONDS - 0.5 <= waited <= QUEUE_LIMIT_SECONDS + 1.0
+                  and after.get("dfx", {}).get("state") == "ACTIVE"
+                  and after["dfx"]["stream_epoch"] == before["dfx"]["stream_epoch"] + 1,
+                  f"got {queued_status} {queued} after {waited:.1f} s, dfx {after.get('dfx')}")
+
+
+def check_wrong_static(checker, base):
+    body = wait_settled(base)
+    profiles = (parse(request(base, "GET", "/api/v1/profiles")[2]) or {}).get("profiles", [])
+    status, reply = post_mode(base, {"profile": "null-v1"})
+    after = get_status(base)
+    checker.check("modules built for another static design are never loaded (DFX-06)",
+                  body.get("firmware", {}).get("manifest_static_match") is False and body.get("module") is None
+                  and body["dfx"].get("state") == "DEGRADED" and all(not profile["loadable"] for profile in profiles)
+                  and status == 409 and reply.get("error", {}).get("code") == "wrong_state"
+                  and after["dfx"] == body["dfx"], f"got {status} {reply}, dfx {body.get('dfx')}")
+
+
+def check_corrupt_partial(checker, base, partial):
+    """Corrupt the partial bitstream of a running service, then ask for it (DFX-07)."""
+    put_json(base, "/api/v1/stream", {"run": True})
+    before = wait_settled(base)
+    with open(partial, "r+b") as image:
+        image.seek(16)
+        byte = image.read(1)
+        image.seek(16)
+        image.write(bytes([byte[0] ^ 0xFF]))
+    status, reply = post_mode(base, {"profile": "null-v1"})
+    time.sleep(0.3)
+    after = get_status(base)
+    checker.check("a partial bitstream that does not match its manifest hash is refused, nothing is touched (DFX-07)",
+                  status == 409 and reply.get("error", {}).get("code") == "wrong_state"
+                  and "hash" in reply["error"].get("message", "") and after["dfx"] == before["dfx"]
+                  and after["dfx"].get("state") == "ACTIVE" and after.get("module") == before.get("module"),
+                  f"got {status} {reply}, dfx {after.get('dfx')}")
+
+
+@contextlib.contextmanager
+def spawned(binary, manifest, extra_arguments=(), environment=None):
+    """Run the service on a free local port; yields (base URL, process), then stops it."""
+    listen = f"127.0.0.1:{free_port()}"
+    command = [binary, "--dfx-manifest", manifest, "--listen", listen, *extra_arguments]
+    # the sanitizer keeps freed memory back for a while by default, which would hide a flat memory use
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL if environment else None,
+                               stderr=subprocess.DEVNULL if environment else None,
+                               env={**os.environ, "ASAN_OPTIONS": "quarantine_size_mb=0",
+                                    FAKE_REJECT_VARIABLE: str(FAKE_REJECTED_BANDWIDTH_HZ),
+                                    FAKE_LOAD_MS_VARIABLE: str(FAKE_LOAD_MS), **(environment or {})})
+    base = f"http://{listen}"
+    try:
+        yield (base if wait_until_up(base, process) else None), process
+    finally:
+        process.terminate()
+        process.exit_status = process.wait(timeout=10)
+
+
+def run_fault_checks(binary, manifest):
+    """Start the service once per injected fault; returns the number of failed checks."""
+    checker = Checker()
+    # fault numbers count calls since the service started, and the default profile's load is the first
+    scenarios = [
+        ("load:2", lambda base: check_fault_recovers(checker, base, "a failed load", "APPLY_OVERLAY", "load_failed")),
+        ("remove:2", lambda base: check_fault_recovers(checker, base, "a module that cannot be removed",
+                                                         "LOAD_RM", "remove_failed")),
+        ("identity:2", lambda base: check_fault_recovers(checker, base, "a module with the wrong build ID",
+                                                           "PROBE_AND_SELF_TEST", "identity_mismatch")),
+        ("self_test:2", lambda base: check_fault_recovers(checker, base, "a failed self-test",
+                                                            "PROBE_AND_SELF_TEST", "self_test_failed")),
+        # the stream starts once with the default profile and once when the test sets its parameters
+        ("start:3", lambda base: check_fault_recovers(checker, base, "a module that refuses its configuration",
+                                                        "CONFIGURE", "configure_failed")),
+        ("load:2,load:3", lambda base: check_fallback(checker, base)),
+        ("load:2,load:3,load:4", lambda base: check_nothing_restored(checker, base)),
+        ("stuck_load:2", lambda base: check_stuck_load(checker, base)),
+        ("quiesce:1", lambda base: check_quiesce_timeout(checker, base)),
+        ("load:1", lambda base: check_default_fails(checker, base)),
+        ("slow_load:2", lambda base: check_queue_limit(checker, base)),
+    ]
+    stops = []
+    for faults, scenario in scenarios:
+        with spawned(binary, manifest, environment={FAKE_FAULTS_VARIABLE: faults}) as (base, process):
+            if checker.check(f"the service starts with fault {faults}", base is not None):
+                scenario(base)
+        stops.append(process.exit_status)
+    with spawned(binary, manifest, environment={FAKE_STATIC_VARIABLE: "f" * 40}) as (base, process):
+        if checker.check("the service starts on a different static design", base is not None):
+            check_wrong_static(checker, base)
+    stops.append(process.exit_status)
+    with tempfile.TemporaryDirectory() as copy:
+        shutil.copytree(os.path.dirname(os.path.abspath(manifest)), copy, dirs_exist_ok=True)
+        copied = os.path.join(copy, os.path.basename(manifest))
+        with open(copied) as text:
+            partial = os.path.join(copy, json.load(text)["modules"]["null_v1"]["partial"])
+        with spawned(binary, copied, environment={FAKE_FAULTS_VARIABLE: ""}) as (base, process):
+            if checker.check("the service starts on a copy of the module files", base is not None):
+                check_corrupt_partial(checker, base, partial)
+        stops.append(process.exit_status)
+    checker.check("every fault run of the service stopped cleanly", all(code == 0 for code in stops), f"exit {stops}")
     return checker.failures
 
 
@@ -856,29 +1235,19 @@ def main():
     else:
         if not arguments.dfx_manifest:
             parser.error("--spawn needs --dfx-manifest")
-        listen = f"127.0.0.1:{free_port()}"
-        command = [arguments.spawn, "--dfx-manifest", arguments.dfx_manifest, "--listen", listen]
-        if arguments.ui_dir:
-            command += ["--ui-dir", arguments.ui_dir]
-        # the sanitizer keeps freed memory back for a while by default, which would hide a flat memory use
-        environment = {**os.environ, FAKE_REJECT_VARIABLE: str(FAKE_REJECTED_BANDWIDTH_HZ),
-                       "ASAN_OPTIONS": "quarantine_size_mb=0"}
-        process = subprocess.Popen(command, env=environment)
-        try:
-            base = f"http://{listen}"
-            if not wait_until_up(base, process):
+        extra = ["--ui-dir", arguments.ui_dir] if arguments.ui_dir else []
+        with spawned(arguments.spawn, arguments.dfx_manifest, extra) as (base, process):
+            if base is None:
                 print("svc-contract-test: the service did not start", file=sys.stderr)
                 return 2
             failures = run_checks(base, bool(arguments.ui_dir), True, True, lambda: resident_kb(process.pid))
-        finally:
-            process.terminate()
-            exit_code = process.wait(timeout=10)
         # a sanitizer report makes the service exit non-zero, so a clean stop is part of the test
-        if exit_code != 0:
-            print(f"FAIL  the service stopped cleanly: exit status {exit_code}")
+        if process.exit_status != 0:
+            print(f"FAIL  the service stopped cleanly: exit status {process.exit_status}")
             failures += 1
         else:
             print("pass  the service stopped cleanly")
+        failures += run_fault_checks(arguments.spawn, arguments.dfx_manifest)
 
     print(f"svc-contract-test: {'all checks passed' if failures == 0 else f'{failures} check(s) failed'}")
     return 1 if failures else 0

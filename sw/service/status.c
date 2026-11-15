@@ -5,6 +5,7 @@
 #include "status.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 
 #include "hw.h"
 #include "hwthread.h"
+#include "mode.h"
 #include "profiles.h"
 #include "radio.h"
 #include "stream.h"
@@ -36,11 +38,17 @@ struct snapshot {
 
 static struct service_config config;
 static struct timespec start_time;
+// the last snapshot read, repeated while a module switch holds the hardware thread
+static pthread_mutex_t cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct snapshot cached;
+
+static void collect_snapshot(void *argument);
 
 void status_init(const struct service_config *service_config)
 {
 	config = *service_config;
 	clock_gettime(CLOCK_MONOTONIC, &start_time);
+	hwthread_call(collect_snapshot, &cached);
 }
 
 static void collect_snapshot(void *argument)
@@ -74,18 +82,25 @@ static void collect_snapshot(void *argument)
 	snapshot->result = result;
 }
 
-static void collect_static_id(void *argument)
+/*
+ * Read the hardware state, or during a module switch repeat the last state read with no module:
+ * the switch holds the hardware thread, and the partition must not be touched while it is replaced
+ */
+static void take_snapshot(struct snapshot *snapshot, const struct mode_view *mode)
 {
-	struct hw_static_id *id = argument;
-
-	if (hw_read_static_id(id) != 0)
-		memset(id, 0, sizeof(*id));
-}
-
-static bool static_matches(const struct hw_static_id *booted)
-{
-	return strcmp(booted->commit, config.manifest->static_commit) == 0 &&
-	       booted->clean == config.manifest->static_clean;
+	if (mode->switching) {
+		pthread_mutex_lock(&cache_lock);
+		*snapshot = cached;
+		pthread_mutex_unlock(&cache_lock);
+		snapshot->module_present = false;
+		return;
+	}
+	hwthread_call(collect_snapshot, snapshot);
+	if (snapshot->result == 0) {
+		pthread_mutex_lock(&cache_lock);
+		cached = *snapshot;
+		pthread_mutex_unlock(&cache_lock);
+	}
 }
 
 static bool module_files_readable(const struct manifest_module *module)
@@ -187,7 +202,29 @@ static cJSON *module_json(const struct snapshot *snapshot)
 	return object;
 }
 
-static cJSON *counters_json(const struct hw_counters *counters, const struct stream_view *stream)
+/* The latest failed transition, or JSON null when none has failed */
+static cJSON *last_error_json(const struct mode_view *mode)
+{
+	cJSON *object;
+
+	if (!mode->has_error)
+		return cJSON_CreateNull();
+	object = cJSON_CreateObject();
+	cJSON_AddNumberToObject(object, "transition_id", mode->last_error.transition_id);
+	cJSON_AddStringToObject(object, "stage", mode->last_error.stage);
+	cJSON_AddStringToObject(object, "code", mode->last_error.code);
+	cJSON_AddStringToObject(object, "message", mode->last_error.message);
+	cJSON_AddStringToObject(object, "log_reference", mode->last_error.log_reference);
+	cJSON_AddStringToObject(object, "profile", mode->last_error.profile);
+	if (mode->last_error.restored[0])
+		cJSON_AddStringToObject(object, "restored", mode->last_error.restored);
+	else
+		cJSON_AddNullToObject(object, "restored");
+	return object;
+}
+
+static cJSON *counters_json(const struct hw_counters *counters, const struct stream_view *stream,
+			    const struct mode_view *mode)
 {
 	cJSON *object = cJSON_CreateObject();
 	struct ws_counters sockets;
@@ -201,7 +238,7 @@ static cJSON *counters_json(const struct hw_counters *counters, const struct str
 	cJSON_AddNumberToObject(object, "overruns", (double)counters->overruns);
 	cJSON_AddNumberToObject(object, "dma_errors", (double)stream->dma_errors);
 	cJSON_AddNumberToObject(object, "framing_errors", (double)counters->framing_errors);
-	cJSON_AddNumberToObject(object, "switch_failures", 0);
+	cJSON_AddNumberToObject(object, "switch_failures", (double)mode->switch_failures);
 	cJSON_AddNumberToObject(object, "recoverable_errors", (double)stream->recoverable_errors);
 	cJSON_AddNumberToObject(object, "ws_clients", sockets.clients);
 	cJSON_AddNumberToObject(object, "ws_frames_sent", (double)sockets.frames_sent);
@@ -213,10 +250,12 @@ cJSON *status_build(void)
 {
 	struct snapshot snapshot = {0};
 	struct stream_view stream;
+	struct mode_view mode;
 	struct timespec now;
 	cJSON *root, *service, *firmware, *dfx, *fpga_manager;
 
-	hwthread_call(collect_snapshot, &snapshot);
+	mode_get_view(&mode);
+	take_snapshot(&snapshot, &mode);
 	stream_get_view(&stream);
 	if (snapshot.result != 0)
 		return NULL;
@@ -238,16 +277,20 @@ cJSON *status_build(void)
 	cJSON_AddStringToObject(firmware, "static_commit", snapshot.static_id.commit);
 	cJSON_AddBoolToObject(firmware, "static_clean", snapshot.static_id.clean);
 	cJSON_AddNumberToObject(firmware, "static_commit_time", (double)snapshot.static_id.commit_time);
-	cJSON_AddBoolToObject(firmware, "manifest_static_match", static_matches(&snapshot.static_id));
+	cJSON_AddBoolToObject(firmware, "manifest_static_match", mode_static_matches());
 
 	cJSON_AddItemToObject(root, "module", module_json(&snapshot));
 
 	dfx = cJSON_AddObjectToObject(root, "dfx");
-	cJSON_AddStringToObject(dfx, "state", stream.running ? "ACTIVE" : "IDLE");
-	cJSON_AddNullToObject(dfx, "stage");
-	cJSON_AddNumberToObject(dfx, "transition_id", 0);
+	cJSON_AddStringToObject(dfx, "state", mode.switching ? "SWITCHING" : mode.degraded ? "DEGRADED" :
+				stream.running ? "ACTIVE" : "IDLE");
+	if (mode.switching && mode.stage)
+		cJSON_AddStringToObject(dfx, "stage", mode.stage);
+	else
+		cJSON_AddNullToObject(dfx, "stage");
+	cJSON_AddNumberToObject(dfx, "transition_id", mode.transition_id);
 	cJSON_AddNumberToObject(dfx, "stream_epoch", stream.epoch);
-	cJSON_AddNullToObject(dfx, "last_error");
+	cJSON_AddItemToObject(dfx, "last_error", last_error_json(&mode));
 
 	fpga_manager = cJSON_AddObjectToObject(root, "fpga_manager");
 	cJSON_AddStringToObject(fpga_manager, "state", snapshot.fpga_manager.state);
@@ -255,7 +298,7 @@ cJSON *status_build(void)
 
 	cJSON_AddItemToObject(root, "radio", radio_to_json(&snapshot.radio));
 	cJSON_AddItemToObject(root, "capabilities", capabilities_json(&snapshot.limits));
-	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters, &stream));
+	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters, &stream, &mode));
 	return root;
 }
 
@@ -292,13 +335,9 @@ static cJSON *parameter_schema_json(const struct profile_parameter *parameter)
 
 cJSON *profiles_build(void)
 {
-	struct hw_static_id booted;
 	cJSON *root = cJSON_CreateObject();
 	cJSON *profiles = cJSON_AddArrayToObject(root, "profiles");
-	bool static_match;
-
-	hwthread_call(collect_static_id, &booted);
-	static_match = static_matches(&booted);
+	bool static_match = mode_static_matches();
 
 	for (int i = 0; i < config.manifest->module_count; i++) {
 		const struct manifest_module *module = &config.manifest->modules[i];

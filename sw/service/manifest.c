@@ -140,3 +140,11 @@ const struct manifest_module *manifest_find_by_id(const struct manifest *manifes
 			return &manifest->modules[i];
 	return NULL;
 }
+
+const struct manifest_module *manifest_find_by_name(const struct manifest *manifest, const char *name)
+{
+	for (int i = 0; i < manifest->module_count; i++)
+		if (strcmp(manifest->modules[i].name, name) == 0)
+			return &manifest->modules[i];
+	return NULL;
+}

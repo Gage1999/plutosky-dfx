@@ -170,17 +170,23 @@ Behavior and limits:
 
 ## DFX exit test
 
-`make exit-test` (`tools/dfx-exit-test.py`) is the Phase 1 exit test,
-DFX-13.  It loads `null-v1` as a partial image with `tools/load-rm.py`
-several times, then runs the smoke test and the shell test.  The board must
-already run the static build named in the manifest.
+`make exit-test` (`tools/dfx-exit-test.py`) is the DFX-13 test.  It loads
+`null-v1` as a partial image several times through the device service that
+`make deploy` started, then runs the board checks.  The board must already
+run the static build named in the manifest.
+
+`make exit-test EXIT_TEST_DIRECT=1` is the Phase 1 form: the loads are made
+by `tools/load-rm.py` with the service stopped, and the board checks are the
+smoke test and the shell test.
 
 | Step | Pass condition |
 |---|---|
-| `load N` | `load-rm` passes: hashes, static build ID, load, RM identity and `BUILD_ID`; a host ping every 0.2 s during the load loses no reply |
+| `load N` | a mode request for `null-v1` ends in `ACTIVE` with the manifest's build ID, a new stream epoch with frames counted, and no new DMA, framing or switch error; a host ping every 0.2 s during the switch loses no reply.  Direct form: `load-rm` passes |
+| `bad partial` | with one byte appended to the service's copy of the partial bitstream, a mode request is refused with 409 and the state does not change; the file is then put back (DFX-07).  Not in the direct form |
+| `contract` | the service contract test passes against the board.  Direct form: `shell-test` instead |
 | `static kept` | a random value written to the shell's `SCRATCH` before the first load reads back unchanged, the kernel boot ID is unchanged, and `INGRESS_BEATS` and `EGRESS_FRAMES` have not gone back.  A full PL load or a reboot would reset all three |
 | `smoke` | `make smoke` passes: drivers, PRBS, DDS loopback through the IIO DMA |
-| `shell-test` | `make shell-test` passes: RM counters and the egress DMA |
+| `shell-test` | direct form only: `make shell-test` passes: RM counters and the egress DMA |
 | `kernel log` | no new kernel line reports an oops, bug, warning, error or timeout |
 
 The kernel logs `OF: overlay: WARNING: memory leak will occur if overlay
@@ -196,11 +202,19 @@ Limits:
   registers cannot show the partition was rewritten.  The evidence is the
   manager reaching `operating` after a load with the partial flag, and the
   earlier failure mode: a load without the flag erased the PL
-- a load during a running IIO capture or open gates is not tested; the
-  service does not exist yet
+- a failed load is never provoked on the board: an overlay that fails to
+  apply cannot be removed on this kernel, and the board then needs a reset.
+  Rollback is tested on the build host only
 
-Run on 2026-11-14, static build `085d63bf`: 3 loads, ping 17/17, 18/18 and
-17/17, static state kept, smoke and shell test pass, no kernel fault.
+Run on 2026-11-14, direct form, static build `085d63bf`: 3 loads, ping
+17/17, 18/18 and 17/17, static state kept, smoke and shell test pass, no
+kernel fault.
+
+Run on 2026-11-15, through the service, static build `085d63bf`: 20 loads at
+0.16 to 0.18 s each from request to `ACTIVE`, ping 4/4 in each, the damaged
+partial refused, static state kept, smoke and contract test pass, no kernel
+fault.  `DECOUPLED_ACCESSES` did not change, and the service's resident
+memory was 3344 kB afterwards.
 
 ## Service contract test
 
@@ -247,14 +261,45 @@ ROM, the FPGA manager and the radio driver.
 - to test with a module: `make load-rm RM=null_v1`, then `make deploy`
 - the radio checks change the receive settings on the board and finish by
   putting back the ones they found
-- the stream checks start and stop the module's stream and leave it stopped
-  with default parameters; they take about a minute
+- the stream and mode checks stop, start and reload the module; they end
+  with `null-v1` running with default parameters, and take about a minute
+- the mode checks cover the refusals (unknown profile, bad parameter, a path
+  as a name), one switch followed event by event over the WebSocket, a
+  second request and a status read during it, a stream request queued
+  behind it, and a switch followed by polling status
+- with `--spawn` the service is then started once more per injected fault,
+  since only the fake hardware layer can make a load fail; see the table
+  below
+- WebSocket client counts are checked relative to the clients connected
+  when the test starts, so an open UI page does not fail the test
 - the memory check cannot run against the board, since the test only speaks
   HTTP.  Measured by hand on 2026-11-14 over SSH: with one stalled client and
   64 KiB frames for 90 s, the service's resident memory stayed at 3256 kB and
   it used about 8 % of one CPU core
 - the static file checks run against the fixture page on the build host and
   against the real UI bundle on the board
+
+Fault runs, build host only:
+
+| Injected fault | Expected |
+|---|---|
+| the load fails | stops at `APPLY_OVERLAY`, then `ROLLBACK`; the module that ran before is back with the parameters it had, streaming under a new epoch, `ACTIVE`; the next request succeeds and the error stays on record (DFX-09) |
+| the old module cannot be removed | the same, at `LOAD_RM` |
+| wrong build ID after the load | the same, at `PROBE_AND_SELF_TEST`, `identity_mismatch` |
+| self-test fails | the same, `self_test_failed` |
+| the module refuses its configuration | the same, at `CONFIGURE` |
+| the load and the restore of the prior module both fail | `null-v1` is started with its defaults, `ACTIVE`; the message names both failures |
+| the load and both restores fail | `DEGRADED` with no module; a later mode request leaves `DEGRADED` |
+| a load the kernel cannot undo | `DEGRADED` with no module and no restore tried; a further request fails at `LOAD_RM` and says the board must be reset |
+| the module does not go idle | the switch completes, `recoverable_errors` goes up by one |
+| the default profile's load fails at start | `null-v1` started by the rollback, `ACTIVE`, the error reported |
+| a load of 6.5 s | a stream request queued behind it is answered `busy` after 5 s and not applied |
+| a different static design | no module loaded, every profile not loadable, mode requests refused |
+| the partial bitstream changed on disk | the mode request is refused, the running stream is untouched |
+
+Each failed switch is also checked for one more `switch_failures` and for
+`profile` and `restored` in the error.  In every `DEGRADED` case the test
+also checks that the stream cannot be started (DFX-10).
 
 The script proves the shape of the replies.  That the board values are the
 right ones was checked by hand against `devmem` and sysfs reads on
@@ -281,6 +326,7 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | Start stream gives `ACTIVE`; frames arrive and every test pattern is right | SVC-04 |
 | a typed module parameter is applied, the epoch goes up, the frame rate follows | |
 | an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
+| mock only: a failed switch shows a message with the stage, the reason and the restored module; the stream runs again; the message goes after the next successful switch | UI-06 |
 
 - The script puts back the frequency, the parameter and the stream state it
   found

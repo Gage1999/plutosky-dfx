@@ -97,12 +97,14 @@ function buildPage(root: HTMLElement): void {
   const tuning = el('span', 'headline');
   const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
   mock.hidden = true;
+  const failure = el('p', 'banner error');
+  failure.hidden = true;
   const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
   const radio = radioView();
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, el('main', '', radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(header, mock, failure, el('main', '', radio.panel, stream.panel, counters.panel, system.panel));
 
   subscribe(() => {
     const status = state.status;
@@ -116,6 +118,14 @@ function buildPage(root: HTMLElement): void {
       setText(module, status.module ? (loadedProfile()?.title ?? status.module.profile ?? 'Unknown module') : 'No module');
       setText(tuning, `${formatHz(status.radio.center_frequency_hz)}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
       mock.hidden = status.service.backend !== 'mock';
+      // shown for as long as the failed switch is the latest one; a later success clears it
+      const error = status.dfx.last_error;
+      const latestFailed = error !== null && error.transition_id === status.dfx.transition_id && status.dfx.state !== 'SWITCHING';
+      failure.hidden = !latestFailed;
+      if (error && latestFailed) {
+        const now = error.restored ? `${error.restored} was restored and is running.` : 'No module is loaded.';
+        setText(failure, `Switching to ${error.profile} failed at ${error.stage}: ${error.message}. ${now} (${error.log_reference ?? 'no log reference'})`);
+      }
     }
     radio.update();
     stream.update();

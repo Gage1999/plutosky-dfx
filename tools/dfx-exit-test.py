@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
-"""Phase 1 exit test (DFX-13): load null-v1 as a partial image and check the board survived.
+"""DFX exit test (DFX-13): load null-v1 as a partial image and check the board survived.
 
-Loads the RM several times with tools/load-rm.py while the host pings the
-board, then checks that the static logic kept its state, Linux did not
-restart or log a fault, and the smoke and shell tests still pass.
+Loads the RM several times while the host pings the board, then checks that
+the static logic kept its state, Linux did not restart or log a fault, and
+the board checks still pass.
+With --url the loads are mode requests to the running device service, a
+corrupted partial bitstream must be refused, and the board checks are the
+smoke test and the service contract test. With --direct the loads are made
+by tools/load-rm.py with the service stopped, and the board checks are the
+smoke and shell tests.
 Exit status: 0 all passed, 1 a check failed, 2 the board was not reachable.
 """
 
 import argparse
+import json
 import os
 import re
 import secrets
 import signal
 import subprocess
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # make exports unset variables as empty strings, so empty means unset
@@ -23,6 +32,10 @@ COMMAND_TIMEOUT = 60
 TOOLS = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = TOOLS.parent / "build" / "dfx" / "manifest.json"
 MODULE = "null_v1"
+PROFILE = "null-v1"
+SERVICE_DFX_DIR = "/opt/plutosky/dfx"
+SWITCH_TIMEOUT = 30
+REQUEST_TIMEOUT = 10
 
 SHELL_MAGIC = 0x44A00000
 SHELL_SCRATCH = 0x44A0000C
@@ -87,22 +100,87 @@ def network_address():
                  if line.startswith("hostname ")), HOST)
 
 
-def load_with_ping(manifest, address):
-    """Load the RM while pinging the board; returns (load status, output, ping problems, detail)."""
+def with_ping(address, action):
+    """Run action() while pinging the board; returns (action result, ping problems, detail)."""
     ping = subprocess.Popen(["ping", "-n", "-i", PING_INTERVAL, "-W", "1", address],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
-        status, output = run_tool("load-rm.py", MODULE, "--manifest", str(manifest))
+        result = action()
     finally:
         # SIGINT makes ping print its summary before exiting
         ping.send_signal(signal.SIGINT)
         summary = ping.communicate(timeout=10)[0]
     match = re.search(r"(\d+) packets transmitted, (\d+) received", summary)
     if not match:
-        return status, output, [f"ping did not run: {summary.strip()}"], "no ping"
+        return result, [f"ping did not run: {summary.strip()}"], "no ping"
     sent, received = int(match[1]), int(match[2])
     problems = [f"ping lost {sent - received} of {sent} during the load"] if received < sent else []
-    return status, output, problems, f"ping {received}/{sent}"
+    return result, problems, f"ping {received}/{sent}"
+
+
+def api(url, method, path, body=None):
+    """One request to the device service; returns (HTTP status, parsed JSON body)."""
+    data = None if body is None else json.dumps(body).encode()
+    call = urllib.request.Request(url + path, data=data, method=method,
+                                  headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(call, timeout=REQUEST_TIMEOUT) as reply:
+            return reply.status, json.loads(reply.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read() or b"{}")
+    except (urllib.error.URLError, OSError) as error:
+        raise BoardUnreachable(f"the service at {url} did not answer: {error}") from error
+
+
+def switch_through_service(url, build_id):
+    """Request null-v1 from the service and wait for the switch to end; returns (problems, detail)."""
+    before = api(url, "GET", "/api/v1/status")[1]
+    started = time.monotonic()
+    status, reply = api(url, "POST", "/api/v1/mode", {"profile": PROFILE})
+    if status != 202:
+        return [f"mode request answered {status}: {reply}"], ""
+    deadline = started + SWITCH_TIMEOUT
+    after = api(url, "GET", "/api/v1/status")[1]
+    while after["dfx"]["state"] == "SWITCHING" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        after = api(url, "GET", "/api/v1/status")[1]
+    seconds = time.monotonic() - started
+    # long enough for the reloaded module to produce frames at its default period
+    time.sleep(0.5)
+    running = api(url, "GET", "/api/v1/status")[1]
+    module = running.get("module") or {}
+    problems = []
+    if after["dfx"]["state"] != "ACTIVE" or after["dfx"]["transition_id"] != reply["transition_id"]:
+        problems.append(f"the switch ended as {after['dfx']}")
+    if module.get("profile") != PROFILE or module.get("build_id") != build_id:
+        problems.append(f"module after the switch is {module}")
+    if running["dfx"]["stream_epoch"] != before["dfx"]["stream_epoch"] + 1 or running["counters"]["output_frames"] == 0:
+        problems.append(f"no new stream: epoch {running['dfx']['stream_epoch']}, "
+                        f"{running['counters']['output_frames']} frames")
+    for counter in ("dma_errors", "framing_errors", "switch_failures"):
+        if running["counters"][counter] != before["counters"][counter]:
+            problems.append(f"{counter} went from {before['counters'][counter]} to {running['counters'][counter]}")
+    return problems, (f"transition {reply['transition_id']}, {seconds:.2f} s, epoch {running['dfx']['stream_epoch']}, "
+                      f"{running['counters']['output_frames']} frames")
+
+
+def corrupt_partial_refused(url, partial):
+    """Damage the service's copy of the partial bitstream, ask for it, then put the file back; returns problems."""
+    path = f"{SERVICE_DFX_DIR}/{partial}"
+    before = api(url, "GET", "/api/v1/status")[1]
+    remote(f"cp {path} {path}.orig && echo damaged >> {path}")
+    try:
+        status, reply = api(url, "POST", "/api/v1/mode", {"profile": PROFILE})
+        time.sleep(0.3)
+        after = api(url, "GET", "/api/v1/status")[1]
+    finally:
+        remote(f"mv {path}.orig {path}")
+    problems = []
+    if status != 409 or reply.get("error", {}).get("code") != "wrong_state":
+        problems.append(f"the request was answered {status}: {reply}")
+    if after["dfx"] != before["dfx"] or after.get("module") != before.get("module"):
+        problems.append(f"the state changed: {after['dfx']}")
+    return problems
 
 
 def main():
@@ -111,7 +189,13 @@ def main():
                         help="partial loads to run (default 3)")
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST,
                         help="DFX manifest (default build/dfx/manifest.json)")
+    how = parser.add_mutually_exclusive_group(required=True)
+    how.add_argument("--url", help="base URL of the device service on the board: load through its API")
+    how.add_argument("--direct", action="store_true",
+                     help="load with tools/load-rm.py; the service must be stopped")
     args = parser.parse_args()
+    url = args.url.rstrip("/") if args.url else None
+    module = json.loads(Path(args.manifest).read_text())["modules"][MODULE]
 
     results = []
 
@@ -127,19 +211,32 @@ def main():
         remote(f"devmem {SHELL_SCRATCH} 32 {nonce}")
         before = snapshot()
         address = network_address()
-        print(f"exit-test: {HOST}, {args.cycles} loads of {MODULE}, shell SCRATCH {nonce:#010x}")
+        print(f"exit-test: {HOST}, {args.cycles} loads of {MODULE} "
+              f"{'through the service at ' + url if url else 'with load-rm'}, shell SCRATCH {nonce:#010x}")
         if before["magic"] != SHELL_MAGIC_VALUE or before["scratch"] != nonce:
             record("baseline", [f"static shell not usable: MAGIC {before['magic']:#x}, "
                                 f"SCRATCH {before['scratch']:#x}"])
             return 1
 
         for cycle in range(1, args.cycles + 1):
-            status, output, ping_problems, ping_detail = load_with_ping(args.manifest, address)
+            if url:
+                (problems, detail), ping_problems, ping_detail = with_ping(
+                    address, lambda: switch_through_service(url, module["build_id"]))
+                record(f"load {cycle}", problems + ping_problems, f"{detail}; {ping_detail}")
+                if problems:
+                    break
+                continue
+            (status, output), ping_problems, ping_detail = with_ping(
+                address, lambda: run_tool("load-rm.py", MODULE, "--manifest", str(args.manifest)))
             problems = ([] if status == 0 else [output]) + ping_problems
             last = output.splitlines()[-1] if output else ""
             record(f"load {cycle}", problems, f"{last.removeprefix('load-rm: ')}; {ping_detail}")
             if status != 0:
                 break
+
+        if url:
+            record("bad partial", corrupt_partial_refused(url, module["partial"]),
+                   "a damaged partial bitstream is refused with 409, state unchanged")
 
         after = snapshot()
         problems = []
@@ -155,10 +252,12 @@ def main():
         record("static kept", problems, f"SCRATCH and boot ID unchanged, counters not reset "
                f"(INGRESS_BEATS {after['ingress']}, EGRESS_FRAMES {after['egress']})")
 
-        for name, tool in (("smoke", "smoke-test.py"), ("shell-test", "shell-test.py")):
-            status, output = run_tool(tool)
+        board_checks = ((("smoke", "smoke-test.py", ()), ("contract", "svc-contract-test.py", ("--url", url, "--expect-ui")))
+                        if url else (("smoke", "smoke-test.py", ()), ("shell-test", "shell-test.py", ())))
+        for name, tool, tool_args in board_checks:
+            status, output = run_tool(tool, *tool_args)
             summary = [line.strip() for line in output.splitlines()
-                       if "FAIL" in line or line.startswith(name)]
+                       if "FAIL" in line or line.startswith(name) or line.startswith("svc-contract-test")]
             record(name, [] if status == 0 else summary or [output],
                    "all checks pass" if status == 0 else "")
 

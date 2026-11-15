@@ -13,6 +13,7 @@
 #include "hw.h"
 #include "hwthread.h"
 #include "manifest.h"
+#include "mode.h"
 #include "status.h"
 #include "stream.h"
 #include "ws.h"
@@ -23,11 +24,12 @@ static void usage(const char *program)
 {
 	fprintf(stderr,
 		"usage: %s --dfx-manifest <file> [--listen <address:port>] [--ui-dir <dir>]\n"
-		"          [--bundle-manifest <file>]\n"
+		"          [--bundle-manifest <file>] [--default-profile <name>]\n"
 		"  --dfx-manifest     DFX manifest listing the loadable modules (required)\n"
 		"  --listen           address and port to serve on (default 127.0.0.1:8080)\n"
 		"  --ui-dir           directory holding the UI bundle; without it only the API is served\n"
-		"  --bundle-manifest  SD bundle manifest, for the firmware revision in the status reply\n",
+		"  --bundle-manifest  SD bundle manifest, for the firmware revision in the status reply\n"
+		"  --default-profile  profile loaded and started when the service starts (default " MODE_ROLLBACK_PROFILE ")\n",
 		program);
 }
 
@@ -38,11 +40,13 @@ int main(int argc, char **argv)
 		{"listen", required_argument, NULL, 'l'},
 		{"ui-dir", required_argument, NULL, 'u'},
 		{"bundle-manifest", required_argument, NULL, 'b'},
+		{"default-profile", required_argument, NULL, 'p'},
 		{"help", no_argument, NULL, 'h'},
 		{0},
 	};
 	static struct manifest manifest;
 	const char *manifest_path = NULL, *listen = "127.0.0.1:8080", *ui_dir = NULL, *bundle_manifest = NULL;
+	const char *default_profile = MODE_ROLLBACK_PROFILE;
 	const char *server_options[24];
 	struct mg_callbacks callbacks = {0};
 	struct mg_context *context;
@@ -56,6 +60,7 @@ int main(int argc, char **argv)
 		case 'l': listen = optarg; break;
 		case 'u': ui_dir = optarg; break;
 		case 'b': bundle_manifest = optarg; break;
+		case 'p': default_profile = optarg; break;
 		default:
 			usage(argv[0]);
 			return option == 'h' ? 0 : 2;
@@ -87,6 +92,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "cannot start the hardware thread\n");
 		return 1;
 	}
+	mode_init(&manifest);
 	status_init(&(struct service_config){.manifest = &manifest, .bundle_manifest_path = bundle_manifest});
 
 	server_options[count++] = "listening_ports";
@@ -120,6 +126,7 @@ int main(int argc, char **argv)
 	ws_start(context);
 	printf("plutosky-service %s (%s backend) listening on %s\n", SERVICE_BUILD_ID, hw_backend_name(), listen);
 	fflush(stdout);
+	mode_load_default(default_profile);
 
 	sigwait(&signals, &signal_number);
 	// order: connections first, so no client is left; then the status ticker, which uses the hardware thread

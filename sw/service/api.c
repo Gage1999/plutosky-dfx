@@ -9,6 +9,7 @@
 
 #include "api_error.h"
 #include "cJSON.h"
+#include "mode.h"
 #include "radio.h"
 #include "status.h"
 #include "stream.h"
@@ -25,25 +26,28 @@ struct route {
 	enum route_state state;
 	cJSON *(*build)(void);
 	cJSON *(*update)(const cJSON *request, struct api_error *error);
+	// HTTP status of a successful update; 0 means 200
+	int accepted_status;
 };
 
 // a path with prefix set matches itself and anything below it
 static const struct route routes[] = {
-	{"GET", "status", false, ROUTE_READY, status_build, NULL},
-	{"GET", "profiles", false, ROUTE_READY, profiles_build, NULL},
-	{"PUT", "radio", false, ROUTE_READY, NULL, radio_update},
-	{"POST", "mode", false, ROUTE_LATER, NULL, NULL},
-	{"PUT", "mode/parameters", false, ROUTE_READY, NULL, stream_parameters_update},
-	{"PUT", "stream", false, ROUTE_READY, NULL, stream_update},
-	{"POST", "captures", false, ROUTE_LATER, NULL, NULL},
-	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL},
-	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL},
+	{"GET", "status", false, ROUTE_READY, status_build, NULL, 0},
+	{"GET", "profiles", false, ROUTE_READY, profiles_build, NULL, 0},
+	{"PUT", "radio", false, ROUTE_READY, NULL, radio_update, 0},
+	{"POST", "mode", false, ROUTE_READY, NULL, mode_request, 202},
+	{"PUT", "mode/parameters", false, ROUTE_READY, NULL, stream_parameters_update, 0},
+	{"PUT", "stream", false, ROUTE_READY, NULL, stream_update, 0},
+	{"POST", "captures", false, ROUTE_LATER, NULL, NULL, 0},
+	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL, 0},
+	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL, 0},
 };
 
 static const char *status_text(int status)
 {
 	switch (status) {
 	case 200: return "OK";
+	case 202: return "Accepted";
 	case 400: return "Bad Request";
 	case 404: return "Not Found";
 	case 405: return "Method Not Allowed";
@@ -130,7 +134,9 @@ static int handle_update(struct mg_connection *connection, const struct mg_reque
 		return api_send_error(connection, 400, "invalid_json", "the body must be a JSON object of at most 4096 bytes");
 	reply = route->update(body, &error);
 	cJSON_Delete(body);
-	return reply ? send_json(connection, 200, reply) : send_api_error(connection, &error);
+	if (!reply)
+		return send_api_error(connection, &error);
+	return send_json(connection, route->accepted_status ? route->accepted_status : 200, reply);
 }
 
 static bool route_matches_path(const struct route *route, const char *path)

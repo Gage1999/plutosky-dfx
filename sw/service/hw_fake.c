@@ -1,6 +1,7 @@
 /*
  * Fake hardware layer for the build host
- * Imitates a board booted with the static design and null-v1 module named in the DFX manifest
+ * Imitates a board booted with the static design named in the DFX manifest and no module loaded;
+ * a loaded module behaves as null-v1. Faults can be injected through the environment
  */
 #include "hw.h"
 
@@ -9,20 +10,44 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "manifest.h"
 
 #define EXTENSION_BASE 0x100u
 #define EXTENSION_WORDS 64u
-#define NULL_V1_MODULE_ID 1u
 #define NULL_V1_FRAME_PERIOD_US 0x104u
 #define NULL_V1_PAYLOAD_WORDS 0x108u
 #define FRAME_HEADER_BYTES 32u
 #define MANUAL_GAIN_MODE "manual"
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
 #define REJECT_BANDWIDTH_VARIABLE "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
+// a comma-separated list of <fault>:<n>: the nth call of that kind since the service started fails
+// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start
+#define FAULTS_VARIABLE "PLUTOSKY_FAKE_FAULTS"
+// milliseconds a module load takes
+#define LOAD_MS_VARIABLE "PLUTOSKY_FAKE_LOAD_MS"
+// a 40-digit commit the fake reports as its booted static design, in place of the manifest's
+#define STATIC_COMMIT_VARIABLE "PLUTOSKY_FAKE_STATIC_COMMIT"
+#define LOAD_MS_DEFAULT 60
+#define SLOW_LOAD_MS 6500
+#define FAULT_MAX 8
+#define WRONG_BUILD_ID 0xBAD0BAD0u
+
+struct fault {
+	char name[16];
+	unsigned occurrence, calls;
+};
+
+static struct manifest manifest;
 
 static struct {
+	struct fault faults[FAULT_MAX];
+	int fault_count;
+	unsigned load_ms;
+	// the module in the partition: NULL until a load, and after a failed one
+	const struct manifest_module *module;
+	bool released, wrong_identity, stuck;
 	struct hw_static_id static_id;
 	struct hw_radio radio;
 	uint32_t extension[EXTENSION_WORDS];
@@ -67,6 +92,38 @@ static void reset_extension(void)
 	fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] = 508;
 }
 
+/* Count one call of the named kind; true when it is the call a configured fault picks */
+static bool fault(const char *name)
+{
+	bool hit = false;
+
+	for (int i = 0; i < fake.fault_count; i++) {
+		if (strcmp(fake.faults[i].name, name) == 0 && ++fake.faults[i].calls == fake.faults[i].occurrence)
+			hit = true;
+	}
+	return hit;
+}
+
+static void parse_faults(const char *list)
+{
+	while (list && *list && fake.fault_count < FAULT_MAX) {
+		struct fault *entry = &fake.faults[fake.fault_count];
+
+		if (sscanf(list, "%15[a-z_]:%u", entry->name, &entry->occurrence) == 2)
+			fake.fault_count++;
+		list = strchr(list, ',');
+		if (list)
+			list++;
+	}
+}
+
+static void sleep_ms(unsigned ms)
+{
+	struct timespec duration = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L};
+
+	nanosleep(&duration, NULL);
+}
+
 static const char *const gain_modes[] = {"manual", "fast_attack", "slow_attack", "hybrid"};
 
 /* Gain range of the band a frequency falls in, as the AD936x driver's three gain tables give it */
@@ -91,7 +148,6 @@ const char *hw_backend_name(void)
 
 int hw_open(const struct hw_options *options)
 {
-	static struct manifest manifest;
 	char error[128];
 
 	if (manifest_load(options->dfx_manifest_path, &manifest, error, sizeof(error)) != 0) {
@@ -100,6 +156,8 @@ int hw_open(const struct hw_options *options)
 	}
 	memset(&fake, 0, sizeof(fake));
 	snprintf(fake.static_id.commit, sizeof(fake.static_id.commit), "%s", manifest.static_commit);
+	if (getenv(STATIC_COMMIT_VARIABLE))
+		snprintf(fake.static_id.commit, sizeof(fake.static_id.commit), "%s", getenv(STATIC_COMMIT_VARIABLE));
 	fake.static_id.clean = manifest.static_clean;
 	fake.static_id.commit_time = manifest.static_commit_time;
 
@@ -112,6 +170,8 @@ int hw_open(const struct hw_options *options)
 
 	if (getenv(REJECT_BANDWIDTH_VARIABLE))
 		fake.rejected_bandwidth_hz = strtoll(getenv(REJECT_BANDWIDTH_VARIABLE), NULL, 10);
+	parse_faults(getenv(FAULTS_VARIABLE));
+	fake.load_ms = getenv(LOAD_MS_VARIABLE) ? (unsigned)strtoul(getenv(LOAD_MS_VARIABLE), NULL, 10) : LOAD_MS_DEFAULT;
 
 	reset_extension();
 	return 0;
@@ -135,10 +195,18 @@ int hw_read_static_id(struct hw_static_id *id)
 
 int hw_read_module_id(struct hw_module_id *id)
 {
+	unsigned major = 0, minor = 0, patch = 0;
+
+	if (!fake.module || !fake.released)
+		return -ENODEV;
 	memset(id, 0, sizeof(*id));
-	id->module_id = NULL_V1_MODULE_ID;
-	id->version_major = 1;
-	id->abi_major = 1;
+	id->module_id = fake.module->module_id;
+	sscanf(fake.module->version, "%u.%u.%u", &major, &minor, &patch);
+	id->version_major = major;
+	id->version_minor = minor;
+	id->version_patch = patch;
+	sscanf(fake.module->rm_abi, "%u.%u", &id->abi_major, &id->abi_minor);
+	id->build_id = fake.wrong_identity ? WRONG_BUILD_ID : (uint32_t)strtoul(fake.module->build_id, NULL, 16);
 	id->frame_bytes = FRAME_HEADER_BYTES + 8 * fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4];
 	return 0;
 }
@@ -220,6 +288,8 @@ int hw_write_radio_gain(int db)
 int hw_read_counters(struct hw_counters *counters)
 {
 	memset(counters, 0, sizeof(*counters));
+	if (!fake.module || !fake.released)
+		return 0;
 	counters->input_samples = fake.running ? samples_since(fake.started_ns, now_ns()) : fake.samples_at_stop;
 	counters->output_frames = fake.frames_out;
 	counters->dropped_frames = fake.frames_dropped;
@@ -228,6 +298,8 @@ int hw_read_counters(struct hw_counters *counters)
 
 int hw_read_module_extension(uint32_t offset, uint32_t *value)
 {
+	if (!fake.module || !fake.released)
+		return -ENODEV;
 	if (offset < EXTENSION_BASE || offset % 4 != 0 || (offset - EXTENSION_BASE) / 4 >= EXTENSION_WORDS)
 		return -EINVAL;
 	*value = fake.extension[(offset - EXTENSION_BASE) / 4];
@@ -236,6 +308,8 @@ int hw_read_module_extension(uint32_t offset, uint32_t *value)
 
 int hw_write_module_extension(uint32_t offset, uint32_t value)
 {
+	if (!fake.module || !fake.released)
+		return -ENODEV;
 	if (offset < EXTENSION_BASE || offset % 4 != 0 || (offset - EXTENSION_BASE) / 4 >= EXTENSION_WORDS)
 		return -EINVAL;
 	fake.extension[(offset - EXTENSION_BASE) / 4] = value;
@@ -248,6 +322,11 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 
 	if (fake.running)
 		return -EBUSY;
+	if (!fake.module)
+		return -ENODEV;
+	if (fault("start"))
+		return -EINVAL;
+	fake.released = true;
 	reset_extension();
 	for (int i = 0; i < setup->parameter_count; i++)
 		hw_write_module_extension(setup->offsets[i], setup->values[i]);
@@ -270,10 +349,74 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 
 int hw_stream_stop(void)
 {
+	bool was_running = fake.running;
+
 	if (fake.running)
 		fake.samples_at_stop = samples_since(fake.started_ns, now_ns());
 	fake.running = false;
+	return was_running && fault("quiesce") ? -ETIMEDOUT : 0;
+}
+
+int hw_module_remove(void)
+{
+	if (fake.stuck)
+		return -ENOTRECOVERABLE;
+	fake.released = false;
+	if (fault("remove"))
+		return -EIO;
+	fake.module = NULL;
 	return 0;
+}
+
+int hw_module_load(const char *partial_path, const char *overlay_path)
+{
+	const char *name = strrchr(partial_path, '/');
+
+	name = name ? name + 1 : partial_path;
+	if (fake.stuck)
+		return -ENOTRECOVERABLE;
+	if (access(partial_path, R_OK) != 0 || access(overlay_path, R_OK) != 0)
+		return -ENOENT;
+	fake.module = NULL;
+	fake.released = false;
+	sleep_ms(fault("slow_load") ? SLOW_LOAD_MS : fake.load_ms);
+	if (fault("stuck_load")) {
+		fake.stuck = true;
+		return -ENOTRECOVERABLE;
+	}
+	if (fault("load"))
+		return -EIO;
+	for (int i = 0; i < manifest.module_count; i++) {
+		const char *partial = strrchr(manifest.modules[i].partial, '/');
+
+		if (strcmp(partial ? partial + 1 : manifest.modules[i].partial, name) == 0)
+			fake.module = &manifest.modules[i];
+	}
+	if (!fake.module)
+		return -EINVAL;
+	fake.wrong_identity = fault("identity");
+	reset_extension();
+	return 0;
+}
+
+int hw_module_release(void)
+{
+	if (!fake.module)
+		return -ENODEV;
+	fake.released = true;
+	return 0;
+}
+
+int hw_module_self_test(void)
+{
+	if (!fake.module || !fake.released)
+		return -ENODEV;
+	return fault("self_test") ? -EIO : 0;
+}
+
+void hw_log_reference(char *text, unsigned size)
+{
+	snprintf(text, size, "mock: no kernel log");
 }
 
 int hw_stream_next_frame(const uint8_t **frame)
@@ -294,7 +437,7 @@ int hw_stream_next_frame(const uint8_t **frame)
 	fake.frame[5] = 0;
 	fake.frame[6] = FRAME_HEADER_BYTES;
 	fake.frame[7] = 0;
-	put_le(fake.frame + 8, NULL_V1_MODULE_ID, 2);
+	put_le(fake.frame + 8, fake.module->module_id, 2);
 	put_le(fake.frame + 10, PAYLOAD_FORMAT_TEST_U64, 2);
 	put_le(fake.frame + 12, fake.sequence, 4);
 	put_le(fake.frame + 16, samples_since(fake.started_ns, fake.next_frame_ns), 8);

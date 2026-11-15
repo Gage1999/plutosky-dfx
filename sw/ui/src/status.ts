@@ -54,7 +54,7 @@ export function systemView(): { panel: HTMLElement; update(): void } {
           const error = s.dfx.last_error;
           if (!error) return 'none';
           const log = error.log_reference ? ` (log: ${error.log_reference})` : '';
-          return `${error.stage}: ${error.message}${log}`;
+          return `${error.profile} at ${error.stage}: ${error.message}${log}`;
         }),
       ],
       ['FPGA manager', from((s) => `${s.fpga_manager.state}, flags ${s.fpga_manager.flags}`)],

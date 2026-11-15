@@ -7,10 +7,11 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 6: the service runs on the build host with a fake hardware
+Phase 2, step 7: the service runs on the build host with a fake hardware
 layer and on the board with the real one.  It serves status, profiles and
-the UI bundle (`ui.md`), sets the radio, starts and stops the loaded
-module's stream, and sends its frames and JSON events over the WebSocket.
+the UI bundle (`ui.md`), sets the radio, loads modules into the partition,
+starts and stops the loaded module's stream, and sends its frames and JSON
+events over the WebSocket.
 
 ## Layers
 
@@ -18,9 +19,9 @@ module's stream, and sends its frames and JSON events over the WebSocket.
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
-| Core | `status.c`, `radio.c`, `stream.c`, `profiles.c`, `manifest.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, holds the profile table, reads the DFX manifest |
+| Core | `status.c`, `radio.c`, `stream.c`, `mode.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, switches modules, holds the profile table, reads the DFX manifest, hashes module files |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
-| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
+| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_module.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
 Rules:
 
@@ -29,7 +30,8 @@ Rules:
 - nothing above `hw.h` opens a device, a sysfs file or a register
 - every hardware call runs on the hardware thread.  A web handler hands it a
   job with `hwthread_call` and waits.  Jobs run one at a time in arrival
-  order, so hardware access needs no further locking
+  order, so hardware access needs no further locking.  A module switch is
+  queued with `hwthread_post`, which does not wait
 - web handlers may block: CivetWeb runs each connection on its own thread
 
 ## Hardware layer
@@ -56,10 +58,29 @@ Rules:
 Module loads are added by the step that needs them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
-in the DFX manifest and `null-v1` loaded.  Its radio imitates what the
+in the DFX manifest; any module loaded into it behaves as `null-v1`.  Its radio imitates what the
 board's driver was seen to do: the same limits, a gain range that moves with
 the frequency band, a gain clamped by a frequency move, a gain write refused
 outside manual mode, and a frequency read back slightly off the request.
+
+The fake starts with no module in the partition, as the board does.  A load
+takes `PLUTOSKY_FAKE_LOAD_MS` milliseconds, 60 by default.
+`PLUTOSKY_FAKE_FAULTS` is a comma-separated list of `<fault>:<n>`, which
+makes the nth call of that kind since the service started fail:
+
+| Fault | Effect |
+|---|---|
+| `remove` | the old module cannot be removed |
+| `load` | the load fails and can be retried |
+| `stuck_load` | the load fails and every later load or removal is refused, as after a failed overlay on the board |
+| `slow_load` | the load takes 6.5 s |
+| `identity` | the loaded module reports a wrong build ID |
+| `self_test` | the self-test fails |
+| `quiesce` | the module does not go idle when its stream stops |
+| `start` | the module refuses its configuration at stream start |
+
+`PLUTOSKY_FAKE_STATIC_COMMIT` replaces the static design the fake reports,
+so the manifest no longer matches it.
 
 Setting `PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ` to a bandwidth makes the fake
 refuse that one value, which is how the contract test reaches the restore
@@ -190,6 +211,51 @@ Board specifics, in `hw_board_radio.c`:
   minimum is written as one hertz more, which the driver accepts and reads
   back as 2083333
 
+## Module switching
+
+`mode.c` runs the switch behind `POST /api/v1/mode`; the stages and failure
+codes are in `api.md`.
+
+| Part | Where it runs | Why |
+|---|---|---|
+| Request checks: profile, parameters, static design, file hashes | the web thread that took the request | a refused request never touches the hardware or a running stream |
+| The switch: stop the stream, remove, load, release, identity, self-test, configure, start | one job on the hardware thread | every other hardware request waits behind it, in arrival order |
+| Status during a switch | the web thread, from the last snapshot read | the hardware thread is busy, and the partition must not be read while it is replaced |
+
+- The mode request returns once the job is queued; it does not wait for it
+- A radio, stream or parameter request waits for the hardware thread for at
+  most 5 s (`HWTHREAD_QUEUE_LIMIT_MS`), then is taken out of the queue unrun
+  and answered `busy`
+- File hashes are computed by `sha256.c` over the files in the manifest's
+  directory
+- The service starts with one switch to `--default-profile`
+- Before the stream is stopped the job notes the loaded module and its
+  parameters.  After a failure it loads, verifies and starts that module
+  again, then `null-v1` with its defaults if that fails
+  (`MODE_ROLLBACK_PROFILE`); with neither restored the partition stays in
+  reset and the state is `DEGRADED`
+- No restore is tried after a load that returned `-ENOTRECOVERABLE`
+- Measured on the board: a `null-v1` to `null-v1` switch takes about 0.16 s
+  from the request to `ACTIVE`
+
+Hardware layer calls for a switch, in `hw_board_module.c` on the board:
+
+| Call | On the board |
+|---|---|
+| `hw_module_remove` | set `RM_RESET`, unmap the module window, remove the overlay slot in configfs |
+| `hw_module_load` | copy the partial bitstream to `/lib/firmware`, set the FPGA manager's `flags` to 1 and read it back, create the overlay slot and write the overlay, which programs the partition; set `flags` back to 0; require the manager in `operating` and the module's UIO device present |
+| `hw_module_release` | clear `RM_RESET`, wait for the decoupler, check the module `MAGIC` |
+| `hw_module_self_test` | write and read back `SCRATCH`, start the self-test, wait for pass or fail |
+| `hw_log_reference` | the kernel uptime, for the error report |
+
+Two kernel hazards shape `hw_module_load`:
+
+- With `flags` at 0 the pinned kernel loads a partial bitstream as a full
+  one and erases the PL, so the load is refused unless `flags` reads back 1
+- An overlay whose apply failed must not be removed: the removal faults this
+  kernel.  A failed load therefore returns `-ENOTRECOVERABLE`, the slot is
+  left in place, and no further load is tried until the board is reset
+
 ## Profiles
 
 A profile is a loadable module as the API presents it.
@@ -239,14 +305,18 @@ time.
 - `make deploy DEPLOY_ARGS=--stop` stops the service and does nothing else
 - The firmware revision (`bundle_repo`) is `null`: the SD card is not
   mounted on the stock ramdisk, so the bundle manifest is not readable
-- Stop the service before `make shell-test` or `make exit-test`: those tools
-  drive the shell registers themselves
+- Stop the service before `make shell-test`, `make load-rm` or
+  `make exit-test EXIT_TEST_DIRECT=1`: those tools drive the shell registers
+  themselves.  Plain `make exit-test` goes through the service
+- `make deploy` waits for the default profile to load and fails if it did
+  not
 
 ## Options
 
 ```
 plutosky-service --dfx-manifest <file> [--listen <address:port>]
                  [--ui-dir <dir>] [--bundle-manifest <file>]
+                 [--default-profile <name>]
 ```
 
 | Option | Meaning | Default |
@@ -255,6 +325,7 @@ plutosky-service --dfx-manifest <file> [--listen <address:port>]
 | `--listen` | address and port to serve on | `127.0.0.1:8080` |
 | `--ui-dir` | directory holding the UI bundle | none: only the API is served |
 | `--bundle-manifest` | SD bundle manifest, for the firmware revision in status | none: reported as `null` |
+| `--default-profile` | profile loaded and started when the service starts | `null-v1` |
 
 To try it on the build host:
 

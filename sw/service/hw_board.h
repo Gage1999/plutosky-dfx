@@ -22,6 +22,7 @@
 #define SHELL_STATUS_EGRESS_BAD_SIZE (1u << 7)
 
 #define RM_MAGIC 0x000u
+#define RM_BUILD_ID 0x010u
 #define RM_CONTROL 0x020u
 #define RM_STATUS 0x024u
 #define RM_FRAME_BYTES 0x028u
@@ -59,6 +60,9 @@ int board_module_ready(void);
 
 /* Take the module out of reset and wait for the shell to couple it; -ENODEV if it stays decoupled */
 int board_module_release(void);
+
+/* Directory of the FPGA manager's sysfs files */
+const char *board_manager_dir(void);
 
 /* Sleep for one millisecond, the step of the register wait loops */
 void board_sleep_ms(void);

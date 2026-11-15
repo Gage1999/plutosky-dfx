@@ -125,7 +125,7 @@ help:
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
 	@echo "shell-test       run the static shell and egress DMA checks over SSH"
 	@echo "load-rm          load RM=<name> from the DFX manifest onto the board and check it"
-	@echo "exit-test        Phase 1 exit test (DFX-13): partial loads of null-v1, then all board checks"
+	@echo "exit-test        DFX exit test (DFX-13): partial loads of null-v1 through the service, then all board checks"
 	@echo "svc-host         build the device service for the build host, with the fake hardware layer"
 	@echo "svc-test         start the host service and run the API contract test against it"
 	@echo "svc-mock         run the host service on port SVC_PORT, serving the built UI"
@@ -332,8 +332,11 @@ shell-test:
 load-rm:
 	tools/load-rm.py $(RM) --manifest $(DFX)/manifest.json
 
+# through the service make deploy started; EXIT_TEST_DIRECT=1 loads with load-rm instead, service stopped
 exit-test:
-	tools/dfx-exit-test.py --manifest $(DFX)/manifest.json $(EXIT_TEST_ARGS)
+	@test -n "$(EXIT_TEST_DIRECT)" -o -f $(SVC_BOARD_URL) || { echo "exit-test: run make deploy first"; exit 1; }
+	tools/dfx-exit-test.py --manifest $(DFX)/manifest.json \
+		$(if $(EXIT_TEST_DIRECT),--direct,--url $$(cat $(SVC_BOARD_URL))) $(EXIT_TEST_ARGS)
 
 svc-host: $(SVC_HOST)
 
