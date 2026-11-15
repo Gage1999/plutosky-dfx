@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Bit-exact integer model of the spectrum-v1 datapath.
+
+Mirrors the fixed-point arithmetic of hw/ip/spectrum_v1/spectrum_v1.v step
+for step: Hann window, radix-2 FFT scaled by 1/2 per stage, power, average
+and log2. It is the reference for the RTL test bench and the source of the
+ROM contents.
+  --check          compare the model with a floating-point FFT
+  --write-rom F    write the twiddle and log2 tables as a Verilog module
+  --vectors DIR    write test bench input, expected output and case list
+"""
+
+import argparse
+import cmath
+import math
+import random
+import sys
+from pathlib import Path
+
+MAX_LOG2 = 12
+MIN_LOG2 = 8
+MAX_AVG_LOG2 = 10
+ROM_DEPTH = 1 << (MAX_LOG2 - 1)
+TWIDDLE_BITS = 18
+TWIDDLE_ONE = (1 << (TWIDDLE_BITS - 1)) - 1
+LOG_INDEX_BITS = 10
+LOG_FRACTION_BITS = 8
+POWER_BITS = 50
+SAMPLE_BITS = 12
+SELFTEST_LOG2 = 12
+SELFTEST_LFSR_SEED = 0xACE1ACE1
+SELFTEST_LFSR_TAPS = 0xEDB88320
+MISR_SEED = 0xFFFFFFFF
+MISR_POLYNOMIAL = 0x04C11DB7
+# 256 * log2 of the power a full-scale tone at a bin center gives: amplitude 2047 * 0.5 window gain * 2^12
+FULL_SCALE_LOG2 = 2 * math.log2(2047 * 0.5 * 4096)
+
+COS_ROM = [round(TWIDDLE_ONE * math.cos(2 * math.pi * k / (2 * ROM_DEPTH))) for k in range(ROM_DEPTH)]
+SIN_ROM = [round(TWIDDLE_ONE * math.sin(2 * math.pi * k / (2 * ROM_DEPTH))) for k in range(ROM_DEPTH)]
+LOG_ROM = [min((1 << LOG_FRACTION_BITS) - 1,
+               round((1 << LOG_FRACTION_BITS) * math.log2(1 + (m + 0.5) / (1 << LOG_INDEX_BITS))))
+           for m in range(1 << LOG_INDEX_BITS)]
+
+
+def signed(value, bits):
+    """Interpret the low bits of value as a two's complement number."""
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def window_weight(index, log2n):
+    """Hann weight of sample index in a block of 2^log2n, as 0 to 2 * TWIDDLE_ONE."""
+    position = index << (MAX_LOG2 - log2n)
+    cosine = COS_ROM[position % ROM_DEPTH]
+    return TWIDDLE_ONE - (-cosine if position >= ROM_DEPTH else cosine)
+
+
+def bit_reverse(index, log2n):
+    return int(format(index, f"0{log2n}b")[::-1], 2)
+
+
+def windowed_block(samples, log2n):
+    """Window one block of (i, q) samples and place it in bit-reversed order, 12 fraction bits."""
+    size = 1 << log2n
+    real, imag = [0] * size, [0] * size
+    for index, (i, q) in enumerate(samples):
+        weight = window_weight(index, log2n)
+        real[bit_reverse(index, log2n)] = (i * weight + 32) >> 6
+        imag[bit_reverse(index, log2n)] = (q * weight + 32) >> 6
+    return real, imag
+
+
+def fft_in_place(real, imag, log2n):
+    """Radix-2 decimation-in-time FFT, halved with rounding at every stage: the result is X[k] / N."""
+    size = 1 << log2n
+    for stage in range(log2n):
+        half = 1 << stage
+        for index in range(size >> 1):
+            j = index & (half - 1)
+            a = ((index >> stage) << (stage + 1)) | j
+            b = a | half
+            cosine, sine = COS_ROM[j << (MAX_LOG2 - 1 - stage)], SIN_ROM[j << (MAX_LOG2 - 1 - stage)]
+            t_real = (real[b] * cosine + imag[b] * sine + (1 << (TWIDDLE_BITS - 2))) >> (TWIDDLE_BITS - 1)
+            t_imag = (imag[b] * cosine - real[b] * sine + (1 << (TWIDDLE_BITS - 2))) >> (TWIDDLE_BITS - 1)
+            real[a], real[b] = (real[a] + t_real + 1) >> 1, (real[a] - t_real + 1) >> 1
+            imag[a], imag[b] = (imag[a] + t_imag + 1) >> 1, (imag[a] - t_imag + 1) >> 1
+            for value in (real[a], real[b], imag[a], imag[b]):
+                assert -(1 << 24) <= value < (1 << 24), "FFT value outside 25 bits"
+
+
+def log2_fixed(value):
+    """256 * log2(value) from the leading one and a 10-bit mantissa lookup; 0 for 0."""
+    if value == 0:
+        return 0
+    exponent = value.bit_length() - 1
+    normalized = value << (POWER_BITS - 1 - exponent)
+    mantissa = (normalized >> (POWER_BITS - 1 - LOG_INDEX_BITS)) & ((1 << LOG_INDEX_BITS) - 1)
+    return (exponent << LOG_FRACTION_BITS) + LOG_ROM[mantissa]
+
+
+def spectrum_row(blocks, log2n):
+    """One output row from 2^avg blocks of (i, q) samples: a u16 per bin, bin 0 first."""
+    size = 1 << log2n
+    total = [0] * size
+    for block in blocks:
+        real, imag = windowed_block(block, log2n)
+        fft_in_place(real, imag, log2n)
+        for k in range(size):
+            power = real[k] * real[k] + imag[k] * imag[k]
+            assert power < (1 << POWER_BITS), "power outside 50 bits"
+            total[k] += power
+    shift = (len(blocks) - 1).bit_length()
+    assert len(blocks) == 1 << shift, "block count is not a power of two"
+    return [log2_fixed(value >> shift) for value in total]
+
+
+def row_words(row):
+    """Pack a row into 64-bit payload words, four bins per word, lowest bin in the low bits."""
+    return [sum(row[k + lane] << (16 * lane) for lane in range(4)) for k in range(0, len(row), 4)]
+
+
+def selftest_samples():
+    """The self-test input: 4096 (i, q) pairs from the module's LFSR."""
+    state, samples = SELFTEST_LFSR_SEED, []
+    for _ in range(1 << SELFTEST_LOG2):
+        samples.append((signed(state, SAMPLE_BITS), signed(state >> 16, SAMPLE_BITS)))
+        state = (state >> 1) ^ (SELFTEST_LFSR_TAPS if state & 1 else 0)
+    return samples
+
+
+def selftest_signature():
+    """Signature the module's self-test must reach."""
+    signature = MISR_SEED
+    for word in row_words(spectrum_row([selftest_samples()], SELFTEST_LOG2)):
+        feedback = MISR_POLYNOMIAL if signature >> 31 else 0
+        signature = ((signature << 1) & 0xFFFFFFFF) ^ feedback ^ (word >> 32) ^ (word & 0xFFFFFFFF)
+    return signature
+
+
+def float_fft(values):
+    """Recursive floating-point FFT of a power-of-two list."""
+    size = len(values)
+    if size == 1:
+        return values
+    even, odd = float_fft(values[0::2]), float_fft(values[1::2])
+    turned = [cmath.exp(-2j * math.pi * k / size) * odd[k] for k in range(size // 2)]
+    return [even[k] + turned[k] for k in range(size // 2)] + [even[k] - turned[k] for k in range(size // 2)]
+
+
+def float_row(blocks, log2n):
+    """The same row in floating point, in the model's units: log2 of the average power."""
+    size = 1 << log2n
+    total = [0.0] * size
+    for block in blocks:
+        windowed = [complex(i, q) * (0.5 - 0.5 * math.cos(2 * math.pi * n / size)) for n, (i, q) in enumerate(block)]
+        for k, value in enumerate(float_fft(windowed)):
+            total[k] += abs(value * 4096 / size) ** 2
+    return [math.log2(value / len(blocks)) if value > 0 else 0.0 for value in total]
+
+
+def test_signal(rng, count, tones, noise):
+    """Complex tones plus uniform noise, clipped to 12 bits; tones are (cycles per sample, amplitude)."""
+    samples = []
+    phases = [rng.uniform(0, 2 * math.pi) for _ in tones]
+    for n in range(count):
+        value = sum(amplitude * cmath.exp(1j * (2 * math.pi * frequency * n + phase))
+                    for (frequency, amplitude), phase in zip(tones, phases))
+        i = round(value.real + rng.uniform(-noise, noise))
+        q = round(value.imag + rng.uniform(-noise, noise))
+        samples.append((max(-2048, min(2047, i)), max(-2048, min(2047, q))))
+    return samples
+
+
+def split_blocks(samples, log2n):
+    size = 1 << log2n
+    return [samples[start:start + size] for start in range(0, len(samples), size)]
+
+
+def check_against_float():
+    """Compare model rows with floating point; return the problems found."""
+    rng = random.Random(1)
+    problems = []
+    for log2n in range(MIN_LOG2, MAX_LOG2 + 1):
+        size = 1 << log2n
+        bin_tone = 37
+        blocks = split_blocks(test_signal(rng, 4 * size, [(bin_tone / size, 2047), (0.31, 20)], 3), log2n)
+        row, reference = spectrum_row(blocks, log2n), float_row(blocks, log2n)
+        peak = row[bin_tone] / 256
+        if abs(peak - FULL_SCALE_LOG2) > 0.02:
+            problems.append(f"N={size}: full-scale tone reads {peak:.3f}, expected {FULL_SCALE_LOG2:.3f}")
+        if row.index(max(row)) != bin_tone:
+            problems.append(f"N={size}: peak in bin {row.index(max(row))}, expected {bin_tone}")
+        # weak bins sit near the rounding noise of the integer FFT, so they get the wider limit
+        worst = max((abs(row[k] / 256 - reference[k]) for k in range(size) if reference[k] > 12), default=0)
+        strong = max((abs(row[k] / 256 - reference[k]) for k in range(size) if reference[k] > 24), default=0)
+        if worst > 0.35 or strong > 0.02:
+            problems.append(f"N={size}: difference from floating point {worst:.3f} log2 units, "
+                            f"{strong:.3f} in strong bins")
+        floor = sorted(row)[size // 2] / 256
+        print(f"N={size:5}: tone {peak:.3f} log2 ({(peak - FULL_SCALE_LOG2) * 3.0103:+.2f} dBFS), "
+              f"median bin {(floor - FULL_SCALE_LOG2) * 3.0103:.1f} dBFS, worst difference {worst * 3.0103:.2f} dB")
+    return problems
+
+
+# (log2n, avg_log2, rows) for each test bench case
+CASES = [(8, 0, 2), (8, 2, 2), (9, 1, 1), (10, 0, 1), (10, 2, 2), (11, 1, 1), (12, 0, 2), (12, 1, 1)]
+
+
+def write_vectors(directory):
+    """Write input.hex, expected.hex, cases.svh and sizes.svh for the test bench."""
+    rng = random.Random(2)
+    directory.mkdir(parents=True, exist_ok=True)
+    inputs, expected, calls = [], [], []
+    for log2n, avg_log2, rows in CASES:
+        size, per_row = 1 << log2n, 1 << avg_log2
+        tones = [(rng.randrange(size) / size, rng.choice([2047, 600, 40])), (rng.random(), rng.choice([300, 5]))]
+        samples = test_signal(rng, rows * per_row * size, tones, rng.choice([0, 2, 30]))
+        calls.append(f"run_case({log2n}, {avg_log2}, {rows}, {len(inputs)}, {len(expected)});")
+        inputs.extend(samples)
+        blocks = split_blocks(samples, log2n)
+        for row in range(rows):
+            expected.extend(row_words(spectrum_row(blocks[row * per_row:(row + 1) * per_row], log2n)))
+    calls.append(f"check_selftest(32'h{selftest_signature():08X});")
+    (directory / "input.hex").write_text("".join(f"{(q & 0xFFF) << 12 | (i & 0xFFF):06x}\n" for i, q in inputs))
+    (directory / "expected.hex").write_text("".join(f"{word:016x}\n" for word in expected))
+    (directory / "cases.svh").write_text("// generated by spectrum_model.py\n" + "\n".join(calls) + "\n")
+    (directory / "sizes.svh").write_text(
+        f"// generated by spectrum_model.py\n"
+        f"localparam integer INPUT_BEATS_TOTAL = {len(inputs)};\n"
+        f"localparam integer EXPECTED_WORDS_TOTAL = {len(expected)};\n")
+    print(f"vectors: {len(CASES)} cases, {len(inputs)} input beats, {len(expected)} expected words in {directory}")
+
+
+def write_rom(path):
+    """Write the twiddle and log2 tables as a Verilog module of two synchronous ROMs."""
+    lines = [
+        "/*",
+        " * Twiddle and log2 tables of spectrum-v1, two synchronous ROMs",
+        " * Generated by tb/spectrum_model.py --write-rom: do not edit",
+        " */",
+        "",
+        "`timescale 1ns/100ps",
+        "",
+        "// keep_hierarchy: flattened, synthesis moves the output registers away and builds the tables from LUTs",
+        '(* keep_hierarchy = "yes" *)',
+        "module spectrum_v1_rom (",
+        "  input             clk,",
+        "  input      [10:0] twiddle_addr,",
+        "  output reg [17:0] twiddle_cos,",
+        "  output reg [17:0] twiddle_sin,",
+        "  input      [ 9:0] log_addr,",
+        "  output reg [ 7:0] log_data",
+        ");",
+        "",
+        '  (* rom_style = "block" *)',
+        "  reg [35:0] twiddle [0:2047];",
+        '  (* rom_style = "block" *)',
+        "  reg [ 7:0] log2_fraction [0:1023];",
+        "",
+        "  always @(posedge clk) begin",
+        "    {twiddle_sin, twiddle_cos} <= twiddle[twiddle_addr];",
+        "    log_data <= log2_fraction[log_addr];",
+        "  end",
+        "",
+        "  initial begin",
+    ]
+    lines += [f"    twiddle[{k}] = 36'h{(SIN_ROM[k] & 0x3FFFF) << 18 | (COS_ROM[k] & 0x3FFFF):09X};" for k in range(ROM_DEPTH)]
+    lines += [f"    log2_fraction[{m}] = 8'h{LOG_ROM[m]:02X};" for m in range(1 << LOG_INDEX_BITS)]
+    lines += ["  end", "", "endmodule", ""]
+    path.write_text("\n".join(lines))
+    print(f"rom: {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="compare the model with a floating-point FFT")
+    parser.add_argument("--write-rom", metavar="FILE", type=Path, help="write the ROM module")
+    parser.add_argument("--vectors", metavar="DIR", type=Path, help="write the test bench vectors")
+    args = parser.parse_args()
+    if args.write_rom:
+        write_rom(args.write_rom)
+    if args.vectors:
+        write_vectors(args.vectors)
+    if args.check:
+        problems = check_against_float()
+        for problem in problems:
+            print(f"FAIL  {problem}")
+        print(f"selftest signature {selftest_signature():08X}")
+        print("model check: " + ("FAIL" if problems else "PASS"))
+        return 1 if problems else 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

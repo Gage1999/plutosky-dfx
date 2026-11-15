@@ -33,7 +33,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 |---|---|
 | `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
 | `hw/dfx/` | DFX build: partition floorplan, module synthesis, static and module implementation scripts |
-| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
+| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `sw/service/` | the device service: HTTP API, WebSocket, radio and stream control |
@@ -66,6 +66,7 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 - `docs/hardware-design.md`: part identification, PL design, address map, GPIO contract, safety rules
 - `docs/rm-interface.md`: stream and control register ABI for reconfigurable modules
 - `docs/static-shell.md`: static shell registers, stream gates and decoupler
+- `docs/spectrum-v1.md`: spectrum module registers, arithmetic, payload scale and size
 - `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
 - `docs/build.md`: build system and reproducibility
 - `docs/verification.md`: build-time and on-board checks
