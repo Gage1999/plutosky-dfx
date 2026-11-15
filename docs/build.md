@@ -12,7 +12,7 @@ how reproducibility was verified.
 | Vendor `BOOT.bin`, `uramdisk.image.gz`, `uEnv.txt`, `devicetree.dtb` | SHA-256 in `third_party/downloads.lock` | OpenSourceSDRLab repository at a pinned commit |
 | Arm GNU Toolchain 13.3.rel1 | SHA-256 in `third_party/downloads.lock` | kernel and `BOOT.bin` packaging (`objcopy`, `ld`); hash matches Arm's published `.sha256asc` |
 | Linaro GCC 7.3.1 2018.05 | SHA-256 in `third_party/downloads.lock` | cross-compiles the device service (`make svc`), which must match the ramdisk's C library (glibc 2.25).  Same tarball and hash ADI's buildroot uses; fetched from Arm, which hosts Linaro's legacy toolchains since `releases.linaro.org` was retired |
-| CivetWeb 1.16, cJSON 1.7.19 | SHA-256 in `third_party/downloads.lock` | the device service's HTTP and JSON libraries, both MIT; GitHub release tag archives, extracted into `build/svc/third_party/` |
+| CivetWeb, cJSON | submodules `third_party/civetweb` at `v1.16` and `third_party/cjson` at `v1.7.19` | the device service's HTTP and JSON libraries, both MIT; compiled into the service binary |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
 | `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
 

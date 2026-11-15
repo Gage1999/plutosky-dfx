@@ -36,7 +36,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and shell test scripts |
-| `third_party/` | ADI HDL and Linux submodules, `downloads.lock` for pinned binaries |
+| `third_party/` | ADI HDL, ADI Linux, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
 
 ## Building

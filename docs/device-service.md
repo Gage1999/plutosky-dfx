@@ -148,7 +148,7 @@ Each parameter names the extension register it maps to.
 | `make deploy` | copies it to the board with the DFX files and starts it |
 | `make svc-board-test` | runs the contract test against the board |
 
-CivetWeb and cJSON are fetched at pinned hashes and compiled into the binary;
+CivetWeb and cJSON are pinned submodules, compiled into the binary;
 see `build.md`.  The service's build ID is the repository revision at build
 time.
 

@@ -59,8 +59,9 @@ SD_DIR := $(BUILD)/sd
 
 SVC_SRC := sw/service
 SVC_OUT := $(BUILD)/svc
-CIVETWEB := $(SVC_OUT)/third_party/civetweb-1.16
-CJSON := $(SVC_OUT)/third_party/cJSON-1.7.19
+CIVETWEB := third_party/civetweb
+CJSON := third_party/cjson
+SVC_LIB_HEADS := $(call submodule_head,$(CIVETWEB)) $(call submodule_head,$(CJSON))
 SVC_BOARD_SOURCES := $(wildcard $(SVC_SRC)/hw_board*.c)
 SVC_COMMON_SOURCES := $(filter-out $(SVC_BOARD_SOURCES) $(SVC_SRC)/hw_fake.c,$(wildcard $(SVC_SRC)/*.c))
 SVC_HEADERS := $(wildcard $(SVC_SRC)/*.h)
@@ -323,12 +324,6 @@ exit-test:
 
 svc-host: $(SVC_HOST)
 
-$(SVC_OUT)/third_party/.extracted: $(BUILD)/.fetched
-	rm -rf $(SVC_OUT)/third_party && mkdir -p $(SVC_OUT)/third_party
-	tar -xzf $(DOWNLOADS)/service/civetweb-1.16.tar.gz -C $(SVC_OUT)/third_party
-	tar -xzf $(DOWNLOADS)/service/cJSON-1.7.19.tar.gz -C $(SVC_OUT)/third_party
-	@touch $@
-
 # rewritten only when the revision or dirty state changes, so an unchanged tree does not relink
 $(SVC_OUT)/build_id.h: FORCE
 	@mkdir -p $(SVC_OUT)
@@ -337,7 +332,7 @@ $(SVC_OUT)/build_id.h: FORCE
 	@cmp -s $@.new $@ && rm $@.new || mv $@.new $@
 
 # vendored libraries are compiled without our warning flags
-$(SVC_OUT)/host/third_party.o: $(SVC_OUT)/third_party/.extracted
+$(SVC_OUT)/host/third_party.o: $(SVC_LIB_HEADS)
 	@mkdir -p $(dir $@)
 	$(HOST_CC) $(SVC_HOST_CFLAGS) -w $(SVC_DEFINES) $(SVC_INCLUDES) -c $(CIVETWEB)/src/civetweb.c -o $(SVC_OUT)/host/civetweb.o
 	$(HOST_CC) $(SVC_HOST_CFLAGS) -w -c $(CJSON)/cJSON.c -o $(SVC_OUT)/host/cJSON.o
@@ -362,7 +357,7 @@ $(BUILD)/toolchain-linaro/.extracted: $(LINARO_TARBALL)
 	tar -xJf $< -C $(BUILD)/toolchain-linaro
 	@touch $@
 
-$(SVC_OUT)/target/third_party.o: $(SVC_OUT)/third_party/.extracted $(BUILD)/toolchain-linaro/.extracted
+$(SVC_OUT)/target/third_party.o: $(SVC_LIB_HEADS) $(BUILD)/toolchain-linaro/.extracted
 	@mkdir -p $(dir $@)
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) -w $(SVC_DEFINES) $(SVC_INCLUDES) -c $(CIVETWEB)/src/civetweb.c -o $(SVC_OUT)/target/civetweb.o
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) -w -c $(CJSON)/cJSON.c -o $(SVC_OUT)/target/cJSON.o
