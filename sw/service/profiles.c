@@ -16,6 +16,17 @@ static const struct profile_info profile_table[] = {
 			{"payload_words", "Payload words per frame", NULL, 1, 8188, 508, 0x108},
 		},
 	},
+	{
+		.module_id = 3,
+		.title = "Spectrum",
+		.payload_format = "SPEC_U16",
+		.parameter_count = 3,
+		.parameters = {
+			{"fft_log2", "FFT size, log2", NULL, 8, 12, 10, 0x104},
+			{"avg_log2", "FFTs averaged per row, log2", NULL, 0, 10, 4, 0x108},
+			{"row_period_us", "Row period", "us", 1000, 4294967295LL, 100000, 0x10C},
+		},
+	},
 };
 
 const struct profile_info *profile_info_find(unsigned module_id)

@@ -2,8 +2,10 @@
 
 Power spectrum module: registers, arithmetic, payload scale and timing.
 
-Status: RTL simulated bit-exact against its model and implemented in the
-partition.  Not yet loaded on the board; no service or UI support yet.
+Status: RTL simulated bit-exact against its model, implemented in the
+partition, and loaded on the board through the device service, where a
+loopback tone reads correctly at every FFT size (`make spectrum-test`).
+The UI does not draw it yet.
 
 Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
 memories `hw/ip/common/sdp_ram.v`,
@@ -119,13 +121,12 @@ Frame header fields:
 
 ## Size in the partition
 
-Implemented against static build `085d63bf` on 2026-11-15, from an
-uncommitted tree, so this partial bitstream is for measurement only.
+Implemented against static build `085d63bf` on 2026-11-15, module build
+`41f8adad`.
 
 | Resource | Used | Partition | Share | `null-v1` |
 |---|---|---|---|---|
-| LUTs | 2187 | 14000 | 15.6 % | 572 |
-| Registers | 1981 | 28000 | 7.1 % | 785 |
+| LUTs | 2192 | 14000 | 15.7 % | 572 |
 | Block RAM (36 kbit tiles) | 15.5 | 40 | 38.8 % | 0 |
 | DSP blocks | 10 | 60 | 16.7 % | 0 |
 
@@ -166,3 +167,33 @@ uncommitted tree, so this partial bitstream is for measurement only.
 | stalled output | the next frame carries `FRAMES_DROPPED` and the counter moves |
 | invalid configuration | each register out of range gives `ERROR_CODE` 1 |
 | self-test | passes with the model's signature in under 10 ms |
+
+On the board, `make spectrum-test` (`tools/spectrum-test.py`) loads the
+module through the service at each FFT size while the TX1 DDS tone runs
+through the AD9363 digital loopback.  Nothing is transmitted.
+
+| Check | Pass condition |
+|---|---|
+| `N = <size>` | the switch ends in `ACTIVE`; the peak is in the bin of the tone; its level is within +1.0 and -2.5 dB of the DDS amplitude; it stands 40 dB above the median bin; 8 to 11 rows per second |
+| `negative tone` | a tone below the center frequency peaks in the upper half of the bins |
+| `tone off` | no bin above -60 dBFS |
+| `restore` | `null-v1` is loaded again and `ACTIVE` |
+
+Run on 2026-11-15 at 30.72 MSPS, tone at 3.84 MHz and 0.25 of full scale
+(-12.04 dBFS):
+
+| N | Peak bin | Level | Median bin | Rows/s | Switch |
+|---|---|---|---|---|---|
+| 256 | 32 | -12.05 dBFS | -96.1 dBFS | 10.0 | 0.22 s |
+| 512 | 64 | -12.05 dBFS | -99.1 dBFS | 10.0 | 0.22 s |
+| 1024 | 128 | -12.05 dBFS | -102.8 dBFS | 10.0 | 0.22 s |
+| 2048 | 256 | -12.06 dBFS | -105.8 dBFS | 10.0 | 0.22 s |
+| 4096 | 512 | -12.07 dBFS | -109.6 dBFS | 10.0 | 0.22 s |
+
+- The tone at -6.144 MHz, N = 1024, peaked in bin 819 at -12.28 dBFS: it
+  falls between two bins, so it reads lower
+- With the tone off the highest bin was at -132.4 dBFS
+- The loopback is digital, so the floor here is the arithmetic of the DDS
+  and the module, not receiver noise
+- Afterwards the contract test and `make exit-test` passed, with no kernel
+  fault

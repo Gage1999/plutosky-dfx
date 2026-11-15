@@ -114,7 +114,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -154,6 +154,7 @@ help:
 	@echo "deploy           copy the service, the UI and the DFX files to the board over SSH and start it"
 	@echo "svc-attach       record the URL of the service the board started at boot, for the board tests"
 	@echo "svc-board-test   run the API contract test against the service make deploy or make svc-attach recorded"
+	@echo "spectrum-test    load spectrum-v1 through the service and check a loopback tone at every FFT size"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
@@ -388,6 +389,11 @@ exit-test:
 # against a board that booted the service from its root filesystem: nothing is deployed
 phase2-test: $(SVC_HOST) $(UI_BUNDLE)
 	tools/phase2-test.py
+
+# loads spectrum-v1 through the service make deploy started and checks a loopback tone
+spectrum-test:
+	@test -f $(SVC_BOARD_URL) || { echo "spectrum-test: run make deploy first"; exit 1; }
+	tools/spectrum-test.py --url $$(cat $(SVC_BOARD_URL))
 
 svc-host: $(SVC_HOST)
 

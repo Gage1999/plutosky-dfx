@@ -68,6 +68,7 @@ lists them.
 | `make ui` | `build/ui/` | type-checks and bundles the browser UI; see `ui.md` |
 | `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see `ui.md` |
 | `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see `verification.md` |
+| `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size; see `spectrum-v1.md` |
 | `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see `verification.md` |
 | `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see `verification.md`.  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
 
