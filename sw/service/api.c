@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include "radio.h"
 #include "status.h"
+#include "stream.h"
 
 #define API_PREFIX "/api/v1/"
 #define BODY_MAX_BYTES 4096
@@ -32,8 +33,8 @@ static const struct route routes[] = {
 	{"GET", "profiles", false, ROUTE_READY, profiles_build, NULL},
 	{"PUT", "radio", false, ROUTE_READY, NULL, radio_update},
 	{"POST", "mode", false, ROUTE_LATER, NULL, NULL},
-	{"PUT", "mode/parameters", false, ROUTE_LATER, NULL, NULL},
-	{"PUT", "stream", false, ROUTE_LATER, NULL, NULL},
+	{"PUT", "mode/parameters", false, ROUTE_READY, NULL, stream_parameters_update},
+	{"PUT", "stream", false, ROUTE_READY, NULL, stream_update},
 	{"POST", "captures", false, ROUTE_LATER, NULL, NULL},
 	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL},
 	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL},
@@ -46,6 +47,7 @@ static const char *status_text(int status)
 	case 400: return "Bad Request";
 	case 404: return "Not Found";
 	case 405: return "Method Not Allowed";
+	case 409: return "Conflict";
 	case 501: return "Not Implemented";
 	default: return "Internal Server Error";
 	}
@@ -85,7 +87,7 @@ static int send_api_error(struct mg_connection *connection, const struct api_err
 	return send_json(connection, api_error->http_status, body);
 }
 
-static int send_error(struct mg_connection *connection, int status, const char *code, const char *message)
+int api_send_error(struct mg_connection *connection, int status, const char *code, const char *message)
 {
 	struct api_error error = {.http_status = status, .code = code};
 
@@ -125,7 +127,7 @@ static int handle_update(struct mg_connection *connection, const struct mg_reque
 	cJSON *reply;
 
 	if (!body)
-		return send_error(connection, 400, "invalid_json", "the body must be a JSON object of at most 4096 bytes");
+		return api_send_error(connection, 400, "invalid_json", "the body must be a JSON object of at most 4096 bytes");
 	reply = route->update(body, &error);
 	cJSON_Delete(body);
 	return reply ? send_json(connection, 200, reply) : send_api_error(connection, &error);
@@ -146,7 +148,7 @@ static int handle_api(struct mg_connection *connection, void *unused)
 
 	(void)unused;
 	if (strncmp(path, API_PREFIX, strlen(API_PREFIX)) != 0)
-		return send_error(connection, 404, "not_found", "no such endpoint");
+		return api_send_error(connection, 404, "not_found", "no such endpoint");
 	path += strlen(API_PREFIX);
 
 	for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
@@ -158,23 +160,23 @@ static int handle_api(struct mg_connection *connection, void *unused)
 		if (strcmp(request->request_method, route->method) != 0)
 			continue;
 		if (route->state == ROUTE_LATER)
-			return send_error(connection, 501, "not_implemented", "this endpoint is not implemented yet");
+			return api_send_error(connection, 501, "not_implemented", "this endpoint is not implemented yet");
 		if (route->update)
 			return handle_update(connection, request, route);
 		cJSON *body = route->build();
 		if (!body)
-			return send_error(connection, 500, "hardware_error", "could not read the hardware state");
+			return api_send_error(connection, 500, "hardware_error", "could not read the hardware state");
 		return send_json(connection, 200, body);
 	}
 	if (path_known)
-		return send_error(connection, 405, "method_not_allowed", "the endpoint does not support this method");
-	return send_error(connection, 404, "not_found", "no such endpoint");
+		return api_send_error(connection, 405, "method_not_allowed", "the endpoint does not support this method");
+	return api_send_error(connection, 404, "not_found", "no such endpoint");
 }
 
 static int handle_ws(struct mg_connection *connection, void *unused)
 {
 	(void)unused;
-	return send_error(connection, 501, "not_implemented", "the WebSocket is not implemented yet");
+	return api_send_error(connection, 400, "invalid_value", "this path only accepts a WebSocket upgrade");
 }
 
 void api_register(struct mg_context *context)

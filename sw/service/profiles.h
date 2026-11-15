@@ -21,6 +21,7 @@ struct profile_info {
 	unsigned module_id;
 	const char *title;
 	const char *payload_format;
+	unsigned input_samples_per_frame;
 	int parameter_count;
 	struct profile_parameter parameters[PROFILE_PARAMETER_MAX];
 };

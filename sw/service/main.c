@@ -14,6 +14,10 @@
 #include "hwthread.h"
 #include "manifest.h"
 #include "status.h"
+#include "stream.h"
+#include "ws.h"
+
+#define STREAM_POLL_INTERVAL_MS 2
 
 static void usage(const char *program)
 {
@@ -39,7 +43,7 @@ int main(int argc, char **argv)
 	};
 	static struct manifest manifest;
 	const char *manifest_path = NULL, *listen = "127.0.0.1:8080", *ui_dir = NULL, *bundle_manifest = NULL;
-	const char *server_options[16];
+	const char *server_options[24];
 	struct mg_callbacks callbacks = {0};
 	struct mg_context *context;
 	char error[160];
@@ -77,6 +81,8 @@ int main(int argc, char **argv)
 		fprintf(stderr, "cannot open the hardware layer\n");
 		return 1;
 	}
+	stream_init(&manifest);
+	hwthread_set_poll(stream_poll, STREAM_POLL_INTERVAL_MS);
 	if (hwthread_start() != 0) {
 		fprintf(stderr, "cannot start the hardware thread\n");
 		return 1;
@@ -87,6 +93,13 @@ int main(int argc, char **argv)
 	server_options[count++] = listen;
 	server_options[count++] = "num_threads";
 	server_options[count++] = "8";
+	// without pings the web server closes a WebSocket whose client has sent nothing for one timeout
+	server_options[count++] = "enable_websocket_ping_pong";
+	server_options[count++] = "yes";
+	server_options[count++] = "websocket_timeout_ms";
+	server_options[count++] = "10000";
+	server_options[count++] = "request_timeout_ms";
+	server_options[count++] = "10000";
 	server_options[count++] = "enable_directory_listing";
 	server_options[count++] = "no";
 	if (ui_dir) {
@@ -104,12 +117,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	api_register(context);
+	ws_start(context);
 	printf("plutosky-service %s (%s backend) listening on %s\n", SERVICE_BUILD_ID, hw_backend_name(), listen);
 	fflush(stdout);
 
 	sigwait(&signals, &signal_number);
+	// order: connections first, so no client is left; then the status ticker, which uses the hardware thread
 	mg_stop(context);
 	mg_exit_library();
+	ws_stop();
+	stream_shutdown();
 	hwthread_stop();
 	hw_close();
 	return 0;

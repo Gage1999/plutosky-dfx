@@ -7,19 +7,20 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 4: the service runs on the build host with a fake hardware
+Phase 2, step 5: the service runs on the build host with a fake hardware
 layer and on the board with the real one.  It serves status, profiles and
-static files, and sets the radio's receive settings.
+static files, sets the radio, starts and stops the loaded module's stream,
+and sends its frames and JSON events over the WebSocket.
 
 ## Layers
 
 | Layer | Files in `sw/service/` | Role |
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
-| Web | `api.c` | routes under `/api/v1` and `/ws`, JSON replies, the common error body |
-| Core | `status.c`, `radio.c`, `profiles.c`, `manifest.c` | builds replies, validates and applies radio requests, holds the profile table, reads the DFX manifest |
+| Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
+| Core | `status.c`, `radio.c`, `stream.c`, `profiles.c`, `manifest.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, holds the profile table, reads the DFX manifest |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
-| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
+| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
 Rules:
 
@@ -45,11 +46,14 @@ Rules:
 | `hw_read_fpga_manager` | FPGA manager state and flags |
 | `hw_read_radio`, `hw_read_radio_limits` | current radio settings, and the driver's limits and choices |
 | `hw_write_radio_center_frequency`, `_sample_rate`, `_rf_bandwidth`, `_gain_mode`, `_gain` | write one receive setting each; no range check and no read-back, which belong to `radio.c` |
+| `hw_write_module_extension` | write one register of the module's extension window |
+| `hw_stream_start` | reset the module, write its parameters, arm the DMA, open both gates; returns the frame size |
+| `hw_stream_stop` | close the ingress gate, quiesce the module, close the egress gate, stop the DMA |
+| `hw_stream_next_frame` | the next finished frame, if one is ready |
 | `hw_read_counters` | module and static shell counters |
 | `hw_read_module_extension` | one register of the loaded module's extension window |
 
-Write calls for the gates, the DMA and module loads are added by the steps
-that need them.
+Module loads are added by the step that needs them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
 in the DFX manifest and `null-v1` loaded.  Its radio imitates what the
@@ -60,6 +64,10 @@ outside manual mode, and a frequency read back slightly off the request.
 Setting `PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ` to a bandwidth makes the fake
 refuse that one value, which is how the contract test reaches the restore
 path.
+
+The fake's stream produces `null-v1` frames on a timer, with the same header
+and `TEST_U64` payload the real module emits, so one test checks payloads on
+both.  It skips frames when they are not collected, as the module does.
 
 ## Board hardware layer
 
@@ -94,6 +102,62 @@ service start.  `dma_errors` stays 0 until the service drives the DMA.
 
 The radio's receive port list is the driver's list cut down to the pairs
 this board wires to a connector, a table in `hw_board_radio.c`.
+
+## Stream
+
+`stream.c` owns the stream state: stopped (`IDLE`) or running (`ACTIVE`), the
+epoch number and the module's parameters.  Every change runs on the hardware
+thread.
+
+| Event | What happens |
+|---|---|
+| Start | find the loaded module in the manifest and profile table; `hw_stream_start` with the stored parameters; epoch + 1; `epoch` event |
+| Stop | `hw_stream_stop`; `stream_end` event with the reason |
+| Parameter change | check against the schema; stop if running; store and write the values; start again if it was running |
+| Sample-rate change | `radio.c` stops the stream before the write and starts it after, reason `radio_change` |
+| Egress fault | the stream is stopped with reason `fault` and `dma_errors` counts it.  Restarting is left to the client until the service has a recovery path |
+
+Frames: between jobs the hardware thread calls `stream_poll`, every 2 ms
+while a stream runs and not at all otherwise.  Each finished frame is
+checked (`magic`, header size, payload length), given the WebSocket header
+from `api.md`, and handed to `ws.c` without its padding.  A frame that fails
+the check is dropped and counted in `dma_errors`.
+
+Parameters are held by the service, because a module reset returns the
+registers to their defaults.  They are read from the module once, then
+written back at every start.
+
+Board specifics, in `hw_board_stream.c`:
+
+- Frame memory: the egress DMA device's second region, 1 MiB, used as 16
+  slots of 64 KiB.  The DMA's destination is the region's physical address
+  from sysfs plus the slot offset
+- Two transfers are kept queued in the DMA, so the module is not held up
+  while a finished frame waits to be read.  Completion is read from
+  `TRANSFER_DONE` by transfer ID.  The DMA interrupt is not used
+- Start order: frame size, DMA, egress gate, module `RUN`, ingress gate.
+  Stop order: ingress gate, `RUN` off, wait for `IDLE` while the DMA keeps
+  taking frames, egress gate, DMA.  Both follow `static-shell.md`
+- A module that is not idle 1 s after `RUN` is cleared is put into reset,
+  which closes both gates; `recoverable_errors` counts it (DFX-03)
+- Both receive channels are enabled
+
+## WebSocket fan-out
+
+`ws.c`.  The hardware thread never writes to a socket.
+
+| Part | Design |
+|---|---|
+| Frame buffers | a fixed pool of 64, each large enough for the largest frame; allocated once, about 4 MB |
+| Per client | a queue of at most 32 frames and 16 events, and a sender thread that does the blocking socket writes |
+| Publishing a frame | under one lock, for each client: skip if 50 ms have not passed since its last frame, drop and count if its queue is full, otherwise queue a reference |
+| Events | copied to each client's queue; a client with no room for one is marked failed and closed |
+| Late joiner | the latest `epoch` event is kept and queued after `hello` |
+| Status event | a ticker thread builds it once a second while any client is connected |
+| Client limit | 4.  Each open WebSocket holds one of the web server's 8 worker threads, so the limit keeps threads free for requests.  A slot is reserved when the upgrade request arrives |
+
+So memory is bounded by construction: the pool, plus 16 short strings per
+client.
 
 ## Radio requests
 

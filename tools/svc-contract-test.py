@@ -6,6 +6,7 @@ Usage: svc-contract-test.py --url <base-url>
 
 With --url the service is already running, on the board or the build host.
 The radio checks change the receive settings and put back the ones they found.
+The stream checks start and stop the module's stream and leave it stopped.
 A board that has had no module loaded since boot reports none, and the module
 checks are then skipped unless --require-module is given.
 With --spawn the script starts the binary on a free local port, tests it and
@@ -14,13 +15,16 @@ Exit status: 0 all checks passed, 1 a check failed, 2 the service was not reacha
 """
 
 import argparse
+import base64
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 REQUEST_TIMEOUT = 10
@@ -42,10 +46,142 @@ COUNTERS = [
 RADIO_NUMBERS = ["center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz", "gain_db"]
 # endpoints of later steps: move each to its own checks when it is implemented
 NOT_YET = [
-    ("POST", "/api/v1/mode"), ("PUT", "/api/v1/mode/parameters"),
-    ("PUT", "/api/v1/stream"), ("POST", "/api/v1/captures"), ("GET", "/api/v1/captures/1"),
-    ("DELETE", "/api/v1/captures/1"), ("GET", "/ws"),
+    ("POST", "/api/v1/mode"), ("POST", "/api/v1/captures"), ("GET", "/api/v1/captures/1"),
+    ("DELETE", "/api/v1/captures/1"),
 ]
+
+WS_HEADER = struct.Struct("<BBBBHHIIQIB3x")
+WS_FLAG_CLIENT_DROPPED = 1
+WS_FLAG_RATE_LIMITED = 2
+WS_CLIENT_LIMIT = 4
+WS_FRAMES_PER_SECOND = 20
+PAYLOAD_FORMAT_TEST_U64 = 1
+NULL_V1_DEFAULTS = {"frame_period_us": 100000, "payload_words": 508}
+# with --spawn: how much the service's memory may grow once a stalled client's queue is full
+# a quarter of what buffering the stalled client's frames would add: 20 frames/s of 64 KiB for the hold time
+# the host build's sanitizer makes small growth normal, so the limit cannot be near zero
+MEMORY_GROWTH_LIMIT_KB = 2048
+# long enough for the socket buffers and then the stalled client's queue to fill
+STALL_FILL_SECONDS = 9
+STALL_HOLD_SECONDS = 6
+EVENT_TIMEOUT = 5
+
+
+class WebSocketRefused(Exception):
+    """The server answered the upgrade request with an HTTP status other than 101."""
+
+
+class WebSocket:
+    """A minimal WebSocket client: enough to receive text and binary messages and answer pings."""
+
+    def __init__(self, base, receive_buffer=None):
+        url = urllib.parse.urlparse(base)
+        self.sock = socket.socket(socket.AF_INET6 if ":" in (url.hostname or "") else socket.AF_INET)
+        if receive_buffer:
+            # must be set before connecting to limit the window the server sees
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, receive_buffer)
+        self.sock.settimeout(REQUEST_TIMEOUT)
+        self.sock.connect((url.hostname, url.port or 80))
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET /ws HTTP/1.1\r\nHost: {url.netloc}\r\nUpgrade: websocket\r\n"
+                           f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                           f"Sec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.buffer = bytearray()
+        while b"\r\n\r\n" not in self.buffer:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise WebSocketRefused(0)
+            self.buffer += chunk
+        head, _, rest = bytes(self.buffer).partition(b"\r\n\r\n")
+        self.buffer = bytearray(rest)
+        status = int(head.split(None, 2)[1])
+        if status != 101:
+            self.sock.close()
+            raise WebSocketRefused(status)
+
+    def _read(self, count, deadline):
+        while len(self.buffer) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout()
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise ConnectionError("closed by the server")
+            self.buffer += chunk
+        data = bytes(self.buffer[:count])
+        del self.buffer[:count]
+        return data
+
+    def _send(self, opcode, payload=b""):
+        mask = os.urandom(4)
+        masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+        self.sock.settimeout(REQUEST_TIMEOUT)
+        self.sock.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
+
+    def receive(self, timeout):
+        """Return ("text", str), ("binary", bytes) or ("close", None); None if nothing arrives in time."""
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                first, second = self._read(2, deadline)
+                length = second & 0x7F
+                if length == 126:
+                    length = struct.unpack(">H", self._read(2, deadline))[0]
+                elif length == 127:
+                    length = struct.unpack(">Q", self._read(8, deadline))[0]
+                # once a message has begun the rest of it is waited for, so a frame is never cut in half
+                payload = self._read(length, max(deadline, time.monotonic() + REQUEST_TIMEOUT))
+                opcode = first & 0x0F
+                if opcode == 0x9:
+                    self._send(0xA, payload)
+                elif opcode == 0x8:
+                    return "close", None
+                elif opcode == 0x1:
+                    return "text", payload.decode()
+                elif opcode == 0x2:
+                    return "binary", payload
+        except socket.timeout:
+            return None
+        except (ConnectionError, OSError):
+            return "close", None
+
+    def next_event(self, event_type, timeout=EVENT_TIMEOUT):
+        """Return the next JSON event of the given type, skipping other messages; None if none arrives."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            message = self.receive(deadline - time.monotonic())
+            if message is None or message[0] == "close":
+                return None
+            if message[0] == "text":
+                event = parse(message[1])
+                if isinstance(event, dict) and event.get("type") == event_type:
+                    return event
+        return None
+
+    def frames(self, count=None, seconds=None, epoch=None):
+        """Collect binary frames as (header tuple, payload): count of them, or all that arrive in seconds.
+
+        With epoch, frames of other epochs are skipped.
+        """
+        deadline = time.monotonic() + (seconds if seconds is not None else EVENT_TIMEOUT)
+        frames = []
+        while time.monotonic() < deadline and (count is None or len(frames) < count):
+            message = self.receive(deadline - time.monotonic())
+            if message is None or message[0] == "close":
+                break
+            if message[0] == "binary" and len(message[1]) >= WS_HEADER.size:
+                header = WS_HEADER.unpack_from(message[1])
+                if epoch is None or header[6] == epoch:
+                    frames.append((header, message[1][WS_HEADER.size:]))
+        return frames
+
+    def close(self):
+        try:
+            self._send(0x8)
+        except OSError:
+            pass
+        self.sock.close()
 
 
 class Checker:
@@ -347,6 +483,256 @@ def expected_warnings(radio, capabilities):
     return fields
 
 
+def put_json(base, path, body):
+    status, _, payload = request(base, "PUT", path, body)
+    return status, parse(payload)
+
+
+def get_status(base):
+    return parse(request(base, "GET", "/api/v1/status")[2]) or {}
+
+
+def frame_problems(frames, epoch, frame_bytes):
+    """Check WebSocket frame headers and null-v1 payloads; returns a list of problems."""
+    problems = []
+    last_sequence = -1
+    for header, payload in frames:
+        (version, header_bytes, frame_type, _service_flags, module_id, payload_format, stream_epoch, sequence,
+         _first_sample_index, payload_bytes, _module_flags) = header
+        label = f"frame {sequence}"
+        if (version, header_bytes, frame_type) != (1, WS_HEADER.size, 1):
+            problems.append(f"{label}: version, header size or type is {(version, header_bytes, frame_type)}")
+        if module_id != 1 or payload_format != PAYLOAD_FORMAT_TEST_U64:
+            problems.append(f"{label}: module {module_id}, payload format {payload_format}")
+        if stream_epoch != epoch:
+            problems.append(f"{label}: epoch {stream_epoch}, expected {epoch}")
+        if payload_bytes != len(payload) or payload_bytes != frame_bytes - WS_HEADER.size:
+            problems.append(f"{label}: payload_bytes {payload_bytes}, message carries {len(payload)}, "
+                            f"expected {frame_bytes - WS_HEADER.size}")
+        elif struct.unpack(f"<{payload_bytes // 8}Q", payload) != tuple(
+                sequence << 32 | word for word in range(payload_bytes // 8)):
+            problems.append(f"{label}: payload words are not the TEST_U64 pattern")
+        if sequence <= last_sequence:
+            problems.append(f"{label}: sequence did not go up from {last_sequence}")
+        last_sequence = sequence
+    return problems[:6]
+
+
+def check_stream_errors(checker, base):
+    for name, path, body, code, field in (
+            ("stream: an empty request", "/api/v1/stream", {}, "invalid_value", "run"),
+            ("stream: run as a string", "/api/v1/stream", {"run": "yes"}, "invalid_value", "run"),
+            ("stream: an unknown field", "/api/v1/stream", {"run": True, "path": "/dev/mem"}, "unknown_field", "path"),
+            ("parameters: an unknown parameter", "/api/v1/mode/parameters", {"parameters": {"bogus": 1}},
+             "unknown_field", "bogus"),
+            ("parameters: a value above the schema limit", "/api/v1/mode/parameters",
+             {"parameters": {"payload_words": 9000}}, "out_of_range", "payload_words"),
+            ("parameters: a value of the wrong type", "/api/v1/mode/parameters",
+             {"parameters": {"payload_words": "16"}}, "invalid_value", "payload_words"),
+            ("parameters: values not wrapped in parameters", "/api/v1/mode/parameters", {"payload_words": 16},
+             "unknown_field", "payload_words")):
+        before = get_status(base)
+        status, reply = put_json(base, path, body)
+        error = reply.get("error", {}) if isinstance(reply, dict) else {}
+        after = get_status(base)
+        unchanged = (before.get("dfx") == after.get("dfx")
+                     and (before.get("module") or {}).get("parameters") == (after.get("module") or {}).get("parameters"))
+        checker.check(f"{name} gives 400 {code}, nothing changed",
+                      status == 400 and error.get("code") == code and error.get("field") == field and unchanged,
+                      f"got {status} {error}")
+
+
+def check_stream(checker, base, memory_kb):
+    """The stream, its WebSocket events and frames, parameters, rate limit and a stalled client."""
+    status, _, _ = request(base, "GET", "/ws")
+    checker.check("ws: a plain GET of /ws is refused with 400", status == 400, f"got {status}")
+    put_json(base, "/api/v1/mode/parameters", {"parameters": NULL_V1_DEFAULTS})
+    status, reply = put_json(base, "/api/v1/stream", {"run": False})
+    if not checker.check("stream: stop request accepted, state IDLE",
+                         status == 200 and isinstance(reply, dict) and reply.get("run") is False
+                         and reply.get("state") == "IDLE", f"got {status} {reply}"):
+        return
+    idle_epoch = reply["stream_epoch"]
+    check_stream_errors(checker, base)
+
+    try:
+        client = WebSocket(base)
+    except (WebSocketRefused, OSError) as error:
+        checker.check("ws: a client can connect", False, repr(error))
+        return
+    first = client.receive(EVENT_TIMEOUT)
+    hello = parse(first[1]) if first and first[0] == "text" else None
+    checker.check("ws: the first message is hello with the full status (SVC-04)",
+                  isinstance(hello, dict) and hello.get("type") == "hello"
+                  and isinstance(hello.get("status"), dict) and "api" in hello["status"]
+                  and hello["status"].get("dfx", {}).get("state") == "IDLE", f"got {str(first)[:120]}")
+    checker.check("ws: no frames while the stream is stopped", not client.frames(seconds=0.4))
+
+    status, reply = put_json(base, "/api/v1/stream", {"run": True})
+    epoch = reply.get("stream_epoch") if isinstance(reply, dict) else None
+    if not checker.check("stream: start request gives ACTIVE and the next epoch",
+                         status == 200 and reply.get("run") is True and reply.get("state") == "ACTIVE"
+                         and epoch == idle_epoch + 1, f"got {status} {reply}"):
+        client.close()
+        return
+    event = client.next_event("epoch") or {}
+    radio = get_status(base).get("radio", {})
+    checker.check("ws: epoch event describes the stream",
+                  event.get("stream_epoch") == epoch and event.get("profile") == "null-v1"
+                  and event.get("module_id") == 1 and event.get("payload_format") == "TEST_U64"
+                  and event.get("frame_bytes") == 32 + 8 * NULL_V1_DEFAULTS["payload_words"]
+                  and event.get("input_samples_per_frame") == 0
+                  and event.get("sample_rate_sps") == radio.get("sample_rate_sps")
+                  and event.get("center_frequency_hz") == radio.get("center_frequency_hz")
+                  and event.get("parameters") == NULL_V1_DEFAULTS, f"got {event}")
+    frames = client.frames(count=5, epoch=epoch)
+    problems = frame_problems(frames, epoch, event.get("frame_bytes", 0))
+    checker.check("ws: five binary frames with a valid header and the module's payload (SVC-05)",
+                  len(frames) == 5 and not problems, f"{len(frames)} frames; " + "; ".join(problems))
+    body = get_status(base)
+    checker.check("status: ACTIVE, the same epoch, frames counted while the stream runs",
+                  body.get("dfx", {}).get("state") == "ACTIVE" and body["dfx"].get("stream_epoch") == epoch
+                  and body.get("counters", {}).get("output_frames", 0) > 0
+                  and body["counters"].get("ws_frames_sent", 0) >= 5 and body["counters"].get("ws_clients") == 1,
+                  f"dfx {body.get('dfx')}, counters {body.get('counters')}")
+    event = client.next_event("status") or {}
+    checker.check("ws: periodic status event carries dfx, radio, counters and fpga_manager",
+                  all(isinstance(event.get(key), dict) for key in ("dfx", "radio", "counters", "fpga_manager"))
+                  and event.get("dfx", {}).get("stream_epoch") == epoch, f"got keys {sorted(event)}")
+    status, reply = put_json(base, "/api/v1/stream", {"run": True})
+    checker.check("stream: starting a running stream changes nothing",
+                  status == 200 and reply.get("stream_epoch") == epoch, f"got {status} {reply}")
+
+    late = WebSocket(base)
+    kinds = [parse(message[1]).get("type") if message and message[0] == "text" else None
+             for message in (late.receive(EVENT_TIMEOUT), late.receive(EVENT_TIMEOUT))]
+    checker.check("ws: a client joining mid-stream gets hello, then the current epoch event",
+                  kinds == ["hello", "epoch"], f"got {kinds}")
+    late.close()
+
+    small = {"frame_period_us": 20000, "payload_words": 16}
+    status, reply = put_json(base, "/api/v1/mode/parameters", {"parameters": small})
+    checker.check("parameters: new values accepted and returned",
+                  status == 200 and isinstance(reply, dict) and reply.get("parameters") == small,
+                  f"got {status} {reply}")
+    end = client.next_event("stream_end") or {}
+    event = client.next_event("epoch") or {}
+    checker.check("ws: a parameter change ends the epoch and starts the next one",
+                  end.get("stream_epoch") == epoch and end.get("reason") == "parameter_change"
+                  and event.get("stream_epoch") == epoch + 1 and event.get("parameters") == small
+                  and event.get("frame_bytes") == 32 + 8 * small["payload_words"], f"got {end} then {event}")
+    epoch += 1
+    frames = client.frames(count=5, epoch=epoch)
+    problems = frame_problems(frames, epoch, 32 + 8 * small["payload_words"])
+    checker.check("ws: frames of the new epoch have the new size and restart their sequence",
+                  len(frames) == 5 and not problems and frames[0][0][7] < 50,
+                  f"{len(frames)} frames; " + "; ".join(problems))
+    checker.check("status: module parameters show the new values",
+                  (get_status(base).get("module") or {}).get("parameters") == small)
+
+    put_json(base, "/api/v1/mode/parameters", {"parameters": {"frame_period_us": 5000}})
+    epoch += 1
+    client.next_event("epoch")
+    window = 3
+    frames = client.frames(seconds=window, epoch=epoch)
+    checker.check("ws: a 200 frames/s module is forwarded at about 20 frames/s, flagged RATE_LIMITED",
+                  WS_FRAMES_PER_SECOND * window * 0.6 <= len(frames) <= WS_FRAMES_PER_SECOND * window + 4
+                  and all(header[3] & WS_FLAG_RATE_LIMITED for header, _ in frames[1:]),
+                  f"{len(frames)} frames in {window} s")
+
+    original_rate = radio.get("sample_rate_sps")
+    other_rate = 4000000 if original_rate != 4000000 else 8000000
+    put_json(base, "/api/v1/radio", {"sample_rate_sps": other_rate})
+    end = client.next_event("stream_end") or {}
+    event = client.next_event("epoch") or {}
+    checker.check("ws: a sample-rate change restarts the stream under a new epoch",
+                  end.get("reason") == "radio_change" and end.get("stream_epoch") == epoch
+                  and event.get("stream_epoch") == epoch + 1 and event.get("sample_rate_sps") == other_rate,
+                  f"got {end} then {event}")
+    put_json(base, "/api/v1/radio", {"sample_rate_sps": original_rate})
+    epoch += 2
+    client.next_event("epoch")
+
+    check_stalled_client(checker, base, client, memory_kb)
+
+    extra = []
+    try:
+        while len(extra) < WS_CLIENT_LIMIT - 1:
+            extra.append(WebSocket(base))
+        try:
+            WebSocket(base).close()
+            refused = None
+        except WebSocketRefused as error:
+            refused = error.args[0]
+        checker.check(f"ws: a client beyond the limit of {WS_CLIENT_LIMIT} is refused with 409", refused == 409,
+                      f"got {refused}")
+    except (WebSocketRefused, OSError) as error:
+        checker.check(f"ws: {WS_CLIENT_LIMIT} clients can connect at once", False, repr(error))
+    for other in extra:
+        other.close()
+
+    status, reply = put_json(base, "/api/v1/stream", {"run": False})
+    end = client.next_event("stream_end") or {}
+    checker.check("stream: stop gives IDLE and a stream_end event with reason stopped",
+                  status == 200 and reply.get("state") == "IDLE" and end.get("reason") == "stopped",
+                  f"got {status} {reply}, event {end}")
+    client.frames(seconds=0.3)
+    checker.check("ws: no frames after the stream stopped", not client.frames(seconds=0.5))
+    client.close()
+    put_json(base, "/api/v1/mode/parameters", {"parameters": NULL_V1_DEFAULTS})
+    deadline = time.monotonic() + EVENT_TIMEOUT
+    while time.monotonic() < deadline and get_status(base).get("counters", {}).get("ws_clients") != 0:
+        time.sleep(0.2)
+    body = get_status(base)
+    checker.check("status: no clients left, stream IDLE, default parameters back",
+                  body.get("counters", {}).get("ws_clients") == 0 and body.get("dfx", {}).get("state") == "IDLE"
+                  and (body.get("module") or {}).get("parameters") == NULL_V1_DEFAULTS,
+                  f"counters {body.get('counters')}, dfx {body.get('dfx')}")
+
+
+def check_stalled_client(checker, base, client, memory_kb):
+    """A client that stops reading must cost frames for itself only (SVC-09)."""
+    large = {"frame_period_us": 20000, "payload_words": 8188}
+    put_json(base, "/api/v1/mode/parameters", {"parameters": large})
+    event = client.next_event("epoch") or {}
+    epoch = event.get("stream_epoch")
+    try:
+        stalled = WebSocket(base, receive_buffer=4096)
+    except (WebSocketRefused, OSError) as error:
+        checker.check("ws: a second client can connect for the overload test", False, repr(error))
+        return
+    before = get_status(base).get("counters", {})
+    start = time.monotonic()
+    frames = client.frames(seconds=STALL_FILL_SECONDS, epoch=epoch)
+    filled = get_status(base).get("counters", {})
+    memory_filled = memory_kb() if memory_kb else None
+    frames += client.frames(seconds=STALL_HOLD_SECONDS, epoch=epoch)
+    slowest = 0.0
+    for _ in range(5):
+        began = time.monotonic()
+        after = get_status(base).get("counters", {})
+        slowest = max(slowest, time.monotonic() - began)
+    elapsed = time.monotonic() - start
+    problems = frame_problems(frames, epoch, 32 + 8 * large["payload_words"])
+    rate = len(frames) / elapsed
+    checker.check("overload: the reading client keeps its frames while another client is stalled",
+                  rate >= WS_FRAMES_PER_SECOND * 0.5 and not problems,
+                  f"{rate:.1f} frames/s; " + "; ".join(problems))
+    checker.check("overload: frames for the stalled client are dropped and counted (SVC-09)",
+                  filled.get("ws_frames_dropped", 0) > before.get("ws_frames_dropped", 0)
+                  and after.get("ws_frames_dropped", 0) > filled.get("ws_frames_dropped", 0),
+                  f"ws_frames_dropped {before.get('ws_frames_dropped')} -> {filled.get('ws_frames_dropped')} "
+                  f"-> {after.get('ws_frames_dropped')}")
+    checker.check("overload: status requests stay fast", slowest < 1.0, f"slowest {slowest:.2f} s")
+    if memory_kb:
+        growth = memory_kb() - memory_filled
+        checker.check("overload: memory stays flat while frames keep being dropped",
+                      growth < MEMORY_GROWTH_LIMIT_KB, f"grew {growth} kB in {STALL_HOLD_SECONDS} s")
+    stalled.close()
+    put_json(base, "/api/v1/mode/parameters", {"parameters": NULL_V1_DEFAULTS})
+    client.next_event("epoch")
+
+
 def check_profiles(checker, base, status_body):
     status, content_type, payload = request(base, "GET", "/api/v1/profiles")
     body = parse(payload)
@@ -399,12 +785,16 @@ def check_static_files(checker, base):
                   f"got {status}")
 
 
-def run_checks(base, expect_ui, require_module, fake_faults):
+def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
     checker = Checker()
     status_body = check_status(checker, base, require_module)
     check_profiles(checker, base, status_body)
     if status_body:
         check_radio(checker, base, status_body["capabilities"], fake_faults)
+        if status_body.get("module"):
+            check_stream(checker, base, memory_kb)
+        else:
+            checker.skip("stream and WebSocket checks", "no module is answering")
     check_error(checker, base, "GET", "/api/v1/no-such-endpoint", 404, "not_found")
     check_error(checker, base, "GET", "/api/v2/status", 404, "not_found")
     check_error(checker, base, "POST", "/api/v1/status", 405, "method_not_allowed")
@@ -414,6 +804,12 @@ def run_checks(base, expect_ui, require_module, fake_faults):
     if expect_ui:
         check_static_files(checker, base)
     return checker.failures
+
+
+def resident_kb(pid):
+    """Resident memory of a local process in kB."""
+    with open(f"/proc/{pid}/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("VmRSS:"))
 
 
 def free_port():
@@ -464,14 +860,16 @@ def main():
         command = [arguments.spawn, "--dfx-manifest", arguments.dfx_manifest, "--listen", listen]
         if arguments.ui_dir:
             command += ["--ui-dir", arguments.ui_dir]
-        environment = {**os.environ, FAKE_REJECT_VARIABLE: str(FAKE_REJECTED_BANDWIDTH_HZ)}
+        # the sanitizer keeps freed memory back for a while by default, which would hide a flat memory use
+        environment = {**os.environ, FAKE_REJECT_VARIABLE: str(FAKE_REJECTED_BANDWIDTH_HZ),
+                       "ASAN_OPTIONS": "quarantine_size_mb=0"}
         process = subprocess.Popen(command, env=environment)
         try:
             base = f"http://{listen}"
             if not wait_until_up(base, process):
                 print("svc-contract-test: the service did not start", file=sys.stderr)
                 return 2
-            failures = run_checks(base, bool(arguments.ui_dir), True, True)
+            failures = run_checks(base, bool(arguments.ui_dir), True, True, lambda: resident_kb(process.pid))
         finally:
             process.terminate()
             exit_code = process.wait(timeout=10)

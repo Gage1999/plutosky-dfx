@@ -17,6 +17,9 @@ void status_init(const struct service_config *config);
 /* Build the reply body for GET /api/v1/status; NULL if the hardware could not be read. Caller frees */
 cJSON *status_build(void);
 
+/* Build the periodic WebSocket status event: the changing parts of the status reply. NULL as above. Caller frees */
+cJSON *status_event_build(void);
+
 /* Build the reply body for GET /api/v1/profiles. Caller frees */
 cJSON *profiles_build(void);
 

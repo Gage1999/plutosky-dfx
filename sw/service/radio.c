@@ -4,11 +4,11 @@
  */
 #include "radio.h"
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "hwthread.h"
+#include "stream.h"
 
 #define MANUAL_GAIN_MODE "manual"
 
@@ -32,24 +32,12 @@ struct radio_job {
 	struct api_error *error;
 	bool failed;
 	struct hw_radio result;
+	bool stream_paused;
 	// set when a frequency move left a manual gain different from the one asked for or held
 	bool gain_adjusted;
 	int gain_wanted;
 	struct hw_range gain_range;
 };
-
-static void set_error(struct api_error *error, int http_status, const char *code, const char *field,
-		      const char *format, ...)
-{
-	va_list arguments;
-
-	error->http_status = http_status;
-	error->code = code;
-	snprintf(error->field, sizeof(error->field), "%s", field ? field : "");
-	va_start(arguments, format);
-	vsnprintf(error->message, sizeof(error->message), format, arguments);
-	va_end(arguments);
-}
 
 static void add_warning(cJSON *warnings, const char *field, const char *code, const char *message)
 {
@@ -107,7 +95,7 @@ static bool check_range(bool present, int64_t value, struct hw_range range, cons
 {
 	if (!present || in_range(value, range))
 		return true;
-	set_error(error, 400, "out_of_range", field, "%s must be %lld to %lld", field, (long long)range.min,
+	api_error_set(error, 400, "out_of_range", field, "%s must be %lld to %lld", field, (long long)range.min,
 		  (long long)range.max);
 	return false;
 }
@@ -136,7 +124,7 @@ static void refused(struct radio_job *job, const struct hw_radio *previous, unsi
 		    int result)
 {
 	restore(previous, written);
-	set_error(job->error, 500, "hardware_error", field, "the driver refused %s: %s", field, strerror(-result));
+	api_error_set(job->error, 500, "hardware_error", field, "the driver refused %s: %s", field, strerror(-result));
 	job->failed = true;
 }
 
@@ -154,7 +142,7 @@ static void apply_request(void *argument)
 
 	job->failed = true;
 	if (hw_read_radio_limits(&limits) != 0 || hw_read_radio(&previous) != 0) {
-		set_error(error, 500, "hardware_error", NULL, "could not read the radio");
+		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
 		return;
 	}
 	if (!check_range(request->has_frequency, request->frequency, limits.center_frequency_hz, "center_frequency_hz",
@@ -163,16 +151,16 @@ static void apply_request(void *argument)
 	    !check_range(request->has_bandwidth, request->bandwidth, limits.rf_bandwidth_hz, "rf_bandwidth_hz", error))
 		return;
 	if (request->has_gain_mode && !in_choices(request->gain_mode, limits.gain_modes, limits.gain_mode_count)) {
-		set_error(error, 400, "invalid_value", "gain_mode", "gain_mode is not one of the supported modes");
+		api_error_set(error, 400, "invalid_value", "gain_mode", "gain_mode is not one of the supported modes");
 		return;
 	}
 	if (request->has_rf_port && !in_choices(request->rf_port, limits.rf_ports, limits.rf_port_count)) {
-		set_error(error, 400, "invalid_value", "rf_port", "rf_port is not a port this board connects");
+		api_error_set(error, 400, "invalid_value", "rf_port", "rf_port is not a port this board connects");
 		return;
 	}
 	gain_mode = request->has_gain_mode ? request->gain_mode : previous.gain_mode;
 	if (request->has_gain && strcmp(gain_mode, MANUAL_GAIN_MODE) != 0) {
-		set_error(error, 400, "invalid_value", "gain_db", "gain_db can only be set when gain_mode is manual");
+		api_error_set(error, 400, "invalid_value", "gain_db", "gain_db can only be set when gain_mode is manual");
 		return;
 	}
 	// the gain range belongs to a frequency band, so with a move the gain is fitted to it afterwards
@@ -182,6 +170,8 @@ static void apply_request(void *argument)
 
 	job->failed = false;
 	if (request->has_rate && request->rate != previous.sample_rate_sps) {
+		// frame timing follows the sample rate, so a running stream ends here and a new one starts after
+		job->stream_paused = stream_pause("radio_change");
 		written |= WROTE_RATE;
 		if ((result = hw_write_radio_sample_rate(request->rate)) != 0)
 			return refused(job, &previous, written, "sample_rate_sps", result);
@@ -212,7 +202,7 @@ static void apply_request(void *argument)
 		return refused(job, &previous, written, "gain_db", result);
 
 	if (hw_read_radio(&job->result) != 0) {
-		set_error(error, 500, "hardware_error", NULL, "could not read the radio back");
+		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio back");
 		job->failed = true;
 		return;
 	}
@@ -224,23 +214,19 @@ static void apply_request(void *argument)
 			     job->result.gain_db != job->gain_wanted;
 }
 
-/* Read a whole-number field; returns false with the error filled in when it is not one */
-static bool parse_integer(const cJSON *item, int64_t *value, struct api_error *error)
+static void apply_and_resume(void *argument)
 {
-	// 2^53: above it a JSON number no longer holds every integer
-	if (!cJSON_IsNumber(item) || item->valuedouble < -9007199254740992.0 || item->valuedouble > 9007199254740992.0 ||
-	    (double)(int64_t)item->valuedouble != item->valuedouble) {
-		set_error(error, 400, "invalid_value", item->string, "%s must be a whole number", item->string);
-		return false;
-	}
-	*value = (int64_t)item->valuedouble;
-	return true;
+	struct radio_job *job = argument;
+
+	apply_request(job);
+	if (job->stream_paused)
+		stream_resume();
 }
 
 static bool parse_text(const cJSON *item, char *text, struct api_error *error)
 {
 	if (!cJSON_IsString(item) || strlen(item->valuestring) >= HW_TEXT_MAX) {
-		set_error(error, 400, "invalid_value", item->string, "%s must be a short string", item->string);
+		api_error_set(error, 400, "invalid_value", item->string, "%s must be a short string", item->string);
 		return false;
 	}
 	snprintf(text, HW_TEXT_MAX, "%s", item->valuestring);
@@ -257,15 +243,15 @@ static bool parse_request(const cJSON *body, struct radio_request *request, stru
 		bool ok;
 
 		if (strcmp(item->string, "center_frequency_hz") == 0) {
-			ok = request->has_frequency = parse_integer(item, &request->frequency, error);
+			ok = request->has_frequency = api_parse_integer(item, &request->frequency, error);
 		} else if (strcmp(item->string, "sample_rate_sps") == 0) {
-			ok = request->has_rate = parse_integer(item, &request->rate, error);
+			ok = request->has_rate = api_parse_integer(item, &request->rate, error);
 		} else if (strcmp(item->string, "rf_bandwidth_hz") == 0) {
-			ok = request->has_bandwidth = parse_integer(item, &request->bandwidth, error);
+			ok = request->has_bandwidth = api_parse_integer(item, &request->bandwidth, error);
 		} else if (strcmp(item->string, "gain_db") == 0) {
-			ok = request->has_gain = parse_integer(item, &gain, error);
+			ok = request->has_gain = api_parse_integer(item, &gain, error);
 			if (ok && (gain < -1000 || gain > 1000)) {
-				set_error(error, 400, "out_of_range", "gain_db", "gain_db is far outside any gain range");
+				api_error_set(error, 400, "out_of_range", "gain_db", "gain_db is far outside any gain range");
 				ok = false;
 			}
 			request->gain = (int)gain;
@@ -274,7 +260,7 @@ static bool parse_request(const cJSON *body, struct radio_request *request, stru
 		} else if (strcmp(item->string, "rf_port") == 0) {
 			ok = request->has_rf_port = parse_text(item, request->rf_port, error);
 		} else {
-			set_error(error, 400, "unknown_field", item->string, "%.40s is not a radio setting", item->string);
+			api_error_set(error, 400, "unknown_field", item->string, "%.40s is not a radio setting", item->string);
 			ok = false;
 		}
 		if (!ok)
@@ -292,7 +278,7 @@ cJSON *radio_update(const cJSON *body, struct api_error *error)
 
 	if (!parse_request(body, &request, error))
 		return NULL;
-	hwthread_call(apply_request, &job);
+	hwthread_call(apply_and_resume, &job);
 	if (job.failed)
 		return NULL;
 	reply = cJSON_CreateObject();

@@ -6,6 +6,13 @@
 #define HWTHREAD_H
 
 typedef void (*hw_job_fn)(void *argument);
+typedef int (*hw_poll_fn)(void);
+
+/*
+ * Register work the hardware thread does on its own between jobs; call before hwthread_start
+ * poll runs after every job, and again every interval_ms for as long as it returns nonzero
+ */
+void hwthread_set_poll(hw_poll_fn poll, unsigned interval_ms);
 
 int hwthread_start(void);
 void hwthread_stop(void);

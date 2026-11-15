@@ -11,6 +11,8 @@
 
 #define HW_TEXT_MAX 32
 #define HW_CHOICE_MAX 4
+#define HW_STREAM_PARAMETER_MAX 8
+#define HW_FRAME_BYTES_MAX 65536
 
 struct hw_options {
 	const char *dfx_manifest_path;
@@ -42,6 +44,13 @@ struct hw_radio {
 	int gain_db;
 	char rf_port[HW_TEXT_MAX];
 	bool tx_lo_enabled;
+};
+
+/* Extension registers written between the module's reset and its start */
+struct hw_stream_setup {
+	int parameter_count;
+	uint32_t offsets[HW_STREAM_PARAMETER_MAX];
+	uint32_t values[HW_STREAM_PARAMETER_MAX];
 };
 
 struct hw_range {
@@ -103,5 +112,28 @@ int hw_write_radio_gain(int db);
  * -ENODEV as for hw_read_module_id
  */
 int hw_read_module_extension(uint32_t offset, uint32_t *value);
+
+/* Write one register of the loaded module's extension window; -ENODEV as for hw_read_module_id */
+int hw_write_module_extension(uint32_t offset, uint32_t value);
+
+/*
+ * Start the loaded module's stream: reset it, write the setup, arm the DMA, open both gates
+ * frame_bytes returns the module's frame size; -ENODEV when no module answers, -EINVAL when the
+ * module refuses the setup. After a failure nothing is left running
+ */
+int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes);
+
+/*
+ * Stop the stream: close the ingress gate, let the module finish its frame, close the egress gate, stop the DMA
+ * -ETIMEDOUT when the module did not go idle in time and was forced into reset; the stream is stopped either way
+ */
+int hw_stream_stop(void);
+
+/*
+ * Fetch the next finished frame of the running stream
+ * Returns 1 with frame pointing at frame_bytes bytes that stay valid until the next hw_stream call,
+ * 0 when none is ready, or a negative errno when the stream has faulted and must be stopped
+ */
+int hw_stream_next_frame(const uint8_t **frame);
 
 #endif

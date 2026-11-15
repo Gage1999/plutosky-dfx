@@ -15,6 +15,8 @@
 #include "hwthread.h"
 #include "profiles.h"
 #include "radio.h"
+#include "stream.h"
+#include "ws.h"
 
 #define API_VERSION "1.0"
 #define SERVICE_VERSION "0.1.0"
@@ -185,32 +187,37 @@ static cJSON *module_json(const struct snapshot *snapshot)
 	return object;
 }
 
-static cJSON *counters_json(const struct hw_counters *counters)
+static cJSON *counters_json(const struct hw_counters *counters, const struct stream_view *stream)
 {
 	cJSON *object = cJSON_CreateObject();
+	struct ws_counters sockets;
+
+	ws_get_counters(&sockets);
 
 	cJSON_AddNumberToObject(object, "input_samples", (double)counters->input_samples);
 	cJSON_AddNumberToObject(object, "output_frames", (double)counters->output_frames);
 	cJSON_AddNumberToObject(object, "dropped_frames", (double)counters->dropped_frames);
 	cJSON_AddNumberToObject(object, "saturated_frames", (double)counters->saturated_frames);
 	cJSON_AddNumberToObject(object, "overruns", (double)counters->overruns);
-	cJSON_AddNumberToObject(object, "dma_errors", (double)counters->dma_errors);
+	cJSON_AddNumberToObject(object, "dma_errors", (double)stream->dma_errors);
 	cJSON_AddNumberToObject(object, "framing_errors", (double)counters->framing_errors);
 	cJSON_AddNumberToObject(object, "switch_failures", 0);
-	cJSON_AddNumberToObject(object, "recoverable_errors", 0);
-	cJSON_AddNumberToObject(object, "ws_clients", 0);
-	cJSON_AddNumberToObject(object, "ws_frames_sent", 0);
-	cJSON_AddNumberToObject(object, "ws_frames_dropped", 0);
+	cJSON_AddNumberToObject(object, "recoverable_errors", (double)stream->recoverable_errors);
+	cJSON_AddNumberToObject(object, "ws_clients", sockets.clients);
+	cJSON_AddNumberToObject(object, "ws_frames_sent", (double)sockets.frames_sent);
+	cJSON_AddNumberToObject(object, "ws_frames_dropped", (double)sockets.frames_dropped);
 	return object;
 }
 
 cJSON *status_build(void)
 {
 	struct snapshot snapshot = {0};
+	struct stream_view stream;
 	struct timespec now;
 	cJSON *root, *service, *firmware, *dfx, *fpga_manager;
 
 	hwthread_call(collect_snapshot, &snapshot);
+	stream_get_view(&stream);
 	if (snapshot.result != 0)
 		return NULL;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -236,10 +243,10 @@ cJSON *status_build(void)
 	cJSON_AddItemToObject(root, "module", module_json(&snapshot));
 
 	dfx = cJSON_AddObjectToObject(root, "dfx");
-	cJSON_AddStringToObject(dfx, "state", "IDLE");
+	cJSON_AddStringToObject(dfx, "state", stream.running ? "ACTIVE" : "IDLE");
 	cJSON_AddNullToObject(dfx, "stage");
 	cJSON_AddNumberToObject(dfx, "transition_id", 0);
-	cJSON_AddNumberToObject(dfx, "stream_epoch", 0);
+	cJSON_AddNumberToObject(dfx, "stream_epoch", stream.epoch);
 	cJSON_AddNullToObject(dfx, "last_error");
 
 	fpga_manager = cJSON_AddObjectToObject(root, "fpga_manager");
@@ -248,8 +255,24 @@ cJSON *status_build(void)
 
 	cJSON_AddItemToObject(root, "radio", radio_to_json(&snapshot.radio));
 	cJSON_AddItemToObject(root, "capabilities", capabilities_json(&snapshot.limits));
-	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters));
+	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters, &stream));
 	return root;
+}
+
+cJSON *status_event_build(void)
+{
+	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager"};
+	cJSON *status = status_build();
+	cJSON *event;
+
+	if (!status)
+		return NULL;
+	event = cJSON_CreateObject();
+	cJSON_AddStringToObject(event, "type", "status");
+	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+		cJSON_AddItemToObject(event, parts[i], cJSON_DetachItemFromObjectCaseSensitive(status, parts[i]));
+	cJSON_Delete(status);
+	return event;
 }
 
 static cJSON *parameter_schema_json(const struct profile_parameter *parameter)

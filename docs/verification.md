@@ -223,8 +223,17 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | `PUT /api/v1/radio`, rejected | each hard limit crossed by one, wrong types, unknown mode, unconnected port, a transmit setting, a filesystem path, bad JSON, an oversized body.  After each one the status reply must show the radio unchanged (RAD-02, RAD-05, SVC-06) |
 | `PUT /api/v1/radio`, driver fault | mock only: the fake driver refuses one write partway; the reply is `hardware_error` and the earlier settings are back |
 | Transmit | no transmit capability and no `tx_enabled` warning in status (RAD-05) |
+| Stream | start and stop through `PUT /api/v1/stream`: state, epoch number, no frames while stopped, a repeated start changes nothing |
+| WebSocket events | `hello` with the full status first; `epoch` describing the stream; `status` once a second; `stream_end` with the reason; a client joining mid-stream gets `hello` then `epoch` (SVC-04) |
+| WebSocket frames | header fields, epoch, rising sequence, payload length, and every payload word against the `TEST_U64` pattern (SVC-05) |
+| Parameters | new values end the epoch and start the next with the new frame size; unknown names, wrong types and out-of-range values change nothing (SVC-06) |
+| Rate limit | a module set to 200 frames/s reaches the client at about 20 per second, flagged `RATE_LIMITED` |
+| Radio and stream | a sample-rate change ends the epoch with `radio_change` and starts the next |
+| Overload | with 64 KiB frames, one client stops reading: the other keeps at least half its frame rate with intact payloads, `ws_frames_dropped` keeps rising, status requests answer within 1 s (SVC-09) |
+| Memory under overload | host only: once the stalled client's queue is full, memory grows by less than a quarter of what buffering its frames would add |
+| Client limit | a fifth WebSocket is refused with 409 |
 | Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
-| Later endpoints | mode, stream, captures and `/ws` answer 501 `not_implemented` until their step |
+| Later endpoints | mode and captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 
 `make svc-board-test` runs the same script against the board, at the URL
@@ -238,6 +247,12 @@ ROM, the FPGA manager and the radio driver.
 - to test with a module: `make load-rm RM=null_v1`, then `make deploy`
 - the radio checks change the receive settings on the board and finish by
   putting back the ones they found
+- the stream checks start and stop the module's stream and leave it stopped
+  with default parameters; they take about a minute
+- the memory check cannot run against the board, since the test only speaks
+  HTTP.  Measured by hand on 2026-11-14 over SSH: with one stalled client and
+  64 KiB frames for 90 s, the service's resident memory stayed at 3256 kB and
+  it used about 8 % of one CPU core
 - the static file checks need a UI bundle on the board, which arrives with
   the UI; they do not run yet
 

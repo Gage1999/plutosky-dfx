@@ -3,9 +3,10 @@
 The HTTP and WebSocket contract between the device service and the browser UI.
 
 Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
-`GET /api/v1/profiles`, `PUT /api/v1/radio` and static files, on the build
-host and on the board.
-Every other endpoint answers 501 `not_implemented`.
+`GET /api/v1/profiles`, `PUT /api/v1/radio`, `PUT /api/v1/stream`,
+`PUT /api/v1/mode/parameters`, the WebSocket and static files, on the build
+host and on the board.  `POST /api/v1/mode` and the capture endpoints answer
+501 `not_implemented`.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -385,9 +386,14 @@ Reply, 200: all current values.
 {"parameters": {"frame_period_us": 50000, "payload_words": 508}}
 ```
 
-- Names and limits are checked against the profile's schema (SVC-06)
+- Names and limits are checked against the profile's schema (SVC-06); a
+  failed check changes nothing
 - A parameter the module samples only at start is applied by stopping and
-  restarting the stream, which publishes a new epoch
+  restarting the stream, which publishes a new epoch.  The stream ends with
+  reason `parameter_change`
+- With the stream stopped the values are written and take effect at the next
+  start
+- With no module loaded the reply is 409 `wrong_state`
 - During `SWITCHING` the request waits; see "Requests during a switch"
 
 ## PUT /api/v1/stream
@@ -413,6 +419,10 @@ Reply, 200:
 - `run` false: close the ingress gate, quiesce, close the egress gate;
   `dfx.state` becomes `IDLE`
 - Setting the value it already has is not an error and changes nothing
+- `run` true with no module loaded, or with a module that is not a known
+  profile, is 409 `wrong_state`: the DMA never runs against an unknown module
+  (DFX-10)
+- After the service starts the stream is stopped
 - During `SWITCHING` the request waits; see "Requests during a switch"
 
 ## Requests during a switch
@@ -445,6 +455,12 @@ One WebSocket carries JSON events as text messages and sample-derived data as
 binary messages (SVC-04).  Every client receives everything; there is no
 subscription message in version 1.  Messages from the client are ignored.
 
+- At most 4 clients at once (provisional).  A further upgrade request is
+  refused with 409 `busy`
+- A plain `GET /ws` with no upgrade is 400 `invalid_value`
+- The service sends a WebSocket ping every 10 s; browsers answer by
+  themselves.  A client that stops answering is closed
+
 ### JSON events
 
 Every event has a `type`.
@@ -454,8 +470,8 @@ Every event has a `type`.
 | `hello` | once, on connect | the full status object under `status`, so the UI needs no separate first request |
 | `status` | once per second (provisional) | `dfx`, `radio`, `counters` and `fpga_manager` from the status object |
 | `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`, and at the end `outcome` and `error` |
-| `epoch` | when a stream starts | the stream description below |
-| `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change` or `fault` |
+| `epoch` | when a stream starts, and after `hello` to a client that connects while one runs | the stream description below |
+| `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change`, `parameter_change` or `fault` |
 
 ```json
 {
@@ -533,14 +549,20 @@ endian.
 | Limit | Provisional value |
 |---|---|
 | Binary frames forwarded per client | 20 per second |
-| Queue per client | 32 frames |
+| Queue per client | 32 frames, plus 16 JSON events |
 | `status` event rate | 1 per second |
+| Clients | 4 |
+| Frame buffers in the service | 64, shared by all clients |
 
 - The service forwards whole frames or nothing; it never sends raw
   AD936x-rate samples (SVC-05)
 - When a client's queue is full, new binary frames for that client are
   dropped and counted, and the next frame it does receive carries
   `CLIENT_DROPPED` (SVC-09)
+- `RATE_LIMITED` is set on a frame when the service skipped one or more
+  module frames for this client since the last one it sent, to hold the rate
+- If every frame buffer is in use the frame is dropped for all clients and
+  counted
 - JSON events are never dropped.  A client too slow to take them is
   disconnected and reconnects to a fresh `hello`
 - One slow client never delays another client or the hardware

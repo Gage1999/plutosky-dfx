@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "manifest.h"
 
@@ -26,7 +27,45 @@ static struct {
 	struct hw_radio radio;
 	uint32_t extension[EXTENSION_WORDS];
 	int64_t rejected_bandwidth_hz;
+	bool running;
+	unsigned frame_bytes;
+	uint64_t period_ns, started_ns, next_frame_ns;
+	uint32_t sequence;
+	uint64_t frames_out, frames_dropped, samples_at_stop;
+	uint8_t frame[HW_FRAME_BYTES_MAX];
 } fake;
+
+#define FRAME_MAGIC 0x594B5350u
+#define PAYLOAD_FORMAT_TEST_U64 1u
+#define PAYLOAD_WORDS_MAX 8188u
+// frames the fake lets pile up before it skips them, as the module does when its output is not taken
+#define FRAMES_BEHIND_MAX 2u
+
+static uint64_t now_ns(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
+static void put_le(uint8_t *bytes, uint64_t value, int count)
+{
+	for (int i = 0; i < count; i++)
+		bytes[i] = (uint8_t)(value >> (8 * i));
+}
+
+static uint64_t samples_since(uint64_t start_ns, uint64_t end_ns)
+{
+	return (end_ns - start_ns) / 1000u * (uint64_t)fake.radio.sample_rate_sps / 1000000u;
+}
+
+static void reset_extension(void)
+{
+	memset(fake.extension, 0, sizeof(fake.extension));
+	fake.extension[(NULL_V1_FRAME_PERIOD_US - EXTENSION_BASE) / 4] = 100000;
+	fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] = 508;
+}
 
 static const char *const gain_modes[] = {"manual", "fast_attack", "slow_attack", "hybrid"};
 
@@ -74,8 +113,7 @@ int hw_open(const struct hw_options *options)
 	if (getenv(REJECT_BANDWIDTH_VARIABLE))
 		fake.rejected_bandwidth_hz = strtoll(getenv(REJECT_BANDWIDTH_VARIABLE), NULL, 10);
 
-	fake.extension[(NULL_V1_FRAME_PERIOD_US - EXTENSION_BASE) / 4] = 100000;
-	fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] = 508;
+	reset_extension();
 	return 0;
 }
 
@@ -182,6 +220,9 @@ int hw_write_radio_gain(int db)
 int hw_read_counters(struct hw_counters *counters)
 {
 	memset(counters, 0, sizeof(*counters));
+	counters->input_samples = fake.running ? samples_since(fake.started_ns, now_ns()) : fake.samples_at_stop;
+	counters->output_frames = fake.frames_out;
+	counters->dropped_frames = fake.frames_dropped;
 	return 0;
 }
 
@@ -191,4 +232,79 @@ int hw_read_module_extension(uint32_t offset, uint32_t *value)
 		return -EINVAL;
 	*value = fake.extension[(offset - EXTENSION_BASE) / 4];
 	return 0;
+}
+
+int hw_write_module_extension(uint32_t offset, uint32_t value)
+{
+	if (offset < EXTENSION_BASE || offset % 4 != 0 || (offset - EXTENSION_BASE) / 4 >= EXTENSION_WORDS)
+		return -EINVAL;
+	fake.extension[(offset - EXTENSION_BASE) / 4] = value;
+	return 0;
+}
+
+int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
+{
+	uint32_t period_us, payload_words;
+
+	if (fake.running)
+		return -EBUSY;
+	reset_extension();
+	for (int i = 0; i < setup->parameter_count; i++)
+		hw_write_module_extension(setup->offsets[i], setup->values[i]);
+	period_us = fake.extension[(NULL_V1_FRAME_PERIOD_US - EXTENSION_BASE) / 4];
+	payload_words = fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] & 0xFFFF;
+	if (period_us == 0 || payload_words == 0 || payload_words > PAYLOAD_WORDS_MAX)
+		return -EINVAL;
+
+	fake.frame_bytes = FRAME_HEADER_BYTES + 8 * payload_words;
+	fake.period_ns = (uint64_t)period_us * 1000u;
+	fake.started_ns = now_ns();
+	fake.next_frame_ns = fake.started_ns;
+	fake.sequence = 0;
+	fake.frames_out = 0;
+	fake.frames_dropped = 0;
+	fake.running = true;
+	*frame_bytes = fake.frame_bytes;
+	return 0;
+}
+
+int hw_stream_stop(void)
+{
+	if (fake.running)
+		fake.samples_at_stop = samples_since(fake.started_ns, now_ns());
+	fake.running = false;
+	return 0;
+}
+
+int hw_stream_next_frame(const uint8_t **frame)
+{
+	uint64_t now = now_ns(), behind;
+	unsigned payload_bytes;
+
+	if (!fake.running || now < fake.next_frame_ns)
+		return 0;
+	behind = (now - fake.next_frame_ns) / fake.period_ns;
+	if (behind > FRAMES_BEHIND_MAX) {
+		fake.frames_dropped += behind - FRAMES_BEHIND_MAX;
+		fake.next_frame_ns += (behind - FRAMES_BEHIND_MAX) * fake.period_ns;
+	}
+	payload_bytes = fake.frame_bytes - FRAME_HEADER_BYTES;
+	put_le(fake.frame + 0, FRAME_MAGIC, 4);
+	fake.frame[4] = 1;
+	fake.frame[5] = 0;
+	fake.frame[6] = FRAME_HEADER_BYTES;
+	fake.frame[7] = 0;
+	put_le(fake.frame + 8, NULL_V1_MODULE_ID, 2);
+	put_le(fake.frame + 10, PAYLOAD_FORMAT_TEST_U64, 2);
+	put_le(fake.frame + 12, fake.sequence, 4);
+	put_le(fake.frame + 16, samples_since(fake.started_ns, fake.next_frame_ns), 8);
+	put_le(fake.frame + 24, payload_bytes, 4);
+	put_le(fake.frame + 28, 0, 4);
+	for (unsigned word = 0; word < payload_bytes / 8; word++)
+		put_le(fake.frame + FRAME_HEADER_BYTES + 8 * word, (uint64_t)fake.sequence << 32 | word, 8);
+	fake.sequence++;
+	fake.frames_out++;
+	fake.next_frame_ns += fake.period_ns;
+	*frame = fake.frame;
+	return 1;
 }
