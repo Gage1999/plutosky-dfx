@@ -87,7 +87,7 @@ Out of scope for version 1:
 | STA-06 | `FCLK_CLK1` shall be 200 MHz, as the `IDELAYCTRL` reference | 0 | I | met |
 | STA-07 | The AD9363 control GPIO EMIO assignment shall match the contract in `hardware-design.md`, and the device tree shall name the same lines | 0 | I, T | met 2026-09-07 |
 | STA-08 | Every enabled device tree node at a PL address shall correspond to a peripheral in the booted design | 0 | I, T | met 2026-09-07 |
-| STA-09 | A utilization budget for the RP Pblock shall be set before a second processing personality is added | 3 | A | TBD |
+| STA-09 | A utilization budget for the RP Pblock shall be set before a second processing personality is added | 3 | A | met 2026-11-16: an RM may use at most 70 % of the partition's LUTs, block RAM and DSP blocks, see "Limits".  `spectrum-v1` uses 15.7 %, 38.8 % and 16.7 % |
 
 ## Reconfigurable module contract (RM)
 
@@ -172,8 +172,8 @@ Scenario S2.
 |---|---|---|---|---|
 | NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | met 2026-11-12: `null_v1_tb` and `make shell-test` |
 | NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | met 2026-11-14: boot bitstream checked after a reboot with no overlay, partial image by `make exit-test` |
-| SPEC-01 | `spectrum-v1` shall window, FFT, compute magnitude with log scaling, and decimate frames | 3 | T | open |
-| SPEC-02 | Spectrum mode shall deliver live spectrum and waterfall rows at a bounded rate (provisional 10 rows per second) | 3 | T | open |
+| SPEC-01 | `spectrum-v1` shall window, FFT, compute magnitude with log scaling, and decimate frames | 3 | T | met 2026-11-15: bit-exact against its model in `make sim`; on the board a loopback tone reads in the right bin within 0.03 dB at every FFT size (`make spectrum-test`), see `spectrum-v1.md` |
+| SPEC-02 | Spectrum mode shall deliver live spectrum and waterfall rows at a bounded rate (provisional 10 rows per second) | 3 | T | met 2026-11-16: the row period is a parameter, 100 ms by default; 10.0 rows per second measured at the module (`make spectrum-test`) and in the browser (`make ui-perf`).  The service sends a client at most 20 frames per second |
 | NBFM-01 | `nbfm-v1` shall apply a channel filter and decimator, an FM discriminator and an audio decimator | 4 | T | open |
 | NBFM-02 | NBFM mode shall show an audio level and optionally play audio in the browser (provisional 16 kHz, mono, 16 bit) | 4 | D | open |
 | NBFM-03 | Audio underruns shall be counted and shown | 4 | T | open |
@@ -257,6 +257,7 @@ documents.
 | Staged captures | 1 | IQ-04, IQ-05 |
 | RAM filesystem free-space reserve | 128 MiB | IQ-04 |
 | Spectrum output rate | 10 rows per second | SPEC-02 |
+| RM share of the partition | 70 % of LUTs (9800), of block RAM tiles (28) and of DSP blocks (42) | STA-09 |
 | Audio format | 16 kHz, mono, 16 bit | NBFM-02 |
 | Quiesce timeout | 1 s | DFX-03 |
 | Supported sample rate | 2.083 to 30.72 MSPS | RAD-07 |

@@ -182,8 +182,10 @@ $(BUILD)/toolchain/.extracted: $(TOOLCHAIN_TARBALL)
 
 # ADI's project make owns dependency tracking for the IP library and project
 # and synthesizes the static design; the DFX flow then implements it
+# MAKEFLAGS is emptied: ADI's make turns every command-line variable it inherits,
+# such as RMS, into a separate project directory and builds the design there
 bitstream:
-	$(VIVADO_ENV) $(MAKE) -C $(HDL_PROJECT)
+	$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT)
 	$(MAKE) $(DFX)/manifest.json
 	mkdir -p $(BUILD)/hw
 	cp $(DFX_STATIC)/system_top.bit $(BITSTREAM)
@@ -348,7 +350,7 @@ release:
 	@if $(RELEASE_IDS_MATCH); then \
 		echo "release: build IDs already match HEAD"; \
 	else \
-		$(VIVADO_ENV) $(MAKE) -C $(HDL_PROJECT) clean; \
+		$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT) clean; \
 		rm -f $(foreach rm,$(RMS),$(DFX)/rm/$(rm)/synth.dcp); \
 	fi
 	$(MAKE) bitstream

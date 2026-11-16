@@ -10,8 +10,8 @@
 module spectrum_v1_rom (
   input             clk,
   input      [10:0] twiddle_addr,
-  output reg [17:0] twiddle_cos,
-  output reg [17:0] twiddle_sin,
+  output     [17:0] twiddle_cos,
+  output     [17:0] twiddle_sin,
   input      [ 9:0] log_addr,
   output reg [ 7:0] log_data
 );
@@ -21,8 +21,17 @@ module spectrum_v1_rom (
   (* rom_style = "block" *)
   reg [ 7:0] log2_fraction [0:1023];
 
+  reg [35:0] twiddle_word;
+
+  assign twiddle_cos = twiddle_word[17:0];
+  assign twiddle_sin = twiddle_word[35:18];
+
+  // must be read into one register: read into two concatenated outputs, synthesis builds the table from LUTs
   always @(posedge clk) begin
-    {twiddle_sin, twiddle_cos} <= twiddle[twiddle_addr];
+    twiddle_word <= twiddle[twiddle_addr];
+  end
+
+  always @(posedge clk) begin
     log_data <= log2_fraction[log_addr];
   end
 

@@ -17,9 +17,9 @@ XPM := $(XILINX_VIVADO)/data/ip/xpm
 XPM_SOURCES := $(XPM)/xpm_cdc/hdl/xpm_cdc.sv $(XPM)/xpm_memory/hdl/xpm_memory.sv \
 	$(XPM)/xpm_fifo/hdl/xpm_fifo.sv $(XILINX_VIVADO)/data/verilog/src/glbl.v
 
-.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-shell sim-ingress_cdc
+.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc
 
-sim: lint sim-null_v1 sim-spectrum_v1 sim-shell sim-ingress_cdc
+sim: lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc
 
 lint:
 	$(LINT) --top-module null_v1 $(NULL_V1)
@@ -29,6 +29,7 @@ lint:
 	$(LINT) --top-module ingress_gate shell/ingress_gate.v
 	$(LINT) --top-module egress_gate shell/egress_gate.v
 	$(LINT) --top-module shell_top $(SHELL_RTL) $(AXIL)
+	$(LINT) --top-module spectrum_static shell/spectrum_static.v $(SPECTRUM_V1)
 
 # a run that ends without printing PASS is a failure
 sim-null_v1:
@@ -54,6 +55,14 @@ sim-shell:
 		common/tb/axil_master_bfm.sv $(SHELL_RTL) $(NULL_V1)
 	vvp -n $(SIM_BUILD)/shell_tb.vvp | tee $(SIM_BUILD)/shell_tb.log
 	grep -qx PASS $(SIM_BUILD)/shell_tb.log
+
+# the spectrum as a fixed cell behind a shell of its own, on the vectors sim-spectrum_v1 wrote
+sim-spectrum_static: sim-spectrum_v1
+	iverilog -g2012 -Wall -I $(SIM_BUILD)/spectrum_v1 -o $(SIM_BUILD)/spectrum_static_tb.vvp \
+		shell/tb/spectrum_static_tb.sv common/tb/axil_master_bfm.sv shell/spectrum_static.v \
+		$(SHELL_RTL) $(SPECTRUM_V1)
+	cd $(SIM_BUILD)/spectrum_v1 && vvp -n ../spectrum_static_tb.vvp | tee ../spectrum_static_tb.log
+	grep -qx PASS $(SIM_BUILD)/spectrum_static_tb.log
 
 # xsim, not iverilog: ingress_cdc instantiates the XPM FIFO, so Vivado must be on PATH
 # ingress_cdc is not linted: verilator cannot read the XPM sources

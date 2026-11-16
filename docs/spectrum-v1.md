@@ -137,9 +137,13 @@ Implemented against static build `085d63bf` on 2026-11-15, module build
   output row, half a tile for the log2 table
 - The size is set by the largest FFT.  A module limited to 1024 points would
   need about a quarter of the block RAM
-- The twiddle table (2048 x 36 bits) is built from LUTs: synthesis does not
-  map it to block RAM despite the `rom_style` attribute.  It would take 2
-  more tiles and free several hundred LUTs
+- In that build the twiddle table (2048 x 36 bits) was made of LUTs.  The
+  table was read into two outputs joined in one assignment, a form the
+  synthesis tool does not take as a memory.  Since 2026-11-16 it is read
+  into one 36-bit register and becomes 2 block RAM tiles
+- Synthesis of the module alone after that change: 1481 LUTs, 17.5 block
+  RAM tiles, 10 DSP blocks; before it 2230 LUTs and 15.5 tiles.  The table
+  above is replaced at the next implementation
 
 ## Quiesce and self-test
 

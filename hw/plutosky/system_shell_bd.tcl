@@ -2,6 +2,7 @@
 ## Static shell for the reconfigurable partition: sample tee and clock
 ## crossing, stream gates, decoupler, egress DMA, build ID and the RM cell
 ## The RM cell holds a placeholder; the DFX flow reads the real module into it
+## A second shell and DMA of the same kind hold the always-on spectrum
 ###############################################################################
 
 source $ad_hdl_dir/projects/scripts/adi_pd.tcl
@@ -18,7 +19,12 @@ add_files -norecurse -fileset sources_1 [list \
   "$shell_ip_dir/shell/egress_gate.v" \
   "$shell_ip_dir/shell/shell_top.v" \
   "$shell_ip_dir/shell/ingress_cdc.v" \
-  "$shell_ip_dir/shell/rm_slot.v" ]
+  "$shell_ip_dir/shell/rm_slot.v" \
+  "$shell_ip_dir/shell/spectrum_static.v" \
+  "$shell_ip_dir/spectrum_v1/spectrum_v1.v" \
+  "$shell_ip_dir/spectrum_v1/spectrum_v1_rom.v" \
+  "$shell_ip_dir/common/sdp_ram.v" \
+  "$shell_ip_dir/rm_common/rm_ctrl.v" ]
 update_compile_order -fileset sources_1
 
 ## Connects one AXI4-Lite slave interface of a cell to the GP0 interconnect
@@ -38,6 +44,27 @@ proc shell_cpu_interconnect {address cell intf} {
   set segment [get_bd_addr_segs -of_objects [get_bd_intf_pins $cell/$intf]]
   create_bd_addr_seg -range [get_property range $segment] -offset $address \
     [get_bd_addr_spaces sys_ps7/Data] $segment "SEG_${cell}_${intf}"
+}
+
+## Creates a DMA that takes whole frames from a shell's egress gate and
+## writes them to memory
+proc shell_egress_dma {name shell} {
+
+  ad_ip_instance axi_dmac $name
+  ad_ip_parameter $name CONFIG.DMA_TYPE_SRC 1
+  ad_ip_parameter $name CONFIG.DMA_TYPE_DEST 0
+  ad_ip_parameter $name CONFIG.CYCLIC 0
+  ad_ip_parameter $name CONFIG.SYNC_TRANSFER_START 0
+  ad_ip_parameter $name CONFIG.AXI_SLICE_SRC 0
+  ad_ip_parameter $name CONFIG.AXI_SLICE_DEST 0
+  ad_ip_parameter $name CONFIG.DMA_2D_TRANSFER 0
+  ad_ip_parameter $name CONFIG.DMA_SG_TRANSFER 0
+  ad_ip_parameter $name CONFIG.DMA_DATA_WIDTH_SRC 64
+  ad_ip_parameter $name CONFIG.DMA_DATA_WIDTH_DEST 64
+
+  ad_connect sys_cpu_clk $name/s_axis_aclk
+  ad_connect $shell/m_axis_dma $name/s_axis
+  ad_connect sys_cpu_resetn $name/m_dest_axi_aresetn
 }
 
 ## Writes the system ID ROM contents with ADI's generator, stamped with the
@@ -104,21 +131,35 @@ assign_bd_address -offset 0x00000000 -range 0x00010000 \
 
 # egress dma: the gate sends whole frames and drives tlast itself
 
-ad_ip_instance axi_dmac axi_rm_egress_dma
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_TYPE_SRC 1
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_TYPE_DEST 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.CYCLIC 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.SYNC_TRANSFER_START 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.AXI_SLICE_SRC 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.AXI_SLICE_DEST 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_2D_TRANSFER 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_SG_TRANSFER 0
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_DATA_WIDTH_SRC 64
-ad_ip_parameter axi_rm_egress_dma CONFIG.DMA_DATA_WIDTH_DEST 64
+shell_egress_dma axi_rm_egress_dma rm_shell
 
-ad_connect $sys_cpu_clk axi_rm_egress_dma/s_axis_aclk
-ad_connect rm_shell/m_axis_dma axi_rm_egress_dma/s_axis
-ad_connect $sys_cpu_resetn axi_rm_egress_dma/m_dest_axi_aresetn
+# always-on spectrum: a shell of its own around a fixed module, so it can be
+# reset and stalled without touching the partition's stream
+
+create_bd_cell -type module -reference shell_top spectrum_shell
+
+ad_connect $sys_cpu_clk spectrum_shell/clk
+ad_connect $sys_cpu_resetn spectrum_shell/resetn
+# by pin: the FIFO's stream interface already has its one allowed reader
+ad_connect rm_ingress_cdc/m_axis_tdata spectrum_shell/s_axis_adc_tdata
+ad_connect rm_ingress_cdc/m_axis_tvalid spectrum_shell/s_axis_adc_tvalid
+ad_connect rm_ingress_cdc/m_lost spectrum_shell/adc_lost
+
+create_bd_cell -type module -reference spectrum_static static_spectrum
+set_property CONFIG.BUILD_ID "0x[exec git rev-parse --short=8 HEAD]" [get_bd_cells static_spectrum]
+
+ad_connect $sys_cpu_clk static_spectrum/rm_clk
+ad_connect spectrum_shell/rm_resetn static_spectrum/rm_resetn
+ad_connect spectrum_shell/m_axil_rm static_spectrum/s_axil
+ad_connect spectrum_shell/m_axis_rm static_spectrum/s_axis
+ad_connect static_spectrum/m_axis spectrum_shell/s_axis_rm
+ad_connect static_spectrum/irq spectrum_shell/rm_irq
+
+assign_bd_address -offset 0x00000000 -range 0x00010000 \
+  -target_address_space [get_bd_addr_spaces spectrum_shell/m_axil_rm] \
+  [get_bd_addr_segs static_spectrum/s_axil/reg0]
+
+shell_egress_dma axi_spectrum_dma spectrum_shell
 
 # system id
 
@@ -142,13 +183,22 @@ shell_cpu_interconnect 0x44A10000 rm_shell s_axil_bridge
 shell_cpu_interconnect 0x44A20000 rm_shell s_axil_window
 ad_cpu_interconnect 0x45000000 axi_sysid_0
 ad_cpu_interconnect 0x7C440000 axi_rm_egress_dma
+# the spectrum shell's bridge register stays unconnected: nothing reconfigures that slot
+shell_cpu_interconnect 0x44A30000 spectrum_shell s_axil_shell
+shell_cpu_interconnect 0x44A40000 spectrum_shell s_axil_window
+ad_cpu_interconnect 0x7C460000 axi_spectrum_dma
 
 # HP0 is otherwise unused, so egress frames never queue behind IIO capture
 ad_mem_hp0_interconnect $sys_cpu_clk sys_ps7/S_AXI_HP0
 ad_mem_hp0_interconnect $sys_cpu_clk axi_rm_egress_dma/m_dest_axi
+
+# HP3 for the spectrum alone, so its rows never queue behind a decoder's frames
+ad_mem_hp3_interconnect $sys_cpu_clk sys_ps7/S_AXI_HP3
+ad_mem_hp3_interconnect $sys_cpu_clk axi_spectrum_dma/m_dest_axi
 
 # interrupts
 
 ad_cpu_interrupt ps-11 mb-11 axi_rm_egress_dma/irq
 ad_cpu_interrupt ps-10 mb-10 rm_shell/irq_shell
 ad_cpu_interrupt ps-9 mb-9 rm_shell/irq_rm
+ad_cpu_interrupt ps-8 mb-8 axi_spectrum_dma/irq

@@ -11,7 +11,7 @@ export ADI_HDL_DIR
 M_DEPS += system_ps_bd.tcl
 M_DEPS += system_datapath_bd.tcl
 M_DEPS += system_shell_bd.tcl
-M_DEPS += $(wildcard ../ip/common/*.v ../ip/shell/*.v)
+M_DEPS += $(wildcard ../ip/common/*.v ../ip/shell/*.v ../ip/spectrum_v1/*.v ../ip/rm_common/*.v)
 M_DEPS += $(ADI_HDL_DIR)/library/common/ad_iobuf.v
 
 LIB_DEPS += axi_ad9361

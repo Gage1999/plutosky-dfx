@@ -236,7 +236,8 @@ itself, but anything that does (`make bitstream` after a shell change, or
 | `modules.<name>.partial_sha256` | the `.bit.bin` file |
 | `modules.<name>.overlay`, `overlay_sha256` | the `.dtbo` file |
 
-`RMS="null_v1 <name>..."` selects the modules listed; the default is
+`RMS="null_v1 <name>..."` selects the modules listed, on the command line
+or in the environment; the default is
 `null_v1` alone.
 
 Adding a module: put its RTL under `hw/ip/<name>/` with a top module named

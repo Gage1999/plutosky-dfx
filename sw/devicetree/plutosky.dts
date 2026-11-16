@@ -800,6 +800,11 @@
 			reg = <0x2ff00000 0x100000>;
 			no-map;
 		};
+
+		spectrum-frames@2fe00000 {
+			reg = <0x2fe00000 0x100000>;
+			no-map;
+		};
 	};
 
 	chosen {
@@ -943,6 +948,22 @@
 			compatible = "generic-uio";
 			reg = <0x7c440000 0x1000 0x2ff00000 0x100000>;
 			interrupts = <0x00 0x37 0x04>;
+		};
+
+		spectrum-shell@44a30000 {
+			compatible = "generic-uio";
+			reg = <0x44a30000 0x10000>;
+		};
+
+		spectrum-window@44a40000 {
+			compatible = "generic-uio";
+			reg = <0x44a40000 0x10000>;
+		};
+
+		spectrum-dma@7c460000 {
+			compatible = "generic-uio";
+			reg = <0x7c460000 0x1000 0x2fe00000 0x100000>;
+			interrupts = <0x00 0x34 0x04>;
 		};
 	};
 

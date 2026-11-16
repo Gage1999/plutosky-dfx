@@ -631,6 +631,8 @@ simulator, xsim.  No board needed.  Logs go to `build/sim/`.
 | `hw/ip/null_v1/tb/null_v1_tb.sv` | `null_v1` with the common control block `rm_ctrl` |
 | `hw/ip/shell/tb/shell_tb.sv` | `shell_top` (`shell_ctrl`, `rm_decoupler`, `ingress_gate` and `egress_gate`) around a real `null_v1` |
 | `hw/ip/shell/tb/ingress_cdc_tb.sv` | `ingress_cdc` with the real XPM FIFO, two unrelated clocks |
+| `hw/ip/spectrum_v1/tb/spectrum_v1_tb.sv` | `spectrum_v1` against its integer model, see `spectrum-v1.md` |
+| `hw/ip/shell/tb/spectrum_static_tb.sv` | `spectrum_static` behind a `shell_top` of its own, beside a second `shell_top` on the same sample stream, see `static-spectrum.md` |
 
 What the `null_v1` bench checks, against `rm-interface.md`:
 
