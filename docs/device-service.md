@@ -59,7 +59,8 @@ Rules:
 Module loads are added by the step that needs them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
-in the DFX manifest; any module loaded into it behaves as `null-v1`.  Its radio imitates what the
+in the DFX manifest.  A loaded `spectrum-v1` produces a synthetic spectrum;
+any other module behaves as `null-v1`.  Its radio imitates what the
 board's driver was seen to do: the same limits, a gain range that moves with
 the frequency band, a gain clamped by a frequency move, a gain write refused
 outside manual mode, and a frequency read back slightly off the request.
@@ -90,6 +91,23 @@ path.
 The fake's stream produces `null-v1` frames on a timer, with the same header
 and `TEST_U64` payload the real module emits, so one test checks payloads on
 both.  It skips frames when they are not collected, as the module does.
+
+With `spectrum-v1` loaded the fake has the module's three registers, their
+reset values and ranges, and `FRAME_BYTES` = 32 + 2 x N.  Its `SPEC_U16`
+rows are made up, not computed from samples:
+
+| Part | Shape |
+|---|---|
+| Noise floor | -80 dBFS per bin at N = 1024, 3 dB lower for each doubling of N; the bin-to-bin spread is 4.3 dB with no averaging and shrinks with the square root of the average count |
+| Tone | bin N/8 (one eighth of the sample rate above the center) at -12.04 dBFS, value 10239, with both neighbors 6.02 dB lower as under a Hann window.  Same place and level as the tone of `make spectrum-test` |
+| Hump | peak -40 dBFS, 30 dB down at N/64 bins from its center; the center moves between -5/16 and -3/16 of the sample rate and back every 20 s, so a waterfall shows movement |
+
+- The tone and its neighbors carry no noise, so a test can compare them
+  exactly
+- Rows come every `row_period_us`, or slower when the blocks of one row take
+  longer, with the block time of the real module
+- The radio settings do not move the signals: they sit at fixed fractions of
+  the sample rate
 
 ## Board hardware layer
 

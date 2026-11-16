@@ -316,6 +316,64 @@ table.values td {
   margin-top: 4px;
 }
 
+.card.spectrum {
+  grid-column: 1 / -1;
+}
+
+.spectrum-plot {
+  position: relative;
+}
+
+.spectrum-line {
+  display: block;
+  width: 100%;
+  height: 240px;
+}
+
+/* the side margins match the plot area of the line above, so a bin is at the same place in both */
+.waterfall {
+  display: block;
+  width: calc(100% - 56px);
+  height: 256px;
+  margin: 0 10px 0 46px;
+  background: #000048;
+}
+
+.waterfall-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 10px 10px 2px 46px;
+}
+
+.waterfall-range input[type='text'] {
+  width: 4.5rem;
+}
+
+.waterfall-scale {
+  flex: 1;
+  min-width: 120px;
+  height: 14px;
+  margin: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.spectrum-marker {
+  position: absolute;
+  top: 8px;
+  bottom: 0;
+  width: 1px;
+  background: var(--muted);
+  pointer-events: none;
+}
+
+.card.mode.switching .summary {
+  color: var(--warn);
+  font-weight: 600;
+}
+
 [hidden] {
   display: none !important;
 }

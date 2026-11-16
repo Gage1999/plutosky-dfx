@@ -6,7 +6,8 @@ Usage: svc-contract-test.py --url <base-url>
 
 With --url the service is already running, on the board or the build host.
 The radio checks change the receive settings and put back the ones they found.
-The stream and mode checks stop, start and reload the module; they end with
+The stream and mode checks stop, start and reload the module, and switch to
+spectrum-v1 and back where that profile is installed; they end with
 null-v1 loaded and its stream running with default parameters.
 With --spawn the script starts the binary on a free local port, tests it and
 stops it, then starts it again once per injected fault to test refusal and
@@ -70,6 +71,13 @@ WS_CLIENT_LIMIT = 4
 WS_FRAMES_PER_SECOND = 20
 PAYLOAD_FORMAT_TEST_U64 = 1
 NULL_V1_DEFAULTS = {"frame_period_us": 100000, "payload_words": 508}
+PAYLOAD_FORMAT_SPEC_U16 = 3
+SPECTRUM_V1_DEFAULTS = {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000}
+SPECTRUM_VALUE_MAX = 12799
+# the fake's spectrum: a tone at a quarter of full scale in bin N/8, half its amplitude in each neighbor
+FAKE_TONE_VALUE = 10239
+FAKE_TONE_NEIGHBOR_VALUE = FAKE_TONE_VALUE - 512
+SPECTRUM_ROWS_PER_SECOND = (8.0, 11.0)
 # with --spawn: how much the service's memory may grow once a stalled client's queue is full
 # a quarter of what buffering the stalled client's frames would add: 20 frames/s of 64 KiB for the hold time
 # the host build's sanitizer makes small growth normal, so the limit cannot be near zero
@@ -887,6 +895,124 @@ def check_mode(checker, base, timing_strict):
     client.close()
 
 
+def spectrum_problems(frames, epoch, size, synthetic):
+    """Check WebSocket frame headers and SPEC_U16 payloads of N = size; returns a list of problems."""
+    problems = []
+    last_sequence = -1
+    for header, payload in frames:
+        (version, header_bytes, frame_type, _service_flags, module_id, payload_format, stream_epoch, sequence,
+         _first_sample_index, payload_bytes, _module_flags) = header
+        label = f"frame {sequence}"
+        if (version, header_bytes, frame_type) != (1, WS_HEADER.size, 1):
+            problems.append(f"{label}: version, header size or type is {(version, header_bytes, frame_type)}")
+        if module_id != 3 or payload_format != PAYLOAD_FORMAT_SPEC_U16:
+            problems.append(f"{label}: module {module_id}, payload format {payload_format}")
+        if stream_epoch != epoch:
+            problems.append(f"{label}: epoch {stream_epoch}, expected {epoch}")
+        if sequence <= last_sequence:
+            problems.append(f"{label}: sequence did not go up from {last_sequence}")
+        last_sequence = sequence
+        if payload_bytes != len(payload) or payload_bytes != 2 * size:
+            problems.append(f"{label}: payload_bytes {payload_bytes}, message carries {len(payload)}, expected {2 * size}")
+            continue
+        row = struct.unpack(f"<{size}H", payload)
+        if max(row) > SPECTRUM_VALUE_MAX:
+            problems.append(f"{label}: value {max(row)} is above the format's largest")
+        if synthetic:
+            tone = size // 8
+            peak = max(range(size), key=row.__getitem__)
+            if peak != tone or row[tone] != FAKE_TONE_VALUE:
+                problems.append(f"{label}: peak {row[peak]} in bin {peak}, expected {FAKE_TONE_VALUE} in bin {tone}")
+            if row[tone - 1] != FAKE_TONE_NEIGHBOR_VALUE or row[tone + 1] != FAKE_TONE_NEIGHBOR_VALUE:
+                problems.append(f"{label}: the tone's neighbors read {row[tone - 1]} and {row[tone + 1]}")
+            if sorted(row)[size // 2] >= FAKE_TONE_VALUE - 40 * 85:
+                problems.append(f"{label}: the median bin is less than 40 dB under the tone")
+    return problems[:6]
+
+
+def check_spectrum(checker, base, synthetic):
+    """One module replacing a different one: null-v1 to spectrum-v1, its rows, a size change, and back."""
+    listed = (parse(request(base, "GET", "/api/v1/profiles")[2]) or {}).get("profiles", [])
+    if not any(profile.get("name") == "spectrum-v1" and profile.get("loadable") for profile in listed):
+        checker.skip("spectrum-v1 checks", "the profile is not installed")
+        return
+    put_json(base, "/api/v1/stream", {"run": True})
+    before = wait_settled(base)
+    try:
+        client = WebSocket(base)
+    except (WebSocketRefused, OSError) as error:
+        checker.check("spectrum: a WebSocket client can connect", False, repr(error))
+        return
+    client.next_event("hello")
+    try:
+        status, reply = post_mode(base, {"profile": "spectrum-v1"})
+        transition = reply.get("transition_id") if isinstance(reply, dict) else None
+        if not checker.check("spectrum: a switch from null-v1 to spectrum-v1 is accepted", status == 202,
+                             f"got {status} {reply}"):
+            return
+        stages, final, others = collect_transition(client, transition)
+        size = 1 << SPECTRUM_V1_DEFAULTS["fft_log2"]
+        epochs = [event for event in others if event.get("type") == "epoch"
+                  and event.get("stream_epoch") != before["dfx"]["stream_epoch"]]
+        event = epochs[0] if epochs else {}
+        checker.check("spectrum: the switch ends ok and the new epoch describes spectrum-v1 rows",
+                      stages == SWITCH_STAGES and isinstance(final, dict) and final.get("outcome") == "ok"
+                      and len(epochs) == 1 and event.get("profile") == "spectrum-v1" and event.get("module_id") == 3
+                      and event.get("payload_format") == "SPEC_U16" and event.get("frame_bytes") == 32 + 2 * size
+                      and event.get("input_samples_per_frame") == 0
+                      and event.get("parameters") == SPECTRUM_V1_DEFAULTS, f"stages {stages}, final {final}, epochs {epochs}")
+        after = wait_settled(base)
+        module = after.get("module") or {}
+        checker.check("status after the switch: spectrum-v1 verified with its default parameters, no error",
+                      after.get("dfx", {}).get("state") == "ACTIVE" and module.get("profile") == "spectrum-v1"
+                      and module.get("module_id") == 3 and module.get("frame_bytes") == 32 + 2 * size
+                      and module.get("parameters") == SPECTRUM_V1_DEFAULTS
+                      and after["dfx"].get("last_error") == before["dfx"].get("last_error")
+                      and after["counters"]["switch_failures"] == before["counters"]["switch_failures"],
+                      f"dfx {after.get('dfx')}, module {module}")
+        epoch = after.get("dfx", {}).get("stream_epoch")
+        client.frames(count=2, epoch=epoch)
+        window = 2.0
+        began = time.monotonic()
+        frames = client.frames(seconds=window, epoch=epoch)
+        rate = len(frames) / (time.monotonic() - began)
+        problems = spectrum_problems(frames, epoch, size, synthetic)
+        checker.check("ws: SPEC_U16 rows of 1024 bins arrive at about 10 per second"
+                      + (", with the fake's tone in bin N/8" if synthetic else ""),
+                      SPECTRUM_ROWS_PER_SECOND[0] <= rate <= SPECTRUM_ROWS_PER_SECOND[1] and not problems,
+                      f"{rate:.1f} rows/s; " + "; ".join(problems))
+
+        status, reply = put_json(base, "/api/v1/mode/parameters", {"parameters": {"fft_log2": 13}})
+        error = reply.get("error", {}) if isinstance(reply, dict) else {}
+        checker.check("spectrum: an FFT size above the schema limit gives 400 out_of_range",
+                      status == 400 and error.get("code") == "out_of_range" and error.get("field") == "fft_log2",
+                      f"got {status} {error}")
+        changed = {**SPECTRUM_V1_DEFAULTS, "fft_log2": 12, "avg_log2": 0}
+        status, reply = put_json(base, "/api/v1/mode/parameters", {"parameters": {"fft_log2": 12, "avg_log2": 0}})
+        event = client.next_event("epoch") or {}
+        checker.check("spectrum: a new FFT size starts an epoch with the larger frame",
+                      status == 200 and isinstance(reply, dict) and reply.get("parameters") == changed
+                      and event.get("stream_epoch") == epoch + 1 and event.get("parameters") == changed
+                      and event.get("frame_bytes") == 32 + 2 * 4096, f"got {status} {reply} then {event}")
+        frames = client.frames(count=5, epoch=epoch + 1)
+        problems = spectrum_problems(frames, epoch + 1, 4096, synthetic)
+        checker.check("ws: rows of 4096 bins arrive after the change", len(frames) == 5 and not problems,
+                      f"{len(frames)} frames; " + "; ".join(problems))
+    finally:
+        # also the way back: the test must end with null-v1 whatever failed above
+        status, reply = post_mode(base, {"profile": "null-v1"})
+        after = wait_settled(base)
+        module = after.get("module") or {}
+        epoch = after.get("dfx", {}).get("stream_epoch")
+        frames = client.frames(count=5, epoch=epoch)
+        problems = frame_problems(frames, epoch, module.get("frame_bytes", 0))
+        checker.check("spectrum: switching back gives null-v1 with its defaults and TEST_U64 frames",
+                      status == 202 and after.get("dfx", {}).get("state") == "ACTIVE" and module.get("profile") == "null-v1"
+                      and module.get("parameters") == NULL_V1_DEFAULTS and len(frames) == 5 and not problems,
+                      f"got {status}, module {module}, {len(frames)} frames; " + "; ".join(problems))
+        client.close()
+
+
 def check_profiles(checker, base, status_body):
     status, content_type, payload = request(base, "GET", "/api/v1/profiles")
     body = parse(payload)
@@ -960,6 +1086,7 @@ def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
         check_static_files(checker, base)
     if status_body and status_body.get("module"):
         check_mode(checker, base, fake_faults)
+        check_spectrum(checker, base, fake_faults)
     else:
         checker.skip("mode checks", "no module is answering")
     return checker.failures

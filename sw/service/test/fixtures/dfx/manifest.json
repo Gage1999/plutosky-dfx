@@ -20,6 +20,18 @@
       "partial_sha256": "edb20204fe8673618653d3d8b53093924d5dc0549622c308aeaf52d85685eaeb",
       "overlay": "rm/null_v1/null_v1.dtbo",
       "overlay_sha256": "ecab2caa12eefc9677c92a934fd52a7b8b85e31789d9137495ba79781d764601"
+    },
+    "spectrum_v1": {
+      "name": "spectrum-v1",
+      "module_id": 3,
+      "module_version": "1.0.0",
+      "rm_abi": "1.0",
+      "build_id": "89abcdef",
+      "clean": true,
+      "partial": "rm/spectrum_v1/spectrum_v1_partial.bit.bin",
+      "partial_sha256": "9188f889ee605e7c3ba59329a6780873c301550849583a19dfeb59503a90d298",
+      "overlay": "rm/spectrum_v1/spectrum_v1.dtbo",
+      "overlay_sha256": "4f7b630b56f02c5b733d74462e5a9afb67ac7cf781ced3660d8a73092c4bc402"
     }
   }
 }

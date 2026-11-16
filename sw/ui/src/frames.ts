@@ -24,12 +24,12 @@ export function resetFrames(): void {
   state.frames = emptyFrameStats();
 }
 
-/* Counts one received frame; a frame from before the current epoch is discarded */
-export function countFrame(header: FrameHeader, payload: DataView): void {
+/* Counts one received frame; false for a frame from before the current epoch, which is discarded */
+export function countFrame(header: FrameHeader, payload: DataView): boolean {
   const frames = state.frames;
   if (state.epoch === null || header.streamEpoch !== state.epoch.stream_epoch) {
     frames.staleDiscarded++;
-    return;
+    return false;
   }
   frames.received++;
   frames.payloadBytes = header.payloadBytes;
@@ -43,4 +43,5 @@ export function countFrame(header: FrameHeader, payload: DataView): void {
     frames.payloadErrors ??= 0;
     if (!testPayloadValid(header, payload)) frames.payloadErrors++;
   }
+  return true;
 }

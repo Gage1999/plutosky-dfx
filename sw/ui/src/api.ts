@@ -54,5 +54,9 @@ export const putRadio = async (settings: RadioRequest) =>
 
 export const putStream = (run: boolean) => request<StreamReply>('PUT', '/stream', { run });
 
+/* Asks for a switch to a profile with its default parameters; the switch itself is followed through events */
+export const postMode = (profile: string) =>
+  request<{ transition_id: number; state: string }>('POST', '/mode', { profile });
+
 export const putParameters = async (parameters: ParameterValues) =>
   (await request<{ parameters: ParameterValues }>('PUT', '/mode/parameters', { parameters })).parameters;

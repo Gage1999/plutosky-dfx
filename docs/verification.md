@@ -223,7 +223,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 - the service runs with the fake hardware layer, AddressSanitizer and
   UndefinedBehaviorSanitizer, on a free local port
 - inputs are the fixtures in `sw/service/test/fixtures/`: a DFX manifest with
-  placeholder module files, and a one-page UI bundle
+  placeholder files for `null-v1` and `spectrum-v1`, and a one-page UI bundle
 - a sanitizer report makes the service exit non-zero, which fails the test
 
 | Group | Checks |
@@ -248,6 +248,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
 | Later endpoints | captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
+| A different module | where `spectrum-v1` is installed: a switch from `null-v1`, the epoch and status of the new module, `SPEC_U16` rows at about 10 per second, an FFT size change to 4096, a size above the limit refused, and the switch back to `null-v1`.  Mock only: the fake's tone in bin N/8 at its exact value |
 
 `make svc-board-test` runs the same script against the board, at the URL
 `make deploy` recorded (BLD-11), or `make svc-attach` for the service the
@@ -261,8 +262,9 @@ ROM, the FPGA manager and the radio driver.
 - to test with a module: `make load-rm RM=null_v1`, then `make deploy`
 - the radio checks change the receive settings on the board and finish by
   putting back the ones they found
-- the stream and mode checks stop, start and reload the module; they end
-  with `null-v1` running with default parameters, and take about a minute
+- the stream and mode checks stop, start and reload the module, and load
+  `spectrum-v1` once; they end with `null-v1` running with default
+  parameters, and take about a minute
 - the mode checks cover the refusals (unknown profile, bad parameter, a path
   as a name), one switch followed event by event over the WebSocket, a
   second request and a status read during it, a stream request queued
@@ -337,9 +339,24 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | a typed module parameter is applied, the epoch goes up, the frame rate follows | |
 | an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
 | mock only: a failed switch shows a message with the stage, the reason and the restored module; the stream runs again; the message goes after the next successful switch | UI-06 |
+| the mode list offers every installed profile and starts on the loaded one; no spectrum card for a module that sends none | UI-04 |
+| mock only: during a switch the page shows the switching state and its stage, with the mode controls off | UI-05 |
+| choosing Spectrum loads `spectrum-v1` and starts its stream; the header and the mode card name it | UI-04 |
+| the waterfall has one column per bin and gains rows; the line reports a peak; the pointer reads one bin | SPEC-02 |
+| mock only: the peak is the fake's tone at -12.0 dBFS and its frequency; the newest waterfall row is red there and not at the noise floor | |
+| mock only: the waterfall color range starts on the noise floor, -80 to -30 dBFS, and the floor is dark blue; with following off a typed range repaints the rows already shown and an unusable one is refused with a message; following again keeps the span | |
+| the FFT size is a list of real sizes; a chosen size is applied; the new epoch starts the waterfall again at the new width | UI-05 |
+| switching back restores the first module and the stream state, and the spectrum card goes away | |
 
-- The script puts back the frequency, the parameter and the stream state it
-  found
+- The script puts back the frequency, the parameter, the module and the
+  stream state it found
+- The mode and spectrum checks are skipped where `spectrum-v1` is not
+  installed
+- The mock the script starts takes 0.8 s per module load, so the switching
+  state can be read from the page; a switch on the board is too short for
+  that
+- Run on 2026-11-16 with the mode and spectrum checks against the mock and
+  the board: all checks passed
 - Run on 2026-11-15 against the mock, the board, and the dev server proxying
   to each: all checks passed with the same bundle (UI-02)
 - Not covered: the look of the page, the polling fallback when the WebSocket

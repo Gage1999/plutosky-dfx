@@ -4,16 +4,17 @@ Structure, build and test of the single-page UI the device service serves.
 
 ## Status
 
-Phase 2, step 6: a status page, the radio form, stream start and stop, and
-the loaded module's parameters.  Mode switching arrives with
-`POST /api/v1/mode`; spectrum, audio and capture views arrive with their
-modules.
+Phase 3, step 7: a status page, the radio form, stream start and stop, the
+loaded module's parameters, the mode selector, and the spectrum view.
+Audio and capture views arrive with their modules.
 
 ## What the page shows
 
 | Card | Contents | Source |
 |---|---|---|
 | Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
+| Spectrum | the newest row as a line, and a waterfall; only while the loaded profile's payload format is `SPEC_U16` | binary frames, `epoch` event |
+| Mode | the profile list, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
 | Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
 | Counters | the twelve counters of the status reply (SVC-08) | `status` events |
@@ -64,6 +65,59 @@ The parameter form is generated from the loaded profile's `parameters` list
 in `GET /api/v1/profiles`: a text box for `integer` and `number`, a checkbox
 for `boolean`, a select for `enum`.  A new module needs no form code.
 
+An `integer` parameter whose name ends in `_log2` is shown as a list of the
+real numbers: `fft_log2` 8 to 12 becomes the choices 256 to 4096.  The
+request still carries the log2 value.  A trailing ", log2" is dropped from
+the title.
+
+## Mode selector
+
+The list holds every profile of `GET /api/v1/profiles`; one that is not
+`loadable` is shown disabled.  It follows the loaded module until another
+entry is chosen.
+
+- Switch sends `POST /api/v1/mode` with the profile name only, so the
+  module starts with its default parameters.  Choosing the loaded module
+  reloads it
+- During a switch the card names the stage in plain words and its controls
+  are off, as is the stream button (UI-05).  The header badge shows the
+  same state
+- A request the service refuses is reported in the card.  A switch that
+  fails later is reported by the red banner
+
+## Spectrum view
+
+Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
+
+| Part | Rule |
+|---|---|
+| Vertical scale | fixed, -120 to 0 dBFS, grid every 20 dB; no auto-ranging |
+| dBFS | (value - 11263) x 3.0103 / 256, the `SPEC_U16` scale of `spectrum-v1.md` |
+| Frequency axis | RF frequency in MHz, from the `epoch` event: center minus half the sample rate on the left, plus half on the right |
+| Bin order | the two halves of the payload are swapped, so the center frequency is in the middle |
+| Line | the newest row.  With more bins than pixels each pixel column shows its strongest bin |
+| Waterfall | one canvas column per bin, stretched to the plot width; newest row at the top, 256 rows deep |
+| Waterfall color | dark blue for the weakest level through blue, green, yellow and orange to dark red for the strongest, in eleven evenly spaced steps blended between; the same in the light and dark page themes |
+| Waterfall color range | the levels of the weakest and strongest color, shown in two fields under the waterfall.  At first the range follows the noise floor: the weakest color is at the floor and the strongest 50 dB above it.  A level outside the range takes the color of the nearer end.  The line plot's scale does not change |
+| Readout | the peak bin's level and frequency, the bin count and width; under the pointer, the level and frequency of one bin |
+
+- The line and the waterfall are cleared at every `epoch` event, so rows
+  of two FFT sizes or two tunings never share a picture (UI-05)
+- A frame whose `stream_epoch` is not the current one is not drawn
+- "Follow the noise floor" is on at first.  The floor is taken as the
+  middle level (the median) of each row, smoothed over a few rows; signals
+  that fill less than half the band do not move it.  The weakest color is
+  set to that level in whole decibels and moves only after the floor has
+  moved by more than 1.5 dB, so the colors do not flicker.  The two fields
+  then show the range in use and cannot be edited
+- With it off, the two levels are typed.  Turning it on again keeps the
+  span between them and moves the range onto the floor
+- A new color range applies as it is typed and repaints the rows already
+  shown.  Both levels must be within -120 to 0 dBFS and at least 1 dB
+  apart; otherwise a message is shown and the range in use stays
+- The color range and the follow setting are kept in the browser's local storage, so it is per
+  browser and survives a reload.  Nothing about it is sent to the service
+
 ## Received frames
 
 The stream card counts the binary frames this page receives in the current
@@ -97,7 +151,8 @@ internet.
 | `src/state.ts` | the shared state and the redraw queue |
 | `src/frames.ts` | per-epoch frame counts and the `TEST_U64` payload check |
 | `src/field.ts` | one form control that follows a live value until edited |
-| `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the cards |
+| `src/radio.ts`, `src/stream.ts`, `src/status.ts`, `src/mode.ts` | the form and status cards |
+| `src/spectrum.ts` | the spectrum line and the waterfall |
 | `src/dom.ts`, `src/format.ts`, `src/style.css` | element helpers, text formatting, styles |
 | `test/ui-test.mjs` | the browser test |
 | `vite.config.ts` | bundle output and the development proxy |

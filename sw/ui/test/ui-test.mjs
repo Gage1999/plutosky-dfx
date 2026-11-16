@@ -1,7 +1,8 @@
 /*
  * Browser test of the built UI against a running service
  * Loads the page in headless Chromium, compares what it shows with the API,
- * and drives the radio form, the stream button and the parameter form
+ * and drives the radio form, the stream button, the parameter form,
+ * the mode selector and the spectrum view
  * Usage: ui-test.mjs --url <base-url>
  *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
  * Settings it changes are put back before it ends
@@ -29,18 +30,21 @@ function check(description, passed, detail = '') {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/* Starts the service and waits until it answers; returns the process and its base URL */
+/* Starts the service and waits until it answers with its default profile loaded; returns the process and its base URL */
 async function spawnService() {
   const base = `http://127.0.0.1:${options.port}`;
   const child = spawn(
     options.spawn,
     ['--dfx-manifest', options['dfx-manifest'], '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${options.port}`],
     // the second module load of this run fails: the first is the default profile, the second the test's mode request
-    { stdio: 'ignore', env: { ...process.env, PLUTOSKY_FAKE_FAULTS: 'load:2' } },
+    // a load is slowed so that the switching state stays on the page long enough to be read
+    { stdio: 'ignore', env: { ...process.env, PLUTOSKY_FAKE_FAULTS: 'load:2', PLUTOSKY_FAKE_LOAD_MS: '800' } },
   );
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
-      if ((await fetch(`${base}/api/v1/status`)).ok) return { child, base };
+      // the default profile is still loading for a moment after the service answers
+      const reply = await fetch(`${base}/api/v1/status`);
+      if (reply.ok && (await reply.json()).dfx.state !== 'SWITCHING') return { child, base };
     } catch {
       // not listening yet
     }
@@ -229,6 +233,127 @@ async function run(base) {
     await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
     await banner.waitFor({ state: 'hidden' });
     check('the message goes away after the next successful switch', true);
+  }
+
+  // mode selector and spectrum view
+  const profiles = (await (await fetch(`${base}/api/v1/profiles`)).json()).profiles;
+  if (!before.module?.profile || !profiles.some((profile) => profile.name === 'spectrum-v1' && profile.loadable)) {
+    console.log('skip  mode selector and spectrum view: spectrum-v1 is not installed');
+  } else {
+    const modeSelect = page.locator('#mode-select');
+    const modeButton = page.locator('.card.mode button.primary');
+    const modeSummary = page.locator('.card.mode .summary');
+    const spectrumCard = page.locator('.card.spectrum');
+    const spectrumSummary = page.locator('.card.spectrum .summary');
+    const waterfallRows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
+    const waterfallWidth = () => page.evaluate(() => document.querySelector('canvas.waterfall').width);
+
+    const offered = await modeSelect.locator('option:not([disabled])').evaluateAll((list) => list.map((option) => option.value));
+    const loadable = profiles.filter((profile) => profile.loadable).map((profile) => profile.name);
+    check('the mode list offers every installed profile (UI-04)', loadable.every((name) => offered.includes(name)),
+      `page ${offered}, API ${loadable}`);
+    check('the mode list starts on the loaded module', (await modeSelect.inputValue()) === before.module.profile);
+    check('no spectrum is shown for a module that sends none', !(await spectrumCard.isVisible()));
+
+    await modeSelect.selectOption('spectrum-v1');
+    await modeButton.click();
+    if (options.spawn) {
+      await page.locator('header .badge.state-switching').waitFor();
+      const text = await modeSummary.innerText();
+      check('a switch shows a switching state with its stage, and the controls are off (UI-05)',
+        text.startsWith('Switching') && (await modeButton.isDisabled()), text);
+    }
+    await spectrumCard.waitFor();
+    await page.waitForFunction(() => Number(document.querySelector('canvas.waterfall').dataset.rows) >= 30);
+    status = await getStatus();
+    check('choosing Spectrum on the page loads spectrum-v1 and starts its stream',
+      status.module?.profile === 'spectrum-v1' && status.dfx.state === 'ACTIVE', `${status.module?.profile}, ${status.dfx.state}`);
+    check('the header and the mode card name the new module',
+      (await page.locator('header .headline').first().innerText()) === 'Spectrum' && (await modeSummary.innerText()).includes('spectrum-v1'));
+    const size = 2 ** status.module.parameters.fft_log2;
+    check('the waterfall has one column per bin and gains rows', (await waterfallWidth()) === size, `${await waterfallWidth()} columns`);
+    const summary = await spectrumSummary.innerText();
+    if (mock) {
+      const toneMhz = ((status.radio.center_frequency_hz + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
+      check('the line shows the mock tone at its level and frequency', summary.startsWith(`Peak -12.0 dBFS at ${toneMhz} MHz`), summary);
+      // the tone is one eighth of the sample rate above the center, which is the middle column
+      const [tone, floor] = await page.evaluate((columns) => {
+        const context = document.querySelector('canvas.waterfall').getContext('2d');
+        return [columns / 2 + columns / 8, columns / 2 + columns / 4].map((x) => context.getImageData(x, 0, 1, 1).data[0]);
+      }, size);
+      check('the newest waterfall row is red at the tone and not at the noise floor', tone > floor + 80, `red ${tone} and ${floor}`);
+      // a tone above the default range has the end color; with the whole scale as the range it is a lighter red
+      const tonePixel = () => page.evaluate((x) => document.querySelector('canvas.waterfall').getContext('2d').getImageData(x, 3, 1, 1).data[0],
+        size / 2 + size / 8);
+      const weakest = page.locator('#waterfall-min');
+      const strongest = page.locator('#waterfall-max');
+      const follow = page.locator('#waterfall-auto');
+      check('the waterfall colors start by following the noise floor: the mock floor of -80 dBFS, 50 dB to the strongest color',
+        (await follow.isChecked()) && (await weakest.isDisabled()) && (await strongest.isDisabled()) &&
+          (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30',
+        `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      const floorColor = await page.evaluate((x) => [...document.querySelector('canvas.waterfall').getContext('2d').getImageData(x, 3, 1, 1).data],
+        size / 2 + size / 4);
+      check('the noise floor is dark blue', floorColor[0] === 0 && floorColor[1] < 60 && floorColor[2] >= 72 && floorColor[2] < 190,
+        `rgb ${floorColor.slice(0, 3)}`);
+      const narrow = await tonePixel();
+      await follow.uncheck();
+      check('with following off the two levels can be typed', !(await weakest.isDisabled()) && !(await strongest.isDisabled()));
+      await weakest.fill('-120');
+      await strongest.fill('0');
+      const wide = await tonePixel();
+      check('a new color range repaints the rows already shown', narrow < 140 && wide > 180, `red ${narrow} then ${wide}`);
+      await weakest.fill('10');
+      const rangeError = page.locator('.card.spectrum .field-error');
+      check('a range that is not usable is refused with a message and the old one stays',
+        (await rangeError.innerText()).includes('-120 to 0 dBFS') && (await tonePixel()) === wide, await rangeError.innerText());
+      await weakest.fill('-90');
+      await strongest.fill('-40');
+      check('the message goes when the range is usable again', (await rangeError.innerText()) === '');
+      await follow.check();
+      check('following again moves the typed range back onto the noise floor, keeping its span',
+        (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30' && (await tonePixel()) === narrow,
+        `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+    } else {
+      check('the line reports a peak level and frequency', /^Peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(summary), summary);
+    }
+    await page.locator('canvas.spectrum-line').hover({ position: { x: 400, y: 100 } });
+    const pointer = page.locator('.card.spectrum .hint').first();
+    await pointer.filter({ hasText: 'Pointer:' }).waitFor();
+    check('the pointer reads the level and frequency of one bin', /^Pointer: -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(await pointer.innerText()),
+      await pointer.innerText());
+
+    const sizeField = page.locator('#field-fft-size');
+    check('the FFT size is offered as real sizes', (await sizeField.locator('option').allInnerTexts()).join(' ') === '256 512 1024 2048 4096');
+    const rowsBefore = await waterfallRows();
+    const epochBefore = status.dfx.stream_epoch;
+    await sizeField.selectOption({ label: size === 4096 ? '2048' : '4096' });
+    await parameterApply.click();
+    await parameterResult.filter({ hasText: 'Applied' }).waitFor();
+    const newSize = size === 4096 ? 2048 : 4096;
+    await page.waitForFunction((columns) => {
+      const canvas = document.querySelector('canvas.waterfall');
+      return canvas.width === columns && Number(canvas.dataset.rows) >= 1;
+    }, newSize);
+    const rowsAfter = await waterfallRows();
+    status = await getStatus();
+    check('a size chosen from the list is applied to the module', 2 ** status.module.parameters.fft_log2 === newSize,
+      `fft_log2 ${status.module.parameters.fft_log2}`);
+    check('the new epoch starts the waterfall again with the new size (UI-05)',
+      status.dfx.stream_epoch > epochBefore && rowsAfter < rowsBefore, `rows ${rowsBefore} then ${rowsAfter}`);
+
+    await modeSelect.selectOption(before.module.profile);
+    await modeButton.click();
+    await spectrumCard.waitFor({ state: 'hidden' });
+    await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
+    if (before.dfx.state !== 'ACTIVE') {
+      await page.locator('.card.stream button', { hasText: 'Stop stream' }).click();
+      await page.locator('.card.stream button', { hasText: 'Start stream' }).waitFor();
+    }
+    status = await getStatus();
+    check('switching back restores the first module and the stream state, and the spectrum goes away',
+      status.module?.profile === before.module.profile && status.dfx.state === before.dfx.state,
+      `${status.module?.profile}, ${status.dfx.state}`);
   }
 
   check('the page logged no errors', pageErrors.length === 0, pageErrors.join(' | '));

@@ -17,7 +17,32 @@ const END_REASONS: Record<string, string> = {
   fault: 'stopped by a fault',
 };
 
+const LOG2_SUFFIX = ', log2';
+const LOG2_CHOICES_MAX = 16;
+
+/* True for an integer parameter that holds the log2 of a size or count: it is shown as a list of the real numbers */
+function isLog2(schema: ParameterSchema): boolean {
+  return (
+    schema.type === 'integer' &&
+    schema.name.endsWith('_log2') &&
+    schema.min !== undefined &&
+    schema.max !== undefined &&
+    schema.min >= 0 &&
+    schema.max - schema.min < LOG2_CHOICES_MAX
+  );
+}
+
+function parameterTitle(schema: ParameterSchema): string {
+  return isLog2(schema) && schema.title.endsWith(LOG2_SUFFIX) ? schema.title.slice(0, -LOG2_SUFFIX.length) : schema.title;
+}
+
 function parameterControl(schema: ParameterSchema): HTMLInputElement | HTMLSelectElement {
+  if (isLog2(schema)) {
+    const select = el('select');
+    // the option value stays the log2 the service takes; only the text is the real number
+    for (let value = schema.min!; value <= schema.max!; value++) select.append(new Option(String(2 ** value), String(value)));
+    return select;
+  }
   if (schema.type === 'enum') {
     const select = el('select');
     select.append(...(schema.values ?? []).map((value) => new Option(value, value)));
@@ -35,6 +60,7 @@ function parameterControl(schema: ParameterSchema): HTMLInputElement | HTMLSelec
 }
 
 function parameterHint(schema: ParameterSchema): string {
+  if (isLog2(schema)) return `${2 ** schema.min!} to ${2 ** schema.max!}; default ${2 ** Number(schema.default)}`;
   const unit = schema.unit ? ` ${schema.unit}` : '';
   const range = schema.min !== undefined && schema.max !== undefined ? `${schema.min} to ${schema.max}${unit}; ` : '';
   return `${range}default ${schema.default}${unit}`;
@@ -88,7 +114,7 @@ export function streamView(): { panel: HTMLElement; update(): void } {
   const buildFields = (profile: Profile | null) => {
     builtFor = profile?.name ?? null;
     fields = (profile?.parameters ?? []).map((schema) => {
-      const field = new Field(schema.title, parameterControl(schema), schema.unit ?? '', refreshControls);
+      const field = new Field(parameterTitle(schema), parameterControl(schema), schema.unit ?? '', refreshControls);
       field.setHint(parameterHint(schema));
       return { schema, field };
     });

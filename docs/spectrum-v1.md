@@ -5,7 +5,7 @@ Power spectrum module: registers, arithmetic, payload scale and timing.
 Status: RTL simulated bit-exact against its model, implemented in the
 partition, and loaded on the board through the device service, where a
 loopback tone reads correctly at every FFT size (`make spectrum-test`).
-The UI does not draw it yet.
+The UI draws it as a line and a waterfall; see `ui.md`.
 
 Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
 memories `hw/ip/common/sdp_ram.v`,

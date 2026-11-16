@@ -7,8 +7,10 @@ import { getProfiles, getStatus } from './api';
 import { el, setText } from './dom';
 import { formatHz } from './format';
 import { countFrame, resetFrames } from './frames';
+import { modeView } from './mode';
 import { radioView } from './radio';
 import { connectSocket } from './socket';
+import { addSpectrumRow, PAYLOAD_FORMAT_SPEC_U16, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
 import type { Link } from './state';
 import { countersView, systemView } from './status';
@@ -48,6 +50,7 @@ function handleEvent(event: ServerEvent): void {
       state.epoch = null;
       state.streamEnd = null;
       resetFrames();
+      resetSpectrum();
       setStatus(event.status);
       void refreshProfiles();
       break;
@@ -80,6 +83,7 @@ function handleEvent(event: ServerEvent): void {
       state.epoch = event;
       state.streamEnd = null;
       resetFrames();
+      resetSpectrum();
       void refreshStatus();
       break;
     case 'stream_end':
@@ -100,11 +104,13 @@ function buildPage(root: HTMLElement): void {
   const failure = el('p', 'banner error');
   failure.hidden = true;
   const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
+  const mode = modeView();
+  const spectrum = spectrumView();
   const radio = radioView();
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, failure, el('main', '', radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(header, mock, failure, el('main', '', spectrum.panel, mode.panel, radio.panel, stream.panel, counters.panel, system.panel));
 
   subscribe(() => {
     const status = state.status;
@@ -127,6 +133,8 @@ function buildPage(root: HTMLElement): void {
         setText(failure, `Switching to ${error.profile} failed at ${error.stage}: ${error.message}. ${now} (${error.log_reference ?? 'no log reference'})`);
       }
     }
+    mode.update();
+    spectrum.update();
     radio.update();
     stream.update();
     system.update();
@@ -141,7 +149,7 @@ function start(): void {
   connectSocket({
     onEvent: handleEvent,
     onFrame(header, payload) {
-      countFrame(header, payload);
+      if (countFrame(header, payload) && header.payloadFormat === PAYLOAD_FORMAT_SPEC_U16) addSpectrumRow(payload);
       changed();
     },
     onClose() {

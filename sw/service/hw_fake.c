@@ -1,7 +1,8 @@
 /*
  * Fake hardware layer for the build host
  * Imitates a board booted with the static design named in the DFX manifest and no module loaded;
- * a loaded module behaves as null-v1. Faults can be injected through the environment
+ * a loaded spectrum-v1 produces a synthetic spectrum, any other module behaves as null-v1
+ * Faults can be injected through the environment
  */
 #include "hw.h"
 
@@ -18,6 +19,10 @@
 #define EXTENSION_WORDS 64u
 #define NULL_V1_FRAME_PERIOD_US 0x104u
 #define NULL_V1_PAYLOAD_WORDS 0x108u
+#define SPECTRUM_V1_MODULE_ID 3u
+#define SPECTRUM_V1_FFT_LOG2 0x104u
+#define SPECTRUM_V1_AVG_LOG2 0x108u
+#define SPECTRUM_V1_ROW_PERIOD_US 0x10Cu
 #define FRAME_HEADER_BYTES 32u
 #define MANUAL_GAIN_MODE "manual"
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
@@ -56,15 +61,38 @@ static struct {
 	unsigned frame_bytes;
 	uint64_t period_ns, started_ns, next_frame_ns;
 	uint32_t sequence;
+	unsigned fft_log2, avg_log2;
+	uint32_t noise_state;
 	uint64_t frames_out, frames_dropped, samples_at_stop;
 	uint8_t frame[HW_FRAME_BYTES_MAX];
 } fake;
 
 #define FRAME_MAGIC 0x594B5350u
 #define PAYLOAD_FORMAT_TEST_U64 1u
+#define PAYLOAD_FORMAT_SPEC_U16 3u
 #define PAYLOAD_WORDS_MAX 8188u
 // frames the fake lets pile up before it skips them, as the module does when its output is not taken
 #define FRAMES_BEHIND_MAX 2u
+
+// SPEC_U16 values: 256 per factor of two in power, so 256 is 3.01 dB
+#define SPEC_FULL_SCALE 11263
+#define SPEC_VALUE_MAX 12799
+#define SPEC_STEPS_PER_DB 85.04
+// noise floor per bin at N = 1024, -80 dBFS; it moves 256 per doubling of N
+#define SPEC_FLOOR_AT_1024 4460
+// spread of one unaveraged power value, 4.34 dB
+#define SPEC_NOISE_SPREAD 369
+// spread of the sum of four random bytes
+#define SPEC_NOISE_UNIT 148
+// tone at a quarter of full scale in bin N/8; a Hann window puts half its amplitude in each neighbor
+#define SPEC_TONE_VALUE (SPEC_FULL_SCALE - 1024)
+#define SPEC_TONE_NEIGHBOR_VALUE (SPEC_TONE_VALUE - 512)
+// hump at -40 dBFS, 30 dB down at N/64 bins from its center, which moves between -5/16 and -3/16 of the sample rate
+#define SPEC_HUMP_VALUE (SPEC_FULL_SCALE - (int)(40 * SPEC_STEPS_PER_DB))
+#define SPEC_HUMP_SLOPE (30 * SPEC_STEPS_PER_DB)
+#define SPEC_HUMP_PERIOD_NS 20000000000ull
+// module clock cycle, for the time one FFT block takes
+#define SPEC_CLOCK_NS 10u
 
 static uint64_t now_ns(void)
 {
@@ -85,11 +113,72 @@ static uint64_t samples_since(uint64_t start_ns, uint64_t end_ns)
 	return (end_ns - start_ns) / 1000u * (uint64_t)fake.radio.sample_rate_sps / 1000000u;
 }
 
+static uint32_t *extension(uint32_t offset)
+{
+	return &fake.extension[(offset - EXTENSION_BASE) / 4];
+}
+
+static bool is_spectrum(void)
+{
+	return fake.module && fake.module->module_id == SPECTRUM_V1_MODULE_ID;
+}
+
 static void reset_extension(void)
 {
 	memset(fake.extension, 0, sizeof(fake.extension));
-	fake.extension[(NULL_V1_FRAME_PERIOD_US - EXTENSION_BASE) / 4] = 100000;
-	fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] = 508;
+	if (is_spectrum()) {
+		*extension(SPECTRUM_V1_FFT_LOG2) = 10;
+		*extension(SPECTRUM_V1_AVG_LOG2) = 4;
+		*extension(SPECTRUM_V1_ROW_PERIOD_US) = 100000;
+	} else {
+		*extension(NULL_V1_FRAME_PERIOD_US) = 100000;
+		*extension(NULL_V1_PAYLOAD_WORDS) = 508;
+	}
+}
+
+/* The loaded module's FRAME_BYTES register, from its extension registers as written */
+static unsigned module_frame_bytes(void)
+{
+	if (is_spectrum())
+		return FRAME_HEADER_BYTES + (2u << (*extension(SPECTRUM_V1_FFT_LOG2) & 0xF));
+	return FRAME_HEADER_BYTES + 8 * (*extension(NULL_V1_PAYLOAD_WORDS) & 0xFFFF);
+}
+
+/* A random value with zero mean and a spread of SPEC_NOISE_UNIT, close to normal */
+static int noise(void)
+{
+	uint32_t state = fake.noise_state;
+
+	state ^= state << 13;
+	state ^= state >> 17;
+	state ^= state << 5;
+	fake.noise_state = state;
+	return (int)((state & 0xFF) + (state >> 8 & 0xFF) + (state >> 16 & 0xFF) + (state >> 24)) - 510;
+}
+
+/* Fill one SPEC_U16 row: a noise floor, a fixed tone above the center and a slowly moving hump below it */
+static void fill_spectrum(uint8_t *payload, uint64_t frame_ns)
+{
+	int size = 1 << fake.fft_log2;
+	int floor = SPEC_FLOOR_AT_1024 - 256 * ((int)fake.fft_log2 - 10);
+	double spread = (double)(SPEC_NOISE_SPREAD >> (fake.avg_log2 / 2)) * (fake.avg_log2 % 2 ? 0.7071 : 1.0);
+	double phase = (double)(frame_ns % SPEC_HUMP_PERIOD_NS) / (double)SPEC_HUMP_PERIOD_NS;
+	double swing = phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;
+	double hump_center = (-0.25 + 0.0625 * swing) * size, hump_width = size / 64.0;
+
+	for (int bin = 0; bin < size; bin++) {
+		double offset = ((bin < size / 2 ? bin : bin - size) - hump_center) / hump_width;
+		int value = floor + (int)(noise() * spread / SPEC_NOISE_UNIT);
+		int hump = SPEC_HUMP_VALUE - (int)(SPEC_HUMP_SLOPE * offset * offset);
+
+		if (hump > value)
+			value = hump;
+		if (bin == size / 8)
+			value = SPEC_TONE_VALUE;
+		else if ((bin == size / 8 - 1 || bin == size / 8 + 1) && value < SPEC_TONE_NEIGHBOR_VALUE)
+			value = SPEC_TONE_NEIGHBOR_VALUE;
+		put_le(payload + 2 * bin, (uint64_t)(value < 0 ? 0 : value > SPEC_VALUE_MAX ? SPEC_VALUE_MAX : value), 2);
+	}
 }
 
 /* Count one call of the named kind; true when it is the call a configured fault picks */
@@ -170,6 +259,7 @@ int hw_open(const struct hw_options *options)
 
 	if (getenv(REJECT_BANDWIDTH_VARIABLE))
 		fake.rejected_bandwidth_hz = strtoll(getenv(REJECT_BANDWIDTH_VARIABLE), NULL, 10);
+	fake.noise_state = 0x2545F491u;
 	parse_faults(getenv(FAULTS_VARIABLE));
 	fake.load_ms = getenv(LOAD_MS_VARIABLE) ? (unsigned)strtoul(getenv(LOAD_MS_VARIABLE), NULL, 10) : LOAD_MS_DEFAULT;
 
@@ -207,7 +297,7 @@ int hw_read_module_id(struct hw_module_id *id)
 	id->version_patch = patch;
 	sscanf(fake.module->rm_abi, "%u.%u", &id->abi_major, &id->abi_minor);
 	id->build_id = fake.wrong_identity ? WRONG_BUILD_ID : (uint32_t)strtoul(fake.module->build_id, NULL, 16);
-	id->frame_bytes = FRAME_HEADER_BYTES + 8 * fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4];
+	id->frame_bytes = module_frame_bytes();
 	return 0;
 }
 
@@ -330,13 +420,29 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 	reset_extension();
 	for (int i = 0; i < setup->parameter_count; i++)
 		hw_write_module_extension(setup->offsets[i], setup->values[i]);
-	period_us = fake.extension[(NULL_V1_FRAME_PERIOD_US - EXTENSION_BASE) / 4];
-	payload_words = fake.extension[(NULL_V1_PAYLOAD_WORDS - EXTENSION_BASE) / 4] & 0xFFFF;
-	if (period_us == 0 || payload_words == 0 || payload_words > PAYLOAD_WORDS_MAX)
-		return -EINVAL;
+	if (is_spectrum()) {
+		uint64_t size, block_ns;
 
-	fake.frame_bytes = FRAME_HEADER_BYTES + 8 * payload_words;
-	fake.period_ns = (uint64_t)period_us * 1000u;
+		fake.fft_log2 = *extension(SPECTRUM_V1_FFT_LOG2) & 0xF;
+		fake.avg_log2 = *extension(SPECTRUM_V1_AVG_LOG2) & 0xF;
+		period_us = *extension(SPECTRUM_V1_ROW_PERIOD_US);
+		if (fake.fft_log2 < 8 || fake.fft_log2 > 12 || fake.avg_log2 > 10 || period_us < 1000)
+			return -EINVAL;
+		// a row cannot be faster than its blocks: collect N samples, N log2(N) cycles of FFT, N of power
+		size = 1u << fake.fft_log2;
+		block_ns = size * 1000000000u / (uint64_t)fake.radio.sample_rate_sps + size * (fake.fft_log2 + 1) * SPEC_CLOCK_NS;
+		fake.period_ns = (uint64_t)period_us * 1000u;
+		if (fake.period_ns < block_ns << fake.avg_log2)
+			fake.period_ns = block_ns << fake.avg_log2;
+	} else {
+		period_us = *extension(NULL_V1_FRAME_PERIOD_US);
+		payload_words = *extension(NULL_V1_PAYLOAD_WORDS) & 0xFFFF;
+		if (period_us == 0 || payload_words == 0 || payload_words > PAYLOAD_WORDS_MAX)
+			return -EINVAL;
+		fake.period_ns = (uint64_t)period_us * 1000u;
+	}
+
+	fake.frame_bytes = module_frame_bytes();
 	fake.started_ns = now_ns();
 	fake.next_frame_ns = fake.started_ns;
 	fake.sequence = 0;
@@ -438,13 +544,17 @@ int hw_stream_next_frame(const uint8_t **frame)
 	fake.frame[6] = FRAME_HEADER_BYTES;
 	fake.frame[7] = 0;
 	put_le(fake.frame + 8, fake.module->module_id, 2);
-	put_le(fake.frame + 10, PAYLOAD_FORMAT_TEST_U64, 2);
+	put_le(fake.frame + 10, is_spectrum() ? PAYLOAD_FORMAT_SPEC_U16 : PAYLOAD_FORMAT_TEST_U64, 2);
 	put_le(fake.frame + 12, fake.sequence, 4);
 	put_le(fake.frame + 16, samples_since(fake.started_ns, fake.next_frame_ns), 8);
 	put_le(fake.frame + 24, payload_bytes, 4);
 	put_le(fake.frame + 28, 0, 4);
-	for (unsigned word = 0; word < payload_bytes / 8; word++)
-		put_le(fake.frame + FRAME_HEADER_BYTES + 8 * word, (uint64_t)fake.sequence << 32 | word, 8);
+	if (is_spectrum()) {
+		fill_spectrum(fake.frame + FRAME_HEADER_BYTES, fake.next_frame_ns);
+	} else {
+		for (unsigned word = 0; word < payload_bytes / 8; word++)
+			put_le(fake.frame + FRAME_HEADER_BYTES + 8 * word, (uint64_t)fake.sequence << 32 | word, 8);
+	}
 	fake.sequence++;
 	fake.frames_out++;
 	fake.next_frame_ns += fake.period_ns;
