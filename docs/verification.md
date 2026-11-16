@@ -106,8 +106,10 @@ Behavior and limits:
   the test tone stays off the air
 - loopback mode 1 is the AD9363 data port loop test, ahead of the analog TX
   path: it passes at full attenuation, verified 2026-10-04
-- the `probe` step reads dmesg, so after very long uptimes the ring buffer may
-  have dropped the probe lines; run it after a boot for a meaningful result
+- the `probe` step reads dmesg.  After many module switches the ring buffer
+  has dropped the boot lines; the step then checks only that the four IIO
+  devices are present, and its line says so.  Run it after a boot for the
+  full check
 - baseline on 2026-10-04: 2000157 Hz against a DDS readback of 2000186 Hz,
   0.250 FS, SNR 57 to 58 dB, about 19 s per run
 - offline checks of the tone analysis: dropped samples give an SNR near 0 dB,
@@ -388,6 +390,152 @@ Exit status: 0 all passed, 1 a step failed, 2 the board was not reachable.
   also needs a laptop to configure the receiver and see live status, once
   through an SSH port forward to the build host and once connected to the
   board's USB port
+
+## Phase 3 exit test
+
+`make phase3-test` (`tools/phase3-test.py`) is the DFX-14 test.  It
+switches between `null-v1` and `spectrum-v1` through the device service
+that `make deploy` started, 100 times by default, and takes the PRF-04 and
+PRF-05 measurements on the way.  Both modules must be in the manifest.
+
+| Step | Pass condition | Requirement |
+|---|---|---|
+| `switches` | every switch passes through all seven stages and ends `ok` and `ACTIVE` with the manifest's build ID; the stream epoch goes up by one; three frames of the new epoch, from the new module, arrive within 2 s; no new DMA error, framing error, overrun or failed switch | DFX-14 |
+| `network` | a host ping every 0.2 s over the whole run loses no reply | DFX-11 |
+| `static kept` | the shell's `SCRATCH` value and the kernel boot ID are unchanged, and the service is the same process | DFX-14 |
+| `memory` | reported only: resident memory of the service before and after the switches | PRF-05 |
+| `use <profile>` | reported only: CPU time and resident memory of the service over 10 s in that mode, with one WebSocket client receiving the stream | PRF-05 |
+| `kernel log` | no new kernel line reports an oops, bug, warning, error or timeout.  The log is read after every 10 switches | DFX-14 |
+
+- Times are taken on the build host from the WebSocket `transition`
+  events, so each includes the network delay of one event, under 1 ms on
+  the USB link
+- `REQUEST` is the time the service takes to answer the mode request.  In
+  it the service hashes the partial bitstream and the overlay, while the old
+  stream still runs.  The stream is stopped from `STOP_INGRESS` to the end
+- `APPLY_OVERLAY` is the partial load: the kernel programs the partition
+  and probes the module's device
+- Option, passed through `PHASE3_TEST_ARGS`: `--switches N`.  Exit status
+  is as for the smoke test
+
+The kernel log is a ring that holds a few hundred lines.  Every switch adds
+about three, so after some hundred switches the boot messages are gone and
+the number of lines stops growing.  The tests therefore write a marker line
+to the log and read what follows it, and the smoke test's `probe` step
+skips its boot message checks, and says so, once the first boot line has
+left the log.
+
+## Phase 3 measurements
+
+`make phase3-test` on 2026-11-16: service `f514716`, static build
+`085d63bf`, 10 hours after boot, an antenna on RX1, radio at 2400 MHz and
+30.72 MSPS.  100 of 100 switches completed, 217 of 217 pings answered, 306
+new kernel lines with no fault.
+
+| Measurement | to `null-v1` | to `spectrum-v1` |
+|---|---|---|
+| Partial `.bit.bin` | 479008 bytes | 809760 bytes |
+| Switches timed | 50 | 50 |
+| Switch time, request to `ACTIVE`, median | 0.153 s | 0.199 s |
+| Switch time, range | 0.152 to 0.183 s | 0.197 to 0.235 s |
+| Stream stopped, median | 0.086 s | 0.088 s |
+| Stream stopped, range | 0.085 to 0.116 s | 0.085 to 0.123 s |
+| `REQUEST`: hash check of the files, median | 67 ms | 112 ms |
+| `LOAD_RM`: remove the previous module, median | 40 ms | 34 ms |
+| `APPLY_OVERLAY`: partial load, median | 40 ms | 47 ms |
+| `PROBE_AND_SELF_TEST`, median | 3 ms | 3 ms |
+| `CONFIGURE`, median | 3 ms | 3 ms |
+| Service CPU, one client, 10 frames/s | 1.9 % of one core | 1.8 % of one core |
+| Service resident memory | 1324 kB | 1324 kB |
+
+- `STOP_INGRESS`, `DRAIN` and `QUIESCED` took under 1 ms each
+- `LOAD_RM` removes the module that was loaded before, so the 40 ms in the
+  `null-v1` column is the removal of `spectrum-v1`
+- The larger partial file costs 45 ms more to hash and 7 ms more to load
+- Resident memory was 1324 kB before and after the 100 switches; the peak
+  was the same
+- CPU is of one of the two cores, at the default 10 rows or frames per
+  second with one client.  Higher row rates and more clients were not
+  measured
+- Browser frame rate and waterfall latency: next section
+
+## Browser measurements
+
+`make ui-perf` (`sw/ui/test/ui-perf.mjs`) loads the page from the deployed
+service in headless Chromium on the build host and measures the spectrum
+view.  It reports numbers only and has no pass condition.
+
+| Measurement | How |
+|---|---|
+| frame rate | animation frames per second over 10 s while rows arrive, the longest frame, and the number of frames over 25 ms |
+| row handling | time the page takes to convert and paint one row into the waterfall |
+| arrival to frame | time from a row's WebSocket message to the next animation frame, which is the one that shows it |
+| gain step | the page sets the manual gain to 60 or 20 dB and waits for the first row whose median level has crossed the middle between the two floors; 40 steps at random points of the row period |
+
+- The gain step time runs from the moment the request is sent.  The gain
+  changes before the answer, which comes about 6 ms later
+- A step falls anywhere in a row period, so it waits between nothing and
+  one whole period for the next row.  The shortest times show the path
+  itself: FFT, DMA, service, network and page
+- Options, passed through `UI_PERF_ARGS`: `--seconds N` per frame rate run,
+  `--steps N` gain steps, `--fixed-range` to turn off the color range that
+  follows the floor
+- The module, its parameters and the radio settings are put back at the end
+
+Run on 2026-11-16: service `f514716` on the board, Chromium 159 headless
+with software drawing on the build host (Xeon X3430, 4 cores), page of
+1280 x 1000, an antenna on RX1.  Headless Chromium draws 60 frames per
+second with no display attached.
+
+Colors following the floor, the default:
+
+| Bins | Rows/s | Frames/s | Longest frame | Frames over 25 ms | Row handling, median (longest) |
+|---|---|---|---|---|---|
+| 1024 | 10 | 60.0 | 16.8 ms | 0 | 1.8 ms (2.0 ms) |
+| 4096 | 10 | 60.0 | 16.8 ms | 0 | 6.7 ms (7.2 ms) |
+| 4096 | 20 | 60.0 | 16.8 ms | 0 | 6.7 ms (7.2 ms) |
+
+The same, before the repaint of a new color range was spread over
+animation frames (first run of the day, UI of `f514716`):
+
+| Bins | Rows/s | Frames/s | Longest frame | Frames over 25 ms | Row handling, median (longest) |
+|---|---|---|---|---|---|
+| 1024 | 10 | 60.0 | 16.8 ms | 0 | 1.8 ms (20 ms) |
+| 4096 | 10 | 58.0 | 83 ms | 8 of 580 | 6.7 ms (81 ms) |
+| 4096 | 20 | 51.0 | 150 ms | 27 of 510 | 6.7 ms (151 ms) |
+
+Colors at a fixed range:
+
+| Bins | Rows/s | Frames/s | Longest frame | Frames over 25 ms | Row handling, median (longest) |
+|---|---|---|---|---|---|
+| 1024 | 10 | 60.0 | 16.8 ms | 0 | 1.6 ms (1.9 ms) |
+| 4096 | 10 | 60.0 | 16.8 ms | 0 | 6.0 ms (11 ms) |
+| 4096 | 20 | 60.0 | 16.8 ms | 0 | 6.0 ms (6.6 ms) |
+
+Gain step to waterfall, 1024 bins, 40 steps, time from the request:
+
+| Rows/s | Colors | To row arrival, median (range) | To animation frame, median (range) |
+|---|---|---|---|
+| 10 | following | 53 ms (14 to 103) | 70 ms (30 to 124) |
+| 20 | following | 28 ms (8 to 61) | 45 ms (23 to 78) |
+| 10 | fixed | 60 ms (10 to 102) | 69 ms (21 to 112) |
+| 20 | fixed | 37 ms (6 to 56) | 42 ms (11 to 61) |
+
+- No step was missed in any run
+- The path itself takes 10 to 20 ms from the radio to the screen.  The rest
+  of the latency is the wait for the next row: up to 100 ms at 10 rows per
+  second, up to 50 ms at 20
+- The long frames of the earlier run came from the color range that
+  follows the floor: when the floor moved, the page repainted all 256 kept
+  rows at once, which at 4096 bins is about a million pixels and took 80 to
+  150 ms.  The repaint is now spread over animation frames, and no frame
+  is late
+- The frame rate runs do not force a floor move; they rely on the antenna
+  signal moving it, as it did in the earlier run.  The gain steps do force
+  one, at 1024 bins
+- The service sends one client at most 20 frames per second, so 20 rows
+  per second is the fastest the page can be given
+- Not measured: a browser with a display and a GPU, and a laptop
 
 ## Phase 1 measurements
 

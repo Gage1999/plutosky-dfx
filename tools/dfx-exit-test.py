@@ -86,6 +86,25 @@ def snapshot():
             "egress": read_counter(SHELL_EGRESS_FRAMES)}
 
 
+def mark_kernel_log():
+    """Write a line to the kernel log and return it, as the point new lines are counted from."""
+    marker = f"plutosky-test-{secrets.token_hex(6)}"
+    remote(f"echo {marker} > /dev/kmsg")
+    return marker
+
+
+def kernel_log_since(marker):
+    """Return (lines logged after the marker, those that report a fault); (None, []) when the marker is gone."""
+    lines = remote("dmesg").splitlines()
+    # the log is a ring: once it is full its line count stops growing, so only a marker finds the new lines
+    position = max((index for index, line in enumerate(lines) if marker in line), default=None)
+    if position is None:
+        return None, []
+    new_lines = lines[position + 1:]
+    return new_lines, [line for line in new_lines
+                       if FAULT_PATTERN.search(line) and not EXPECTED_WARNING.search(line)]
+
+
 def run_tool(name, *args):
     """Run another tool in this directory; returns (exit status, combined output)."""
     result = subprocess.run([sys.executable, str(TOOLS / name), *args],
@@ -209,7 +228,7 @@ def main():
             print(f"        {problem}", flush=True)
 
     try:
-        dmesg_start = int(remote("dmesg | wc -l"))
+        marker = mark_kernel_log()
         nonce = secrets.randbits(32) | 1
         remote(f"devmem {SHELL_SCRATCH} 32 {nonce}")
         before = snapshot()
@@ -264,10 +283,11 @@ def main():
             record(name, [] if status == 0 else summary or [output],
                    "all checks pass" if status == 0 else "")
 
-        new_lines = remote(f"dmesg | tail -n +{dmesg_start + 1}").splitlines()
-        faults = [line for line in new_lines
-                  if FAULT_PATTERN.search(line) and not EXPECTED_WARNING.search(line)]
-        record("kernel log", faults[:12], f"{len(new_lines)} new lines, none a fault")
+        new_lines, faults = kernel_log_since(marker)
+        if new_lines is None:
+            record("kernel log", ["the log wrapped past the start of the test: it could not be checked"])
+        else:
+            record("kernel log", faults[:12], f"{len(new_lines)} new lines, none a fault")
     except BoardUnreachable as error:
         print(f"exit-test: board {HOST} not reachable: {error}", file=sys.stderr)
         return 2

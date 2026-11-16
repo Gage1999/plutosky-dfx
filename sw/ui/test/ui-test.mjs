@@ -285,6 +285,8 @@ async function run(base) {
       // a tone above the default range has the end color; with the whole scale as the range it is a lighter red
       const tonePixel = () => page.evaluate((x) => document.querySelector('canvas.waterfall').getContext('2d').getImageData(x, 3, 1, 1).data[0],
         size / 2 + size / 8);
+      // a new range is painted over the kept rows a few at a time
+      const repainted = () => page.waitForFunction(() => document.querySelector('canvas.waterfall').dataset.stale === '0');
       const weakest = page.locator('#waterfall-min');
       const strongest = page.locator('#waterfall-max');
       const follow = page.locator('#waterfall-auto');
@@ -301,6 +303,7 @@ async function run(base) {
       check('with following off the two levels can be typed', !(await weakest.isDisabled()) && !(await strongest.isDisabled()));
       await weakest.fill('-120');
       await strongest.fill('0');
+      await repainted();
       const wide = await tonePixel();
       check('a new color range repaints the rows already shown', narrow < 140 && wide > 180, `red ${narrow} then ${wide}`);
       await weakest.fill('10');
@@ -311,6 +314,7 @@ async function run(base) {
       await strongest.fill('-40');
       check('the message goes when the range is usable again', (await rangeError.innerText()) === '');
       await follow.check();
+      await repainted();
       check('following again moves the typed range back onto the noise floor, keeping its span',
         (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30' && (await tonePixel()) === narrow,
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);

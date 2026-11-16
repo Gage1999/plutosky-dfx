@@ -22,6 +22,8 @@ const COLOR_RANGE_DEFAULT = { min: -90, max: -40 };
 const FLOOR_SMOOTHING = 0.2;
 const FLOOR_HYSTERESIS_DB = 1.5;
 const COLOR_RANGE_SPAN_MIN = 1;
+// time spent per animation frame on repainting kept rows after the color range changed
+const REPAINT_BUDGET_MS = 6;
 const COLOR_RANGE_STORAGE_KEY = 'plutosky.waterfall.range';
 const MARGIN = { left: 46, right: 10, top: 8, bottom: 22 };
 const FREQUENCY_TICKS_WANTED = 8;
@@ -54,6 +56,10 @@ let row: Float32Array | null = null;
 let rowsDrawn = 0;
 /* the rows the waterfall shows, newest first, kept so that a new color range can repaint them */
 let history: Float32Array[] = [];
+/* for each kept row, the number of the color range it was last painted with */
+let paintedWith: number[] = [];
+let rangeNumber = 0;
+let repaintQueued = false;
 let colorRange = { ...COLOR_RANGE_DEFAULT };
 /* true while the weakest color follows the noise floor, with the span between the two ends kept */
 let followFloor = true;
@@ -206,15 +212,47 @@ function paintRow(context: CanvasRenderingContext2D, levels: Float32Array, y: nu
   context.putImageData(image, 0, y);
 }
 
-/* Takes a new color range and repaints the rows already shown; false when the range is not usable */
+/*
+ * Repaints kept rows that still show an older color range, newest first, for a few milliseconds,
+ * and carries on in the next animation frame while any are left
+ */
+function repaintStaleRows(): void {
+  repaintQueued = false;
+  if (!view) return;
+  const context = view.waterfall.getContext('2d')!;
+  const began = performance.now();
+  let stale = 0;
+  let inTime = true;
+  for (let y = 0; y < history.length; y++) {
+    if (paintedWith[y] === rangeNumber) continue;
+    if (inTime) {
+      paintRow(context, history[y]!, y);
+      paintedWith[y] = rangeNumber;
+      inTime = performance.now() - began < REPAINT_BUDGET_MS;
+    } else {
+      stale++;
+    }
+  }
+  view.waterfall.dataset.stale = String(stale);
+  if (stale > 0) queueRepaint();
+}
+
+function queueRepaint(): void {
+  if (repaintQueued) return;
+  repaintQueued = true;
+  requestAnimationFrame(repaintStaleRows);
+}
+
+/* Takes a new color range and starts repainting the rows already shown; false when the range is not usable */
 function setColorRange(min: number, max: number): boolean {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < DB_MIN || max > DB_MAX || max - min < COLOR_RANGE_SPAN_MIN) {
     return false;
   }
   colorRange = { min, max };
-  if (view) {
-    const context = view.waterfall.getContext('2d')!;
-    history.forEach((levels, y) => paintRow(context, levels, y));
+  rangeNumber++;
+  if (view && history.length > 0) {
+    view.waterfall.dataset.stale = String(history.length);
+    queueRepaint();
   }
   return true;
 }
@@ -238,11 +276,13 @@ export function resetSpectrum(): void {
   floorEstimate = null;
   rowsDrawn = 0;
   history = [];
+  paintedWith = [];
   lineStale = true;
   if (view) {
     const canvas = view.waterfall;
     canvas.getContext('2d')!.clearRect(0, 0, canvas.width, canvas.height);
     canvas.dataset.rows = '0';
+    canvas.dataset.stale = '0';
   }
 }
 
@@ -263,13 +303,18 @@ export function addSpectrumRow(payload: DataView): void {
     canvas.height = WATERFALL_ROWS;
     rowsDrawn = 0;
     history = [];
+    paintedWith = [];
   }
   if (followFloor) trackFloor(row);
   const context = canvas.getContext('2d')!;
   context.drawImage(canvas, 0, 1);
   paintRow(context, row, 0);
   history.unshift(row.slice());
-  if (history.length > WATERFALL_ROWS) history.pop();
+  paintedWith.unshift(rangeNumber);
+  if (history.length > WATERFALL_ROWS) {
+    history.pop();
+    paintedWith.pop();
+  }
   rowsDrawn++;
   canvas.dataset.rows = String(rowsDrawn);
   lineStale = true;
@@ -285,6 +330,7 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   waterfall.width = 1024;
   waterfall.height = WATERFALL_ROWS;
   waterfall.dataset.rows = '0';
+  waterfall.dataset.stale = '0';
   const marker = el('div', 'spectrum-marker');
   marker.hidden = true;
   const plot = el('div', 'spectrum-plot', line, waterfall, marker);

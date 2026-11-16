@@ -114,7 +114,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf \
 	clean distclean help FORCE
 
 all: bundle
@@ -150,12 +150,14 @@ help:
 	@echo "ui-dev           run the UI dev server, proxying to UI_BACKEND=mock (default) or board"
 	@echo "ui-test          load the built UI in headless Chromium against the mock, or against URL=<base-url>"
 	@echo "ui-board-test    the same browser test against the service make deploy started"
+	@echo "ui-perf          measure the browser frame rate and the waterfall latency against the deployed service"
 	@echo "svc              cross-build the device service for the board, with the real hardware layer"
 	@echo "deploy           copy the service, the UI and the DFX files to the board over SSH and start it"
 	@echo "svc-attach       record the URL of the service the board started at boot, for the board tests"
 	@echo "svc-board-test   run the API contract test against the service make deploy or make svc-attach recorded"
 	@echo "spectrum-test    load spectrum-v1 through the service and check a loopback tone at every FFT size"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
+	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -390,6 +392,11 @@ exit-test:
 phase2-test: $(SVC_HOST) $(UI_BUNDLE)
 	tools/phase2-test.py
 
+# switches null-v1 and spectrum-v1 through the service make deploy started; PHASE3_TEST_ARGS="--switches N"
+phase3-test:
+	@test -f $(SVC_BOARD_URL) || { echo "phase3-test: run make deploy first"; exit 1; }
+	tools/phase3-test.py --url $$(cat $(SVC_BOARD_URL)) --manifest $(DFX)/manifest.json $(PHASE3_TEST_ARGS)
+
 # loads spectrum-v1 through the service make deploy started and checks a loopback tone
 spectrum-test:
 	@test -f $(SVC_BOARD_URL) || { echo "spectrum-test: run make deploy first"; exit 1; }
@@ -441,6 +448,11 @@ ui-test: $(SVC_HOST) $(UI_BUNDLE)
 ui-board-test: $(UI_PACKAGES)
 	@test -f $(SVC_BOARD_URL) || { echo "ui-board-test: run make deploy first"; exit 1; }
 	node $(UI_SRC)/test/ui-test.mjs --url $$(cat $(SVC_BOARD_URL))
+
+# measurements only, no pass condition; UI_PERF_ARGS="--seconds N --steps N --fixed-range"
+ui-perf: $(UI_PACKAGES)
+	@test -f $(SVC_BOARD_URL) || { echo "ui-perf: run make deploy first"; exit 1; }
+	node $(UI_SRC)/test/ui-perf.mjs --url $$(cat $(SVC_BOARD_URL)) $(UI_PERF_ARGS)
 
 ui-dev: $(UI_PACKAGES)
 	@test -n "$(UI_BACKEND_URL)" || { echo "ui-dev: run make deploy first"; exit 1; }

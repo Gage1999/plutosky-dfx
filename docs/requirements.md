@@ -122,7 +122,7 @@ Scenario S3 in `concept-of-operations.md`.
 | DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | met 2026-11-15: `make exit-test` through the service: no ping lost in any switch, status answered during the switch, smoke and contract tests pass afterwards |
 | DFX-12 | Before the PL is reprogrammed, every driver bound to an address in the logic being replaced shall be unbound: every PL driver for a full load, the RM's drivers for a partial load.  The PL shall never be programmed over JTAG while Linux runs | 1 | I | met 2026-11-14: `tools/load-rm.py` removes the RM overlay, and with it the RM device, before each partial load; full loads and JTAG follow `hardware-design.md` |
 | DFX-13 | Loading `null-v1` as a partial image shall leave SSH, the network and IIO alive, with RM counters and a DMA test passing | 1 | T | met 2026-11-14: `make exit-test`, see `verification.md` |
-| DFX-14 | 100 consecutive switches between `null-v1` and `spectrum-v1` shall complete with no kernel fault and no DMA hang | 3 | T | open |
+| DFX-14 | 100 consecutive switches between `null-v1` and `spectrum-v1` shall complete with no kernel fault and no DMA hang | 3 | T | met 2026-11-16: `make phase3-test`, 100 of 100, see `verification.md` |
 | DFX-15 | After loading and before reopening streams, the service shall compare module ID and ABI version from the identity registers with the manifest, and pass the RM self-test | 1 | T | met 2026-11-15: stage `PROBE_AND_SELF_TEST` compares the build ID and runs the self-test before the stream reopens (contract test, board).  A mismatch and a failed self-test are tested on the build host only |
 
 ## Radio control (RAD)
@@ -162,8 +162,8 @@ Scenario S2.
 | UI-01 | The UI shall work in a current browser on Ubuntu Linux with nothing else installed on the laptop | 2 | D | open: all checks pass in headless Chromium on Ubuntu, on the build host (`make ui-board-test`).  The run on the laptop has not been made |
 | UI-02 | The same UI bundle shall run unchanged in the deployed, development and offline development environments | 2 | D | met 2026-11-15: `make phase2-test` runs the browser test with one bundle served by the mock, by the board, and by the dev server |
 | UI-03 | The UI shall show the status fields in SVC-07 and the counters in SVC-08 | 2 | D | met 2026-11-15: `make ui-board-test` compares the page with the status reply |
-| UI-04 | The UI shall offer Spectrum, Narrowband FM and IQ recorder as selectable modes | 3 | D | open |
-| UI-05 | During a switch the UI shall show a switching state, and on a new stream epoch shall reset waterfall and audio buffers | 3 | D | open |
+| UI-04 | The UI shall offer Spectrum, Narrowband FM and IQ recorder as selectable modes | 3 | D | open: Spectrum is offered and selectable (`make ui-board-test`); Narrowband FM and IQ recorder do not exist yet |
+| UI-05 | During a switch the UI shall show a switching state, and on a new stream epoch shall reset waterfall and audio buffers | 3 | D | open: the switching state and the waterfall reset are tested (`make ui-test`, `make ui-board-test`); there is no audio yet |
 | UI-06 | In DEGRADED the UI shall show the failing stage and the kernel log reference | 5 | D | open |
 
 ## Personalities (NULL, SPEC, NBFM, IQ)
@@ -217,8 +217,8 @@ before.  Until then the values below are TBD and the provisional limits apply.
 | PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in `verification.md` |
 | PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | TBD |
 | PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | TBD |
-| PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | open |
-| PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | open |
+| PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in `verification.md` |
+| PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md` |
 
 ## Limits
 

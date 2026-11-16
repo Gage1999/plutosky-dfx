@@ -160,7 +160,7 @@ image (see `build.md`).
 | 0. Owned baseline | Locally built PL design in `BOOT.bin`, matching device tree, reproducible build | Radio probes, PRBS bit exact, DDS loopback tone through DMA; ten cold boots | Done 2026-10-04 |
 | 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Done 2026-11-14: `make exit-test` |
 | 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | In progress: the service starts at boot from the source-built root filesystem and `make phase2-test` passes (2026-11-15); the laptop run, through the build host and directly over USB, remains |
-| 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Not started |
+| 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Exit criterion met 2026-11-16: `make phase3-test`, 100 of 100 switches |
 | 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |
 | 5. Hardening | Rollback, compatibility gate, RF safety defaults, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |
 

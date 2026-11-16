@@ -113,7 +113,9 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
 - With it off, the two levels are typed.  Turning it on again keeps the
   span between them and moves the range onto the floor
 - A new color range applies as it is typed and repaints the rows already
-  shown.  Both levels must be within -120 to 0 dBFS and at least 1 dB
+  shown.  The repaint is spread over animation frames, about 6 ms in each,
+  newest rows first, so a moving floor does not stall the page; the canvas
+  attribute `data-stale` counts the rows still to be repainted.  Both levels must be within -120 to 0 dBFS and at least 1 dB
   apart; otherwise a message is shown and the range in use stays
 - The color range and the follow setting are kept in the browser's local storage, so it is per
   browser and survives a reload.  Nothing about it is sent to the service

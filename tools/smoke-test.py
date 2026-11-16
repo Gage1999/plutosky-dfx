@@ -108,9 +108,11 @@ def check_probe(devices):
     """On-board check 1: radio and both converter cores probed cleanly."""
     log = remote("dmesg")
     problems = []
-    if "AD936x Rev 0 successfully initialized" not in log:
+    # the log is a ring: once the first boot line has left it, the probe lines may be gone too
+    from_boot = "Booting Linux on physical CPU" in log
+    if from_boot and "AD936x Rev 0 successfully initialized" not in log:
         problems.append("no 'AD936x Rev 0 successfully initialized' in dmesg")
-    for driver in ("cf_axi_adc", "cf_axi_dds"):
+    for driver in ("cf_axi_adc", "cf_axi_dds") if from_boot else ():
         if driver not in log:
             problems.append(f"{driver} not in dmesg")
     for marker in ("Calibration TIMEOUT", "deferred probe pending"):
@@ -119,7 +121,7 @@ def check_probe(devices):
     missing = [name for name in IIO_NAMES if name not in devices]
     if missing:
         problems.append(f"IIO devices missing: {', '.join(missing)}")
-    return problems, f"{len(devices)} IIO devices"
+    return problems, f"{len(devices)} IIO devices" + ("" if from_boot else ", boot messages no longer in the kernel log")
 
 
 def check_prbs(devices):
