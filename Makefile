@@ -186,6 +186,8 @@ $(BUILD)/toolchain/.extracted: $(TOOLCHAIN_TARBALL)
 # such as RMS, into a separate project directory and builds the design there
 bitstream:
 	$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT)
+	@! grep -n "s_axis_adc_t[a-z]*(.*1'b0" $(HDL_PROJECT)/plutosky.gen/sources_1/bd/system/synth/system.v || \
+		{ echo "bitstream: the block design tied a shell's sample input to 0"; exit 1; }
 	$(MAKE) $(DFX)/manifest.json
 	mkdir -p $(BUILD)/hw
 	cp $(DFX_STATIC)/system_top.bit $(BITSTREAM)

@@ -110,7 +110,10 @@ create_bd_cell -type module -reference shell_top rm_shell
 
 ad_connect $sys_cpu_clk rm_shell/clk
 ad_connect $sys_cpu_resetn rm_shell/resetn
-ad_connect rm_ingress_cdc/m_axis rm_shell/s_axis_adc
+# by pin, not as an interface: a stream interface takes one reader, and a pin
+# tapped off a connected interface is silently cut from it and tied to 0
+ad_connect rm_ingress_cdc/m_axis_tdata rm_shell/s_axis_adc_tdata
+ad_connect rm_ingress_cdc/m_axis_tvalid rm_shell/s_axis_adc_tvalid
 ad_connect rm_ingress_cdc/m_lost rm_shell/adc_lost
 
 # reconfigurable partition: every connection to this cell comes from rm_shell,
@@ -140,7 +143,6 @@ create_bd_cell -type module -reference shell_top spectrum_shell
 
 ad_connect $sys_cpu_clk spectrum_shell/clk
 ad_connect $sys_cpu_resetn spectrum_shell/resetn
-# by pin: the FIFO's stream interface already has its one allowed reader
 ad_connect rm_ingress_cdc/m_axis_tdata spectrum_shell/s_axis_adc_tdata
 ad_connect rm_ingress_cdc/m_axis_tvalid spectrum_shell/s_axis_adc_tvalid
 ad_connect rm_ingress_cdc/m_lost spectrum_shell/adc_lost

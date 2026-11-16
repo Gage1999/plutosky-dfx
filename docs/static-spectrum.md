@@ -130,7 +130,13 @@ from a tree with uncommitted changes:
 - Every net routed; `pr_verify` passes for `spectrum-v1` against the new
   static design
 - The block design ties the spectrum shell's unused bridge inputs to 0 and
-  reports that as critical warning BD 41-759: expected
+  reports that as critical warning BD 41-759: expected.  No other pin may
+  appear in that warning
+- Both shells are wired to the sample FIFO pin by pin.  A stream interface
+  in the block design takes one reader; tapping pins off a connected
+  interface makes Vivado cut them from it and tie the first reader's
+  inputs to 0.  `make bitstream` stops if the generated netlist shows a
+  shell's sample input tied to 0
 - A change to the static design means every module is rebuilt against it
 
 ## What happens to spectrum-v1
