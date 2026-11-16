@@ -215,10 +215,35 @@ before.  Until then the values below are TBD and the provisional limits apply.
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
 | PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in `verification.md` |
-| PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | TBD |
-| PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | TBD |
+| PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two NBFM limits are provisional until that module first runs |
+| PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | open |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in `verification.md` |
 | PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md` |
+
+### Acceptance limits
+
+Chosen 2026-11-16 from "Phase 3 measurements" and "Browser measurements"
+in `verification.md` (PRF-02).  They apply to one client on the USB link,
+over the long runs below.
+
+| What | Limit | Basis |
+|---|---|---|
+| Loss on the board, every mode: input overruns, module frames dropped, DMA errors, framing errors | 0 over the whole run | none seen so far; the service uses under 2 % of one core, so a loss is a fault |
+| IQ recorder: samples lost in a capture | 0, and a capture that lost samples is marked as such | a recording must be a true record |
+| Spectrum rows dropped between the service and the browser | at most 0.1 %: 36 of the 36000 rows of an hour | a missing row is not visible |
+| NBFM audio underruns in the browser | at most 1 per 10 minutes, after the first second.  Provisional | not measured: no NBFM module yet |
+| Spectrum latency, radio to screen, at 10 rows per second | median 100 ms, worst 250 ms | measured: median 70 ms, worst 131 ms |
+| NBFM audio latency, radio to speaker | 300 ms.  Provisional | not measured: no NBFM module yet |
+
+| Long run | Duration | When |
+|---|---|---|
+| Standard | 1 hour per mode | during development |
+| Overnight | 8 hours per mode, once | at the Phase 4 exit |
+
+- The latency measurements are from headless Chromium on the build host,
+  not from a laptop
+- Spectrum latency is measured as `make ui-perf` does: from a gain step to
+  the animation frame that shows it
 
 ## Limits
 
@@ -241,7 +266,7 @@ documents.
 | Item | Blocks | Resolve by |
 |---|---|---|
 | IQ capture file format and sample width | IQ-03 | Phase 4 design |
-| Drop and latency acceptance limits, long-run duration | PRF-02, PRF-03 | Phase 3 measurements |
+| NBFM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of `nbfm-v1` |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
 | TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |
