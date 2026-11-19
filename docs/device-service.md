@@ -20,9 +20,9 @@ events over the WebSocket.
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
-| Core | `status.c`, `radio.c`, `stream.c`, `mode.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, switches modules, holds the profile table, reads the DFX manifest, hashes module files |
+| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, holds the profile table, reads the DFX manifest, hashes module files |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
-| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_module.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
+| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_spectrum.c`, `hw_board_module.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
 Rules:
 
@@ -55,6 +55,9 @@ Rules:
 | `hw_stream_next_frame` | the next finished frame, if one is ready |
 | `hw_read_counters` | module and static shell counters |
 | `hw_read_module_extension` | one register of the loaded module's extension window |
+| `hw_spectrum_prepare` | take the static spectrum through reset, read its identity, run its self-test; `-ENODEV` when the static design has none |
+| `hw_spectrum_start`, `hw_spectrum_stop`, `hw_spectrum_next_frame` | the three stream calls, for the spectrum's own shell and output path |
+| `hw_spectrum_read_counters` | the spectrum's counters and those of its shell |
 
 Module loads are added by the step that needs them.
 
@@ -108,6 +111,10 @@ rows are made up, not computed from samples:
   longer, with the block time of the real module
 - The radio settings do not move the signals: they sit at fixed fractions of
   the sample rate
+
+The fake's static spectrum is always present and makes the same rows, from
+its own state, whatever module is loaded.  The fault `spectrum_test` makes
+its self-test fail.
 
 ## Board hardware layer
 
@@ -182,6 +189,37 @@ Board specifics, in `hw_board_stream.c`:
   which closes both gates; `recoverable_errors` counts it (DFX-03)
 - Both receive channels are enabled
 
+## Static spectrum
+
+`spectrum.c` owns the always-on spectrum of the static design
+(`static-spectrum.md`): its state, its epoch number and its parameters.
+Every change runs on the hardware thread.
+
+| Event | What happens |
+|---|---|
+| Service start | `hw_spectrum_prepare`; the module ID must be 3 and the build ID the first eight digits of the booted static commit; then start with the default parameters |
+| Proof fails | state `FAILED` with the reason; nothing else is tried until the service restarts, and modules work as before |
+| Start | `hw_spectrum_start` with the stored parameters; spectrum epoch + 1; `spectrum_epoch` event |
+| Stop | `hw_spectrum_stop`; `spectrum_end` event with the reason |
+| `PUT /api/v1/spectrum` | check against the schema; stop if running and something changes; store the values; start again if it is to run |
+| Sample-rate change | `radio.c` stops it before the write and starts it after, reason `radio_change` |
+| Module switch | nothing: the spectrum is not stopped.  The switch holds the hardware thread, so rows wait in the two queued DMA transfers and are collected when it ends |
+| Output fault | stopped with reason `fault`; its `dma_errors` counts it |
+
+- The parameter schema is the profile table's entry for module 3, the same
+  one `spectrum-v1` uses as a module
+- Rows: the hardware thread's poll calls `stream_poll` and then
+  `spectrum_poll`, every 2 ms while either stream runs.  A row gets the same
+  checks and WebSocket header as a module frame, with frame type 2 and the
+  spectrum epoch
+- On the board the spectrum is a second slot (`struct board_slot` in
+  `hw_board.h`): the UIO devices `spectrum-shell`, `spectrum-window` and
+  `spectrum-dma`, driven by the same code as the partition's slot in
+  `hw_board_stream.c`.  Its ingress gate is opened with RX1 only
+- A static design without those devices is not an error at start: the
+  spectrum is reported `FAILED` and the service runs as before
+- At exit the spectrum is stopped and left in reset
+
 ## WebSocket fan-out
 
 `ws.c`.  The hardware thread never writes to a socket.
@@ -190,9 +228,9 @@ Board specifics, in `hw_board_stream.c`:
 |---|---|
 | Frame buffers | a fixed pool of 64, each large enough for the largest frame; allocated once, about 4 MB |
 | Per client | a queue of at most 32 frames and 16 events, and a sender thread that does the blocking socket writes |
-| Publishing a frame | under one lock, for each client: skip if its next 50 ms slot has not come, drop and count if its queue is full, otherwise queue a reference.  Slots are paced from a schedule, not from the last frame's arrival, so a module producing exactly 20 frames per second has all of them forwarded despite timing jitter |
+| Publishing a frame | under one lock, for each client: skip if its next 50 ms slot for that frame type has not come, drop and count if its queue is full, otherwise queue a reference.  Module frames and spectrum rows have a slot schedule each.  Slots are paced from a schedule, not from the last frame's arrival, so a module producing exactly 20 frames per second has all of them forwarded despite timing jitter |
 | Events | copied to each client's queue; a client with no room for one is marked failed and closed |
-| Late joiner | the latest `epoch` event is kept and queued after `hello` |
+| Late joiner | the latest `epoch` event and the latest `spectrum_epoch` event are kept and queued after `hello`, in that order |
 | Status event | a ticker thread builds it once a second while any client is connected |
 | Client limit | 4.  Each open WebSocket holds one of the web server's 8 worker threads, so the limit keeps threads free for requests.  A slot is reserved when the upgrade request arrives |
 

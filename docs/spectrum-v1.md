@@ -121,29 +121,27 @@ Frame header fields:
 
 ## Size in the partition
 
-Implemented against static build `085d63bf` on 2026-11-15, module build
-`41f8adad`.
+Implemented against static build `39920693` on 2026-11-16, module build
+`39920693`.
 
 | Resource | Used | Partition | Share | `null-v1` |
 |---|---|---|---|---|
-| LUTs | 2192 | 14000 | 15.7 % | 572 |
-| Block RAM (36 kbit tiles) | 15.5 | 40 | 38.8 % | 0 |
+| LUTs | 1464 | 14000 | 10.5 % | 573 |
+| Block RAM (36 kbit tiles) | 17.5 | 40 | 43.8 % | 0 |
 | DSP blocks | 10 | 60 | 16.7 % | 0 |
 
-- Timing is met at 100 MHz.  The worst path of the whole design, 1.53 ns of
-  slack, is in the static part, not in the module
+- Timing is met at 100 MHz.  The worst path of the whole design, 0.176 ns
+  of slack, is in the static part, not in the module
 - `pr_verify` passes against the static build
 - Block RAM: 6 tiles for the FFT memory, 7 for the power sums, 2 for the
-  output row, half a tile for the log2 table
+  output row, 2 for the twiddle table, half a tile for the log2 table
 - The size is set by the largest FFT.  A module limited to 1024 points would
   need about a quarter of the block RAM
-- In that build the twiddle table (2048 x 36 bits) was made of LUTs.  The
-  table was read into two outputs joined in one assignment, a form the
-  synthesis tool does not take as a memory.  Since 2026-11-16 it is read
-  into one 36-bit register and becomes 2 block RAM tiles
-- Synthesis of the module alone after that change: 1481 LUTs, 17.5 block
-  RAM tiles, 10 DSP blocks; before it 2230 LUTs and 15.5 tiles.  The table
-  above is replaced at the next implementation
+- Until 2026-11-15 (module build `41f8adad`) the twiddle table (2048 x 36
+  bits) was made of LUTs, and the module took 2192 LUTs and 15.5 tiles.
+  The table was read into two outputs joined in one assignment, a form the
+  synthesis tool does not take as a memory.  It is now read into one
+  36-bit register and becomes block RAM
 
 ## Quiesce and self-test
 

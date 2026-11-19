@@ -239,7 +239,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | `PUT /api/v1/radio`, driver fault | mock only: the fake driver refuses one write partway; the reply is `hardware_error` and the earlier settings are back |
 | Transmit | no transmit capability and no `tx_enabled` warning in status (RAD-05) |
 | Stream | start and stop through `PUT /api/v1/stream`: state, epoch number, no frames while stopped, a repeated start changes nothing |
-| WebSocket events | `hello` with the full status first; `epoch` describing the stream; `status` once a second; `stream_end` with the reason; a client joining mid-stream gets `hello` then `epoch` (SVC-04) |
+| WebSocket events | `hello` with the full status first; `epoch` describing the stream; `status` once a second; `stream_end` with the reason; a client joining mid-stream gets `hello`, then `epoch`, then `spectrum_epoch` (SVC-04) |
 | WebSocket frames | header fields, epoch, rising sequence, payload length, and every payload word against the `TEST_U64` pattern (SVC-05) |
 | Parameters | new values end the epoch and start the next with the new frame size; unknown names, wrong types and out-of-range values change nothing (SVC-06) |
 | Rate limit | a module set to 200 frames/s reaches the client at about 20 per second, flagged `RATE_LIMITED` |
@@ -251,6 +251,9 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Later endpoints | captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 | A different module | where `spectrum-v1` is installed: a switch from `null-v1`, the epoch and status of the new module, `SPEC_U16` rows at about 10 per second, an FFT size change to 4096, a size above the limit refused, and the switch back to `null-v1`.  Mock only: the fake's tone in bin N/8 at its exact value |
+| Static spectrum | where the static design has one: identity and build ID against the booted static commit; `spectrum_epoch` event and type 2 rows at about 10 per second beside the module's frames; bad requests change nothing; an FFT size change, a stop, a start with parameters and a sample-rate change each end and start the right epochs; the module's stream is untouched by all of them |
+| Static spectrum through a switch | rows keep one epoch and a rising sequence across a module switch.  On the board none may be lost; the mock's switch is stretched to 400 ms, so it may lose two |
+| Static spectrum fails its self-test | mock only: state `FAILED` with the reason, requests refused with `wrong_state`, no rows, modules load and stream |
 
 `make svc-board-test` runs the same script against the board, at the URL
 `make deploy` recorded (BLD-11), or `make svc-attach` for the service the

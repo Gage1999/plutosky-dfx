@@ -27,7 +27,10 @@
 #define STATUS_INTERVAL_S 1
 // a slot whose handshake never finished is taken back after this long
 #define RESERVATION_NS 15000000000LL
+#define FRAME_TYPE_OFFSET 2
 #define SERVICE_FLAGS_OFFSET 3
+// streams a client is paced for: the module's and the static spectrum's
+#define STREAM_COUNT 2
 #define FLAG_CLIENT_DROPPED (1u << 0)
 #define FLAG_RATE_LIMITED (1u << 1)
 
@@ -53,8 +56,8 @@ struct client {
 	pthread_cond_t wake;
 	struct queue_item queue[QUEUE_MAX];
 	int head, count, frames_queued, events_queued;
-	bool dropped_since_sent, limited_since_sent;
-	int64_t next_frame_ns;
+	bool dropped_since_sent, limited_since_sent[STREAM_COUNT];
+	int64_t next_frame_ns[STREAM_COUNT];
 	uint8_t send_buffer[FRAME_BUFFER_BYTES];
 };
 
@@ -62,7 +65,7 @@ struct client {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct client clients[CLIENT_MAX];
 static struct ws_frame frame_pool[FRAME_POOL_SIZE];
-static char *epoch_text;
+static char *epoch_text[STREAM_COUNT];
 static uint64_t frames_sent, frames_dropped;
 static pthread_t ticker;
 static pthread_cond_t ticker_wake;
@@ -227,8 +230,10 @@ static void handle_ready(struct mg_connection *connection, void *unused)
 		client->connection = connection;
 		pthread_cond_init(&client->wake, NULL);
 		enqueue_text_locked(client, text);
-		if (epoch_text)
-			enqueue_text_locked(client, epoch_text);
+		for (int stream = 0; stream < STREAM_COUNT; stream++) {
+			if (epoch_text[stream])
+				enqueue_text_locked(client, epoch_text[stream]);
+		}
 		if (pthread_create(&client->sender, NULL, sender_main, client) != 0) {
 			client->used = false;
 			client = NULL;
@@ -335,8 +340,10 @@ void ws_stop(void)
 	pthread_cond_signal(&ticker_wake);
 	pthread_mutex_unlock(&lock);
 	pthread_join(ticker, NULL);
-	free(epoch_text);
-	epoch_text = NULL;
+	for (int stream = 0; stream < STREAM_COUNT; stream++) {
+		free(epoch_text[stream]);
+		epoch_text[stream] = NULL;
+	}
 }
 
 void ws_broadcast_event(cJSON *event)
@@ -352,31 +359,40 @@ void ws_broadcast_event(cJSON *event)
 	free(text);
 }
 
-void ws_begin_epoch(cJSON *epoch_event)
+/* Broadcast an event that starts or ends a stream; a start is kept for later clients, an end forgets it */
+static void change_epoch(int stream, cJSON *event, bool keep)
 {
-	char *text = cJSON_PrintUnformatted(epoch_event);
+	char *text = cJSON_PrintUnformatted(event);
 
-	cJSON_Delete(epoch_event);
+	cJSON_Delete(event);
 	pthread_mutex_lock(&lock);
-	free(epoch_text);
-	epoch_text = text;
+	free(epoch_text[stream]);
+	epoch_text[stream] = keep ? text : NULL;
 	if (text)
 		broadcast_text_locked(text);
 	pthread_mutex_unlock(&lock);
+	if (!keep)
+		free(text);
+}
+
+void ws_begin_epoch(cJSON *epoch_event)
+{
+	change_epoch(0, epoch_event, true);
 }
 
 void ws_end_epoch(cJSON *end_event)
 {
-	char *text = cJSON_PrintUnformatted(end_event);
+	change_epoch(0, end_event, false);
+}
 
-	cJSON_Delete(end_event);
-	pthread_mutex_lock(&lock);
-	free(epoch_text);
-	epoch_text = NULL;
-	if (text)
-		broadcast_text_locked(text);
-	pthread_mutex_unlock(&lock);
-	free(text);
+void ws_begin_spectrum_epoch(cJSON *epoch_event)
+{
+	change_epoch(1, epoch_event, true);
+}
+
+void ws_end_spectrum_epoch(cJSON *end_event)
+{
+	change_epoch(1, end_event, false);
 }
 
 struct ws_frame *ws_frame_alloc(uint8_t **data)
@@ -400,6 +416,7 @@ struct ws_frame *ws_frame_alloc(uint8_t **data)
 
 void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 {
+	int stream = frame->data[FRAME_TYPE_OFFSET] == WS_FRAME_TYPE_SPECTRUM ? 1 : 0;
 	int64_t now = now_ns();
 
 	pthread_mutex_lock(&lock);
@@ -410,8 +427,8 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 
 		if (!client->used || client->failed)
 			continue;
-		if (now < client->next_frame_ns) {
-			client->limited_since_sent = true;
+		if (now < client->next_frame_ns[stream]) {
+			client->limited_since_sent[stream] = true;
 			continue;
 		}
 		if (client->frames_queued >= FRAME_QUEUE_MAX) {
@@ -421,15 +438,15 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 		}
 		if (client->dropped_since_sent)
 			flags |= FLAG_CLIENT_DROPPED;
-		if (client->limited_since_sent)
+		if (client->limited_since_sent[stream])
 			flags |= FLAG_RATE_LIMITED;
 		client->dropped_since_sent = false;
-		client->limited_since_sent = false;
+		client->limited_since_sent[stream] = false;
 		// paced from the schedule, not the last arrival: frames arriving at exactly
 		// the limit would otherwise lose every one that timing jitter brings early
-		client->next_frame_ns += FRAME_INTERVAL_NS;
-		if (client->next_frame_ns < now)
-			client->next_frame_ns = now;
+		client->next_frame_ns[stream] += FRAME_INTERVAL_NS;
+		if (client->next_frame_ns[stream] < now)
+			client->next_frame_ns[stream] = now;
 		frame->references++;
 		enqueue_locked(client, (struct queue_item){.frame = frame, .service_flags = flags});
 	}

@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include "mode.h"
 #include "radio.h"
+#include "spectrum.h"
 #include "status.h"
 #include "stream.h"
 
@@ -38,6 +39,7 @@ static const struct route routes[] = {
 	{"POST", "mode", false, ROUTE_READY, NULL, mode_request, 202},
 	{"PUT", "mode/parameters", false, ROUTE_READY, NULL, stream_parameters_update, 0},
 	{"PUT", "stream", false, ROUTE_READY, NULL, stream_update, 0},
+	{"PUT", "spectrum", false, ROUTE_READY, NULL, spectrum_update, 0},
 	{"POST", "captures", false, ROUTE_LATER, NULL, NULL, 0},
 	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL, 0},
 	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL, 0},

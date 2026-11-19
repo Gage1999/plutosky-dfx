@@ -61,4 +61,10 @@ void stream_set_parameters(const struct profile_info *info, const uint32_t *para
 /* Hardware thread only: start the loaded module's stream under a new epoch; false with error filled in */
 bool stream_start(struct api_error *error);
 
+/*
+ * Check a frame as a module wrote it, frame_bytes long, and send it on as a WebSocket frame of the given
+ * type and epoch: a new header, then the payload without its padding. False when the frame is malformed
+ */
+bool stream_forward_frame(const uint8_t *module_frame, unsigned frame_bytes, unsigned frame_type, unsigned epoch);
+
 #endif

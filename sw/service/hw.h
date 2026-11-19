@@ -161,4 +161,23 @@ int hw_stream_stop(void);
  */
 int hw_stream_next_frame(const uint8_t **frame);
 
+/*
+ * The static spectrum: a fixed slot of the static design beside the partition
+ * Its stream is driven like a module's, but it is never loaded or removed
+ */
+
+/*
+ * Take the spectrum through reset, read its identity and run its self-test; its stream must be stopped
+ * -ENODEV when the static design has no spectrum or it does not answer, -EIO on a failed self-test
+ */
+int hw_spectrum_prepare(struct hw_module_id *id);
+
+/* As hw_stream_start, hw_stream_stop and hw_stream_next_frame, for the spectrum's own output path */
+int hw_spectrum_start(const struct hw_stream_setup *setup, unsigned *frame_bytes);
+int hw_spectrum_stop(void);
+int hw_spectrum_next_frame(const uint8_t **frame);
+
+/* Counters of the spectrum and its shell; all zero when the static design has no spectrum */
+int hw_spectrum_read_counters(struct hw_counters *counters);
+
 #endif

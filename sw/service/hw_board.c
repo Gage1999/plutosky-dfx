@@ -21,26 +21,12 @@
 #define UIO_CLASS "/sys/class/uio"
 #define FPGA_MANAGER_CLASS "/sys/class/fpga_manager"
 
-#define SHELL_MAGIC 0x000u
-#define SHELL_VERSION 0x004u
-#define SHELL_INGRESS_DROPPED 0x048u
-#define SHELL_EGRESS_FRAMING_ERRORS 0x064u
-#define SHELL_MAGIC_VALUE 0x4C485350u
-#define SHELL_VERSION_MAJOR 1u
-
 #define SYSID_COMMIT 0x85Cu
 #define SYSID_COMMIT_BYTES 40u
 #define SYSID_CLEAN 0x888u
 #define SYSID_TIME 0x890u
 #define SYSID_TIME_BYTES 12u
 
-#define RM_ABI_VERSION 0x004u
-#define RM_MODULE_ID 0x008u
-#define RM_MODULE_VERSION 0x00Cu
-#define RM_INPUT_BEATS 0x040u
-#define RM_FRAMES_OUT 0x048u
-#define RM_FRAMES_DROPPED 0x050u
-#define RM_SATURATED_FRAMES 0x058u
 #define RM_EXTENSION_FIRST 0x100u
 #define RM_EXTENSION_LAST 0xFFCu
 
@@ -158,8 +144,7 @@ void board_reg_write(const struct uio_map *map, uint32_t offset, uint32_t value)
 	map->words[offset / 4] = value;
 }
 
-/* Read a live 64-bit counter, low word at the lower offset, without tearing */
-static uint64_t reg_read64(const struct uio_map *map, uint32_t offset)
+uint64_t board_reg_read64(const struct uio_map *map, uint32_t offset)
 {
 	uint32_t high, low, again = board_reg_read(map, offset + 4);
 
@@ -260,15 +245,36 @@ void board_sleep_ms(void)
 	nanosleep(&step, NULL);
 }
 
-int board_module_release(void)
+int board_shell_release(const struct uio_map *shell)
 {
-	board_reg_write(&board_shell, SHELL_CONTROL, 0);
+	board_reg_write(shell, SHELL_CONTROL, 0);
 	for (int i = 0; i < COUPLE_TIMEOUT_MS; i++) {
-		if (!(board_reg_read(&board_shell, SHELL_STATUS) & SHELL_STATUS_DECOUPLED))
+		if (!(board_reg_read(shell, SHELL_STATUS) & SHELL_STATUS_DECOUPLED))
 			return 0;
 		board_sleep_ms();
 	}
 	return -ENODEV;
+}
+
+int board_module_release(void)
+{
+	return board_shell_release(&board_shell);
+}
+
+void board_read_module_id(const struct uio_map *window, struct hw_module_id *id)
+{
+	uint32_t abi = board_reg_read(window, RM_ABI_VERSION);
+	uint32_t version = board_reg_read(window, RM_MODULE_VERSION);
+
+	memset(id, 0, sizeof(*id));
+	id->module_id = board_reg_read(window, RM_MODULE_ID) & 0xFFFF;
+	id->version_major = version >> 16 & 0xFF;
+	id->version_minor = version >> 8 & 0xFF;
+	id->version_patch = version & 0xFF;
+	id->abi_major = abi >> 8 & 0xFF;
+	id->abi_minor = abi & 0xFF;
+	id->build_id = board_reg_read(window, RM_BUILD_ID);
+	id->frame_bytes = board_reg_read(window, RM_FRAME_BYTES);
 }
 
 const char *hw_backend_name(void)
@@ -300,7 +306,7 @@ int hw_open(const struct hw_options *options)
 		board_uio_close(&board_shell);
 		return result;
 	}
-	board.overruns_at_open = reg_read64(&board_shell, SHELL_INGRESS_DROPPED);
+	board.overruns_at_open = board_reg_read64(&board_shell, SHELL_INGRESS_DROPPED);
 	board.framing_errors_at_open = board_reg_read(&board_shell, SHELL_EGRESS_FRAMING_ERRORS);
 	if ((result = board_stream_open()) != 0) {
 		fprintf(stderr, "board: cannot map the egress DMA: %s\n", strerror(-result));
@@ -309,11 +315,13 @@ int hw_open(const struct hw_options *options)
 	}
 	if (module_map() == 0 && board_module_release() != 0)
 		fprintf(stderr, "board: the module stayed decoupled after its reset was released\n");
+	board_spectrum_open();
 	return 0;
 }
 
 void hw_close(void)
 {
+	board_spectrum_close();
 	hw_stream_stop();
 	board_stream_close();
 	if (board_shell.words)
@@ -340,24 +348,13 @@ int hw_read_static_id(struct hw_static_id *id)
 
 int hw_read_module_id(struct hw_module_id *id)
 {
-	uint32_t abi, version;
 	int result = board_module_ready();
 
 	if (result != 0)
 		return result;
 	if (board_reg_read(&board_module, RM_MAGIC) != RM_MAGIC_VALUE)
 		return -ENODEV;
-	abi = board_reg_read(&board_module, RM_ABI_VERSION);
-	version = board_reg_read(&board_module, RM_MODULE_VERSION);
-	memset(id, 0, sizeof(*id));
-	id->module_id = board_reg_read(&board_module, RM_MODULE_ID) & 0xFFFF;
-	id->version_major = version >> 16 & 0xFF;
-	id->version_minor = version >> 8 & 0xFF;
-	id->version_patch = version & 0xFF;
-	id->abi_major = abi >> 8 & 0xFF;
-	id->abi_minor = abi & 0xFF;
-	id->build_id = board_reg_read(&board_module, RM_BUILD_ID);
-	id->frame_bytes = board_reg_read(&board_module, RM_FRAME_BYTES);
+	board_read_module_id(&board_module, id);
 	return 0;
 }
 
@@ -379,13 +376,13 @@ int hw_read_fpga_manager(struct hw_fpga_manager *manager)
 int hw_read_counters(struct hw_counters *counters)
 {
 	memset(counters, 0, sizeof(*counters));
-	counters->overruns = reg_read64(&board_shell, SHELL_INGRESS_DROPPED) - board.overruns_at_open;
+	counters->overruns = board_reg_read64(&board_shell, SHELL_INGRESS_DROPPED) - board.overruns_at_open;
 	counters->framing_errors = board_reg_read(&board_shell, SHELL_EGRESS_FRAMING_ERRORS) - board.framing_errors_at_open;
 	if (board_module_ready() == 0) {
-		counters->input_samples = reg_read64(&board_module, RM_INPUT_BEATS);
-		counters->output_frames = reg_read64(&board_module, RM_FRAMES_OUT);
-		counters->dropped_frames = reg_read64(&board_module, RM_FRAMES_DROPPED);
-		counters->saturated_frames = reg_read64(&board_module, RM_SATURATED_FRAMES);
+		counters->input_samples = board_reg_read64(&board_module, RM_INPUT_BEATS);
+		counters->output_frames = board_reg_read64(&board_module, RM_FRAMES_OUT);
+		counters->dropped_frames = board_reg_read64(&board_module, RM_FRAMES_DROPPED);
+		counters->saturated_frames = board_reg_read64(&board_module, RM_SATURATED_FRAMES);
 	}
 	return 0;
 }

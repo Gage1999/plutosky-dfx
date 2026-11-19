@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "hwthread.h"
+#include "spectrum.h"
 #include "stream.h"
 
 #define MANUAL_GAIN_MODE "manual"
@@ -32,7 +33,7 @@ struct radio_job {
 	struct api_error *error;
 	bool failed;
 	struct hw_radio result;
-	bool stream_paused;
+	bool stream_paused, spectrum_paused;
 	// set when a frequency move left a manual gain different from the one asked for or held
 	bool gain_adjusted;
 	int gain_wanted;
@@ -172,6 +173,7 @@ static void apply_request(void *argument)
 	if (request->has_rate && request->rate != previous.sample_rate_sps) {
 		// frame timing follows the sample rate, so a running stream ends here and a new one starts after
 		job->stream_paused = stream_pause("radio_change");
+		job->spectrum_paused = spectrum_pause("radio_change");
 		written |= WROTE_RATE;
 		if ((result = hw_write_radio_sample_rate(request->rate)) != 0)
 			return refused(job, &previous, written, "sample_rate_sps", result);
@@ -221,6 +223,8 @@ static void apply_and_resume(void *argument)
 	apply_request(job);
 	if (job->stream_paused)
 		stream_resume();
+	if (job->spectrum_paused)
+		spectrum_resume();
 }
 
 static bool parse_text(const cJSON *item, char *text, struct api_error *error)

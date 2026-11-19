@@ -204,18 +204,22 @@ int hw_module_release(void)
 
 int hw_module_self_test(void)
 {
-	uint32_t status = 0;
 	int result = board_module_ready();
 
-	if (result != 0)
-		return result;
-	board_reg_write(&board_module, RM_SCRATCH, SCRATCH_PATTERN);
-	if (board_reg_read(&board_module, RM_SCRATCH) != SCRATCH_PATTERN)
+	return result != 0 ? result : board_self_test(&board_module);
+}
+
+int board_self_test(const struct uio_map *window)
+{
+	uint32_t status = 0;
+
+	board_reg_write(window, RM_SCRATCH, SCRATCH_PATTERN);
+	if (board_reg_read(window, RM_SCRATCH) != SCRATCH_PATTERN)
 		return -EIO;
-	board_reg_write(&board_module, RM_SCRATCH, 0);
-	board_reg_write(&board_module, RM_CONTROL, RM_CONTROL_SELFTEST_START);
+	board_reg_write(window, RM_SCRATCH, 0);
+	board_reg_write(window, RM_CONTROL, RM_CONTROL_SELFTEST_START);
 	for (int waited = 0; waited < SELFTEST_TIMEOUT_MS; waited++) {
-		status = board_reg_read(&board_module, RM_STATUS);
+		status = board_reg_read(window, RM_STATUS);
 		if (!(status & RM_STATUS_SELFTEST_BUSY) && (status & (RM_STATUS_SELFTEST_PASS | RM_STATUS_SELFTEST_FAIL)))
 			break;
 		board_sleep_ms();

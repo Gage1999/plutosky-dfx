@@ -3,10 +3,11 @@
 The spectrum as part of the static design: always running, beside whatever
 module the partition holds.
 
-Status: simulated (`make sim`), in the block design and device tree, and
-implemented with timing met, 2026-11-16.  Not yet on the board, and the
-service does not use it yet: the spectrum the user sees is still the
-module `spectrum-v1`, loaded into the partition.
+Status: simulated (`make sim`), implemented with timing met and on the
+board since 2026-11-16, static build `39920693`.  The service proves it at
+start and streams its rows beside the loaded module's frames; the API is in
+`api.md`.  The UI does not show it yet: the spectrum the user sees is still
+the module `spectrum-v1`, loaded into the partition.
 
 ## Why
 
@@ -109,23 +110,23 @@ The service drives the static spectrum with the register sequences of
 - A failed self-test at start is reported in the status and the spectrum
   stays off; modules still work
 
-The API for two streams (spectrum rows and decoder frames side by side) is
-specified with the service change, not here.  WebSocket frames already
-carry the module ID, so a client can tell the two apart.
+The API for the two streams is in `api.md`: the `spectrum` object of the
+status reply, `PUT /api/v1/spectrum`, binary frame type 2 and the
+`spectrum_epoch` and `spectrum_end` events.  The service side is in
+`device-service.md`, "Static spectrum".
 
 ## Size and timing
 
-Whole design with `null-v1` in the partition, trial build of 2026-11-16
-from a tree with uncommitted changes:
+Whole design with `null-v1` in the partition, static build `39920693`:
 
 | Resource | Before | With the static spectrum | Added | Device |
 |---|---|---|---|---|
-| LUTs | 13567 | 15968 | 2401 | 53200 |
+| LUTs | 13567 | 16061 | 2494 | 53200 |
 | Block RAM tiles | 9.5 | 28 | 18.5 | 140 |
 | DSP blocks | 28 | 38 | 10 | 220 |
 
-- Timing met at 100 MHz: worst setup slack +0.337 ns, worst hold slack
-  +0.030 ns.  Before the change they were +0.343 and +0.029 ns
+- Timing met at 100 MHz: worst setup slack +0.176 ns, worst hold slack
+  +0.024 ns.  Before the change they were +0.343 and +0.029 ns
 - The worst path is in the AD9361 interface core, not in the spectrum
 - Every net routed; `pr_verify` passes for `spectrum-v1` against the new
   static design
@@ -165,13 +166,33 @@ partition with a module that takes every beat.
 Changing the RX channel of the spectrum's gate, the delay in the partition
 check, or an expected count makes the bench fail, checked by hand.
 
-Still to come:
+On the board, static build `39920693`, 2026-11-16, by hand with `devmem`:
 
-| Check | Where |
+| Check | Result |
 |---|---|
-| smoke, shell, DFX exit and Phase 3 exit tests still pass | board |
-| a loopback tone reads in the right bin at every FFT size, from the static spectrum | board, `make spectrum-test` adapted |
-| rows keep arriving across 100 decoder switches | board |
+| spectrum shell `MAGIC`, `VERSION` | 0x4C485350, 0x00000100 |
+| read of the spectrum window while in reset | 0xFFFFFFFF at once, no hang |
+| after release: `MODULE_ID`, `BUILD_ID` | 3, 0x39920693 |
+| self-test | passes, signature 0x110AD392 |
+| spectrum gate open onto the idle module | its dropped-beat counter runs: samples arrive |
+| spectrum DMA identification register | 0x444D4143 |
+
+With the spectrum left in reset, `make smoke`, `make phase2-test`,
+`make spectrum-test`, `make exit-test` and `make phase3-test` (100 of 100
+switches) pass on this build.
+
+Through the service, same build, 2026-11-16, with the service of the
+working tree deployed by `make deploy`:
+
+| Check | Result |
+|---|---|
+| service start | the spectrum is proven and streams: `RUNNING`, module 3, build ID `39920693`, no error |
+| `make svc-board-test` | passes, with the static spectrum checks of `verification.md` |
+| rows through one module switch (contract test) | 30 rows in 3.0 s, none lost, largest sequence step 1 |
+| `make spectrum-test`, static part | the loopback tone in bin N/8 at -12.05 to -12.07 dBFS at all five FFT sizes, 10.0 rows per second |
+| `make exit-test`, `make phase3-test` | pass; 100 of 100 switches |
+| the spectrum over the 100 switches | one spectrum epoch throughout, 760 rows, `dropped_frames` 0, no overrun, DMA or framing error |
+| `make ui-board-test` | passes: the UI ignores frame type 2 until it is taught to draw it |
 
 ## Decisions
 

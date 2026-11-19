@@ -18,7 +18,6 @@
 #define FRAME_MAGIC 0x594B5350u
 #define MODULE_HEADER_BYTES 32u
 #define WS_FRAME_VERSION 1
-#define WS_FRAME_TYPE_MODULE_RESULT 1
 // frames taken per poll, so a burst cannot keep queued jobs waiting
 #define FRAMES_PER_POLL 8
 
@@ -224,8 +223,7 @@ void stream_resume(void)
 	}
 }
 
-/* Check a module frame and send it on as a WebSocket frame: a new header, then the payload without its padding */
-static void forward_frame(const uint8_t *module_frame, unsigned epoch)
+bool stream_forward_frame(const uint8_t *module_frame, unsigned frame_bytes, unsigned frame_type, unsigned epoch)
 {
 	uint8_t header[MODULE_HEADER_BYTES], *data;
 	uint32_t payload_bytes;
@@ -235,17 +233,15 @@ static void forward_frame(const uint8_t *module_frame, unsigned epoch)
 	memcpy(header, module_frame, sizeof(header));
 	payload_bytes = get_le32(header + 24);
 	if (get_le32(header) != FRAME_MAGIC || header[6] != MODULE_HEADER_BYTES ||
-	    payload_bytes > stream.frame_bytes - MODULE_HEADER_BYTES) {
-		count_error(true);
-		return;
-	}
+	    payload_bytes > frame_bytes - MODULE_HEADER_BYTES)
+		return false;
 	frame = ws_frame_alloc(&data);
 	if (!frame)
-		return;
+		return true;
 	memset(data, 0, WS_HEADER_BYTES);
 	data[0] = WS_FRAME_VERSION;
 	data[1] = WS_HEADER_BYTES;
-	data[2] = WS_FRAME_TYPE_MODULE_RESULT;
+	data[2] = (uint8_t)frame_type;
 	memcpy(data + 4, header + 8, 4);
 	put_le32(data + 8, epoch);
 	memcpy(data + 12, header + 12, 12);
@@ -253,6 +249,7 @@ static void forward_frame(const uint8_t *module_frame, unsigned epoch)
 	data[28] = header[7];
 	memcpy(data + WS_HEADER_BYTES, module_frame + MODULE_HEADER_BYTES, payload_bytes);
 	ws_frame_publish(frame, WS_HEADER_BYTES + payload_bytes);
+	return true;
 }
 
 int stream_poll(void)
@@ -274,7 +271,8 @@ int stream_poll(void)
 		}
 		if (result == 0)
 			break;
-		forward_frame(module_frame, current.epoch);
+		if (!stream_forward_frame(module_frame, stream.frame_bytes, WS_FRAME_TYPE_MODULE, current.epoch))
+			count_error(true);
 	}
 	return 1;
 }

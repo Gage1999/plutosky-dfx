@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""On-board check of spectrum-v1: a known tone must land in the right bin at the right level.
+"""On-board check of the spectrum: a known tone must land in the right bin at the right level.
 
 Loads spectrum-v1 through the device service at every FFT size, with the
 TX1 DDS tone fed back through the AD9363 digital loopback, and reads the
 rows from the WebSocket. Checks the peak bin, its level, the floor around
 it and the row rate, then a tone below the center frequency and no tone.
+Then sets the static spectrum to every FFT size and checks its rows for the
+same tone, where the booted static design has one.
 The loopback is digital, so nothing is transmitted.
-Ends with null-v1 loaded and the radio test settings put back.
+Ends with null-v1 loaded, the static spectrum running with its defaults and
+the radio test settings put back.
 Exit status: 0 all passed, 1 a check failed, 2 the board was not reachable.
 """
 
@@ -76,15 +79,20 @@ def switch(base, parameters):
     return body, time.monotonic() - began
 
 
-def read_rows(base, size):
-    """Collect rows for MEASURE_SECONDS; returns (list of bin tuples, rows per second, problems)."""
+def read_rows(base, size, static=False):
+    """Collect rows for MEASURE_SECONDS; returns (list of bin tuples, rows per second, problems).
+
+    The rows are the loaded module's, or with static those of the static spectrum.
+    """
+    frame_type = service.WS_FRAME_TYPE_SPECTRUM if static else service.WS_FRAME_TYPE_MODULE
     client = service.WebSocket(base)
     try:
-        hello = client.next_event("hello")
-        epoch = (hello or {}).get("status", {}).get("dfx", {}).get("stream_epoch")
-        client.frames(count=2, epoch=epoch)
+        status = (client.next_event("hello") or {}).get("status", {})
+        epoch = (status.get("spectrum", {}).get("spectrum_epoch") if static
+                 else status.get("dfx", {}).get("stream_epoch"))
+        client.frames(count=2, epoch=epoch, frame_type=frame_type)
         began = time.monotonic()
-        frames = client.frames(seconds=MEASURE_SECONDS, epoch=epoch)
+        frames = client.frames(seconds=MEASURE_SECONDS, epoch=epoch, frame_type=frame_type)
         elapsed = time.monotonic() - began
     finally:
         client.close()
@@ -187,7 +195,30 @@ def main():
                     record("tone off", problems, f"highest bin {highest:.1f} dBFS")
                 else:
                     record("tone off", problems)
+
+            static = service.get_status(base).get("spectrum") or {}
+            if static.get("state") == "FAILED":
+                print(f"  note  static spectrum not checked: {static.get('error')}")
+            else:
+                tone_hz = set_tone(dds_dir, sample_rate // 8, TONE_SCALE)
+                time.sleep(0.3)
+                for fft_log2 in FFT_LOG2_RANGE:
+                    size = 1 << fft_log2
+                    status, spectrum, error = service.put_spectrum(
+                        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_log2": AVG_LOG2}})
+                    if status != 200 or spectrum.get("state") != "RUNNING":
+                        record(f"static {size}", [f"spectrum request answered {status} {error or spectrum}"])
+                        continue
+                    rows, rate, problems = read_rows(base, size, static=True)
+                    detail = ""
+                    if rows:
+                        found, detail = tone_problems(rows, size, tone_hz, sample_rate)
+                        problems += found
+                        if not ROWS_PER_SECOND[0] <= rate <= ROWS_PER_SECOND[1]:
+                            problems.append(f"{rate:.1f} rows per second")
+                    record(f"static {size}", problems, f"{detail}, {rate:.1f} rows/s")
         finally:
+            service.put_spectrum(base, {"run": True, "parameters": service.SPECTRUM_V1_DEFAULTS})
             for channel in smoke.DDS_TONE_CHANNELS:
                 smoke.write_attr(f"{dds_dir}/{channel}_scale", 0)
             smoke.write_attr(f"{phy_debug}/loopback", saved_loopback)

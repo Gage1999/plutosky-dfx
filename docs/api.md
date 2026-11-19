@@ -4,9 +4,12 @@ The HTTP and WebSocket contract between the device service and the browser UI.
 
 Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
 `GET /api/v1/profiles`, `PUT /api/v1/radio`, `PUT /api/v1/stream`,
-`POST /api/v1/mode`, `PUT /api/v1/mode/parameters`, the WebSocket and static
-files, on the build host and on the board.  The capture endpoints answer 501
-`not_implemented`.
+`POST /api/v1/mode`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/spectrum`,
+the WebSocket and static files, on the build host and on the board.  The
+capture endpoints answer 501 `not_implemented`.
+Version 1.1 (2026-11-16) added the static spectrum: the `spectrum` object,
+`PUT /api/v1/spectrum`, binary frame type 2 and the `spectrum_epoch` and
+`spectrum_end` events.  Nothing of 1.0 was removed or renamed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -66,7 +69,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.0",
+  "api": "1.1",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -132,6 +135,27 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "ws_clients": 1,
     "ws_frames_sent": 0,
     "ws_frames_dropped": 0
+  },
+  "spectrum": {
+    "state": "RUNNING",
+    "spectrum_epoch": 1,
+    "module_id": 3,
+    "version": "1.0.0",
+    "rm_abi": "1.0",
+    "build_id": "39920693",
+    "payload_format": "SPEC_U16",
+    "frame_bytes": 2080,
+    "parameters": {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000},
+    "error": null,
+    "counters": {
+      "input_samples": 0,
+      "output_frames": 0,
+      "dropped_frames": 0,
+      "saturated_frames": 0,
+      "overruns": 0,
+      "dma_errors": 0,
+      "framing_errors": 0
+    }
   }
 }
 ```
@@ -160,6 +184,13 @@ Field notes:
 | `capabilities.*.guaranteed_*` | the supported range; values outside it are accepted and flagged (RAD-03, RAD-07) |
 | `capabilities.rf_ports` | the AD9363 input pin pairs this board wires to a connector, a subset of what the driver lists.  Only the A pair is wired on this board, so the setting has one value |
 | `capabilities.tx` | always false in version 1 (RAD-05) |
+| `spectrum` | the static spectrum (`static-spectrum.md`), which runs beside whatever module is loaded; see `PUT /api/v1/spectrum` |
+| `spectrum.state` | `RUNNING`, `STOPPED`, or `FAILED` when the spectrum could not be proven at service start |
+| `spectrum.spectrum_epoch` | counts up each time the spectrum's stream starts; 0 before the first.  It is separate from `dfx.stream_epoch` |
+| `spectrum.module_id`, `version`, `rm_abi`, `build_id` | read from the spectrum's identity registers; `null` when it did not answer |
+| `spectrum.frame_bytes` | frame size of the running or last stream; 0 before the first |
+| `spectrum.error` | `null`, or why the state is `FAILED`, or why the last start or run ended |
+| `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path; the first four restart at each spectrum epoch |
 
 Counters:
 
@@ -180,7 +211,8 @@ Counters:
 
 Nothing is read from the hardware while `dfx.state` is `SWITCHING`: the
 status reply then repeats the radio settings and counters last read, with
-`module` as `null`.
+`module` as `null`.  That holds for `spectrum.counters` too; the spectrum's
+state and epoch are always current.
 
 ## GET /api/v1/profiles
 
@@ -225,6 +257,7 @@ The list is the DFX manifest's module list; nothing else can be loaded
 
 | Field | Meaning |
 |---|---|
+| `spectrum` | beside `profiles`: `title`, `payload_format` and `parameters` of the static spectrum, in the same schema.  It is not a profile and cannot be named in a mode request |
 | `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
 | `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
 | `payload_format` | name from the payload format registry in `rm-interface.md` |
@@ -301,7 +334,8 @@ Rules:
 - The body is at most 4096 bytes; a larger one is `invalid_json`
 - During `SWITCHING` the request waits; see "Requests during a switch"
 - A sample-rate change while a stream runs restarts the stream with a new
-  epoch, since frame timing changes
+  epoch, since frame timing changes.  A running static spectrum restarts
+  the same way, under a new spectrum epoch
 
 `warnings` lists every setting outside its guaranteed range (RAD-03, RAD-07).
 It stays in the status reply for as long as the setting holds.
@@ -478,6 +512,46 @@ Reply, 200:
   default profile
 - During `SWITCHING` the request waits; see "Requests during a switch"
 
+## PUT /api/v1/spectrum
+
+Starts, stops and configures the static spectrum.  It runs from service
+start with its default parameters, so this is needed only to change them or
+to stop it.
+
+Request: `run`, `parameters`, both or neither.  `parameters` takes any
+subset of the names in `spectrum.parameters` of the profile list.
+
+```json
+{"run": true, "parameters": {"fft_log2": 12, "avg_log2": 0}}
+```
+
+Reply, 200: the `spectrum` object of the status reply, after the change.
+
+```json
+{"spectrum": {"state": "RUNNING", "spectrum_epoch": 2, "frame_bytes": 8224}}
+```
+
+The example is cut short: the reply carries every field.
+
+- Names and limits are checked against the schema before anything changes;
+  a 400 means nothing was changed
+- The spectrum samples its parameters when it starts.  New values for a
+  running spectrum end its stream with reason `parameter_change` and start
+  it again under the next spectrum epoch
+- Values equal to the ones it has, and `run` equal to its state, change
+  nothing and start no epoch
+- With the spectrum stopped the values are stored and used at the next start
+- `run` false stops it, with reason `stopped`.  The module's stream is not
+  touched, in either direction
+- The parameters are kept by the service, through stops, radio changes and
+  module switches, until the service restarts
+- In state `FAILED` every request is 409 `wrong_state`; `spectrum.error`
+  says why.  Modules still load and stream
+- The spectrum is not part of a module switch: its stream and epoch continue
+  through one.  The service does not collect rows during the partial load,
+  about 0.1 s, so a row may arrive late
+- During `SWITCHING` the request waits; see "Requests during a switch"
+
 ## Requests during a switch
 
 A switch takes on the order of a second.  What a request does in that time:
@@ -486,7 +560,7 @@ A switch takes on the order of a second.  What a request does in that time:
 |---|---|
 | `GET /api/v1/status`, `GET /api/v1/profiles` | answered at once |
 | `POST /api/v1/mode` | refused at once with `busy` (DFX-02) |
-| `PUT /api/v1/radio`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/stream` | queued, applied in arrival order when the switch ends, then answered |
+| `PUT /api/v1/radio`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/stream`, `PUT /api/v1/spectrum` | queued, applied in arrival order when the switch ends, then answered |
 
 - A queued request that has waited 5 s (provisional) is dropped unapplied and
   answered with `busy`.  A switch takes about 0.2 s on the board, so this
@@ -522,10 +596,12 @@ Every event has a `type`.
 | `type` | Sent | Contents |
 |---|---|---|
 | `hello` | once, on connect | the full status object under `status`, so the UI needs no separate first request |
-| `status` | once per second (provisional) | `dfx`, `radio`, `counters` and `fpga_manager` from the status object |
+| `status` | once per second (provisional) | `dfx`, `radio`, `counters`, `fpga_manager` and `spectrum` from the status object |
 | `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`; the last one has `stage` `null`, `outcome`, and for `rolled_back` an `error` with `stage`, `code`, `message`, `log_reference`, `profile` and `restored`, as in `dfx.last_error` |
 | `epoch` | when a stream starts, and after `hello` to a client that connects while one runs | the stream description below |
 | `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change`, `parameter_change` or `fault` |
+| `spectrum_epoch` | when the static spectrum starts, and after `hello` and `epoch` to a client that connects while it runs | the description below |
+| `spectrum_end` | when the static spectrum stops | `spectrum_epoch` and `reason`: `stopped`, `radio_change`, `parameter_change` or `fault` |
 
 ```json
 {
@@ -539,6 +615,19 @@ Every event has a `type`.
   "sample_rate_sps": 4000000,
   "center_frequency_hz": 1089999998,
   "parameters": {"frame_period_us": 100000, "payload_words": 508}
+}
+```
+
+```json
+{
+  "type": "spectrum_epoch",
+  "spectrum_epoch": 2,
+  "module_id": 3,
+  "payload_format": "SPEC_U16",
+  "frame_bytes": 8224,
+  "sample_rate_sps": 4000000,
+  "center_frequency_hz": 1089999998,
+  "parameters": {"fft_log2": 12, "avg_log2": 0, "row_period_us": 100000}
 }
 ```
 
@@ -560,9 +649,12 @@ restarts the stream, or recovery from a fault.
 
 - Frames with different epochs must never be mixed.  On a new `epoch` event
   the UI clears its waterfall and audio buffers (UI-05)
-- A binary frame whose `stream_epoch` is older than the latest `epoch` event
+- A binary frame whose header `epoch` is older than the latest `epoch` event
   is discarded by the client
 - Within an epoch, `sequence` counts frames from 0; a gap means lost frames
+- The static spectrum has its own epochs, counted in `spectrum_epoch`, under
+  the same rules.  The two counters are independent: a module switch starts
+  a stream epoch and leaves the spectrum epoch alone
 
 ### Binary frames
 
@@ -573,11 +665,11 @@ endian.
 |---|---|---|---|
 | 0 | u8 | `version` | 1 |
 | 1 | u8 | `header_bytes` | 32; lets a later version grow the header |
-| 2 | u8 | `frame_type` | 1 = module result frame; other values reserved |
+| 2 | u8 | `frame_type` | 1 = module result frame; 2 = static spectrum row; other values reserved |
 | 3 | u8 | `service_flags` | below |
 | 4 | u16 | `module_id` | from the module's frame header |
 | 6 | u16 | `payload_format` | code from the registry in `rm-interface.md` |
-| 8 | u32 | `stream_epoch` | epoch this frame belongs to |
+| 8 | u32 | `epoch` | epoch this frame belongs to: the stream epoch for type 1, the spectrum epoch for type 2 |
 | 12 | u32 | `sequence` | from the module's frame header |
 | 16 | u64 | `first_sample_index` | from the module's frame header |
 | 24 | u32 | `payload_bytes` | payload length; equals the message length minus `header_bytes` |
@@ -597,12 +689,16 @@ endian.
   browser can then view it as a typed array of any element size without
   copying
 - A client ignores a frame whose `version` or `frame_type` it does not know
+- A type 2 frame has the same layout.  Its `module_id` is 3, its
+  `payload_format` `SPEC_U16`, and `sequence` and `first_sample_index` count
+  within the spectrum epoch.  Sample indexes of the two frame types are not
+  comparable: each path counts from the moment its own gate opened
 
 ### Rate and overload
 
 | Limit | Provisional value |
 |---|---|
-| Binary frames forwarded per client | 20 per second |
+| Binary frames forwarded per client | 20 per second of each frame type |
 | Queue per client | 32 frames, plus 16 JSON events |
 | `status` event rate | 1 per second |
 | Clients | 4 |
@@ -614,7 +710,9 @@ endian.
   dropped and counted, and the next frame it does receive carries
   `CLIENT_DROPPED` (SVC-09)
 - `RATE_LIMITED` is set on a frame when the service skipped one or more
-  module frames for this client since the last one it sent, to hold the rate
+  frames of the same type for this client since the last one it sent, to
+  hold the rate.  The two frame types are paced apart, so a fast decoder
+  never costs a client its spectrum rows
 - If every frame buffer is in use the frame is dropped for all clients and
   counted
 - JSON events are never dropped.  A client too slow to take them is

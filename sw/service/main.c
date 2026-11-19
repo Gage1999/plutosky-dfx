@@ -14,11 +14,20 @@
 #include "hwthread.h"
 #include "manifest.h"
 #include "mode.h"
+#include "spectrum.h"
 #include "status.h"
 #include "stream.h"
 #include "ws.h"
 
 #define STREAM_POLL_INTERVAL_MS 2
+
+/* Hardware thread poll for both streams; nonzero while either runs */
+static int poll_streams(void)
+{
+	int module = stream_poll();
+
+	return spectrum_poll() | module;
+}
 
 static void usage(const char *program)
 {
@@ -87,12 +96,13 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	stream_init(&manifest);
-	hwthread_set_poll(stream_poll, STREAM_POLL_INTERVAL_MS);
+	hwthread_set_poll(poll_streams, STREAM_POLL_INTERVAL_MS);
 	if (hwthread_start() != 0) {
 		fprintf(stderr, "cannot start the hardware thread\n");
 		return 1;
 	}
 	mode_init(&manifest);
+	spectrum_init();
 	status_init(&(struct service_config){.manifest = &manifest, .bundle_manifest_path = bundle_manifest});
 
 	server_options[count++] = "listening_ports";
@@ -134,6 +144,7 @@ int main(int argc, char **argv)
 	mg_exit_library();
 	ws_stop();
 	stream_shutdown();
+	spectrum_shutdown();
 	hwthread_stop();
 	hw_close();
 	return 0;

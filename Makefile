@@ -155,7 +155,7 @@ help:
 	@echo "deploy           copy the service, the UI and the DFX files to the board over SSH and start it"
 	@echo "svc-attach       record the URL of the service the board started at boot, for the board tests"
 	@echo "svc-board-test   run the API contract test against the service make deploy or make svc-attach recorded"
-	@echo "spectrum-test    load spectrum-v1 through the service and check a loopback tone at every FFT size"
+	@echo "spectrum-test    check a loopback tone at every FFT size, from spectrum-v1 and from the static spectrum"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
 	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
@@ -401,7 +401,7 @@ phase3-test:
 	@test -f $(SVC_BOARD_URL) || { echo "phase3-test: run make deploy first"; exit 1; }
 	tools/phase3-test.py --url $$(cat $(SVC_BOARD_URL)) --manifest $(DFX)/manifest.json $(PHASE3_TEST_ARGS)
 
-# loads spectrum-v1 through the service make deploy started and checks a loopback tone
+# checks a loopback tone from spectrum-v1 and from the static spectrum, through the service make deploy started
 spectrum-test:
 	@test -f $(SVC_BOARD_URL) || { echo "spectrum-test: run make deploy first"; exit 1; }
 	tools/spectrum-test.py --url $$(cat $(SVC_BOARD_URL))

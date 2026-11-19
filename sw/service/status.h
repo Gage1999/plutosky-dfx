@@ -6,6 +6,7 @@
 
 #include "cJSON.h"
 #include "manifest.h"
+#include "profiles.h"
 
 struct service_config {
 	const struct manifest *manifest;
@@ -19,6 +20,9 @@ cJSON *status_build(void);
 
 /* Build the periodic WebSocket status event: the changing parts of the status reply. NULL as above. Caller frees */
 cJSON *status_event_build(void);
+
+/* One entry of a parameter schema, as the profile list carries it. Caller frees */
+cJSON *status_parameter_schema_json(const struct profile_parameter *parameter);
 
 /* Build the reply body for GET /api/v1/profiles. Caller frees */
 cJSON *profiles_build(void);

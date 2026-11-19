@@ -2,6 +2,7 @@
  * Fake hardware layer for the build host
  * Imitates a board booted with the static design named in the DFX manifest and no module loaded;
  * a loaded spectrum-v1 produces a synthetic spectrum, any other module behaves as null-v1
+ * The static spectrum is always present and produces the same synthetic spectrum
  * Faults can be injected through the environment
  */
 #include "hw.h"
@@ -28,7 +29,7 @@
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
 #define REJECT_BANDWIDTH_VARIABLE "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
 // a comma-separated list of <fault>:<n>: the nth call of that kind since the service started fails
-// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start
+// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start, spectrum_test
 #define FAULTS_VARIABLE "PLUTOSKY_FAKE_FAULTS"
 // milliseconds a module load takes
 #define LOAD_MS_VARIABLE "PLUTOSKY_FAKE_LOAD_MS"
@@ -66,6 +67,19 @@ static struct {
 	uint64_t frames_out, frames_dropped, samples_at_stop;
 	uint8_t frame[HW_FRAME_BYTES_MAX];
 } fake;
+
+#define SPECTRUM_FFT_LOG2_MAX 12u
+
+// the static spectrum: its own stream state, apart from the module in the partition
+static struct {
+	bool running;
+	unsigned frame_bytes;
+	uint64_t period_ns, started_ns, next_frame_ns;
+	uint32_t sequence;
+	unsigned fft_log2, avg_log2;
+	uint64_t frames_out, frames_dropped, samples_at_stop;
+	uint8_t frame[32 + (2u << SPECTRUM_FFT_LOG2_MAX)];
+} static_spectrum;
 
 #define FRAME_MAGIC 0x594B5350u
 #define PAYLOAD_FORMAT_TEST_U64 1u
@@ -157,11 +171,11 @@ static int noise(void)
 }
 
 /* Fill one SPEC_U16 row: a noise floor, a fixed tone above the center and a slowly moving hump below it */
-static void fill_spectrum(uint8_t *payload, uint64_t frame_ns)
+static void fill_spectrum(uint8_t *payload, uint64_t frame_ns, unsigned fft_log2, unsigned avg_log2)
 {
-	int size = 1 << fake.fft_log2;
-	int floor = SPEC_FLOOR_AT_1024 - 256 * ((int)fake.fft_log2 - 10);
-	double spread = (double)(SPEC_NOISE_SPREAD >> (fake.avg_log2 / 2)) * (fake.avg_log2 % 2 ? 0.7071 : 1.0);
+	int size = 1 << fft_log2;
+	int floor = SPEC_FLOOR_AT_1024 - 256 * ((int)fft_log2 - 10);
+	double spread = (double)(SPEC_NOISE_SPREAD >> (avg_log2 / 2)) * (avg_log2 % 2 ? 0.7071 : 1.0);
 	double phase = (double)(frame_ns % SPEC_HUMP_PERIOD_NS) / (double)SPEC_HUMP_PERIOD_NS;
 	double swing = phase < 0.5 ? 4 * phase - 1 : 3 - 4 * phase;
 	double hump_center = (-0.25 + 0.0625 * swing) * size, hump_width = size / 64.0;
@@ -244,6 +258,7 @@ int hw_open(const struct hw_options *options)
 		return -EINVAL;
 	}
 	memset(&fake, 0, sizeof(fake));
+	memset(&static_spectrum, 0, sizeof(static_spectrum));
 	snprintf(fake.static_id.commit, sizeof(fake.static_id.commit), "%s", manifest.static_commit);
 	if (getenv(STATIC_COMMIT_VARIABLE))
 		snprintf(fake.static_id.commit, sizeof(fake.static_id.commit), "%s", getenv(STATIC_COMMIT_VARIABLE));
@@ -406,6 +421,36 @@ int hw_write_module_extension(uint32_t offset, uint32_t value)
 	return 0;
 }
 
+/* Row period of a spectrum with these register values, or 0 when the spectrum refuses them */
+static uint64_t spectrum_period_ns(unsigned fft_log2, unsigned avg_log2, uint32_t period_us)
+{
+	uint64_t size, block_ns, period_ns;
+
+	if (fft_log2 < 8 || fft_log2 > SPECTRUM_FFT_LOG2_MAX || avg_log2 > 10 || period_us < 1000)
+		return 0;
+	// a row cannot be faster than its blocks: collect N samples, N log2(N) cycles of FFT, N of power
+	size = 1u << fft_log2;
+	block_ns = size * 1000000000u / (uint64_t)fake.radio.sample_rate_sps + size * (fft_log2 + 1) * SPEC_CLOCK_NS;
+	period_ns = (uint64_t)period_us * 1000u;
+	return period_ns < block_ns << avg_log2 ? block_ns << avg_log2 : period_ns;
+}
+
+static void put_frame_header(uint8_t *frame, unsigned module_id, unsigned payload_format, uint32_t sequence,
+			     uint64_t first_sample_index, unsigned payload_bytes)
+{
+	put_le(frame + 0, FRAME_MAGIC, 4);
+	frame[4] = 1;
+	frame[5] = 0;
+	frame[6] = FRAME_HEADER_BYTES;
+	frame[7] = 0;
+	put_le(frame + 8, module_id, 2);
+	put_le(frame + 10, payload_format, 2);
+	put_le(frame + 12, sequence, 4);
+	put_le(frame + 16, first_sample_index, 8);
+	put_le(frame + 24, payload_bytes, 4);
+	put_le(frame + 28, 0, 4);
+}
+
 int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 {
 	uint32_t period_us, payload_words;
@@ -421,19 +466,11 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 	for (int i = 0; i < setup->parameter_count; i++)
 		hw_write_module_extension(setup->offsets[i], setup->values[i]);
 	if (is_spectrum()) {
-		uint64_t size, block_ns;
-
 		fake.fft_log2 = *extension(SPECTRUM_V1_FFT_LOG2) & 0xF;
 		fake.avg_log2 = *extension(SPECTRUM_V1_AVG_LOG2) & 0xF;
-		period_us = *extension(SPECTRUM_V1_ROW_PERIOD_US);
-		if (fake.fft_log2 < 8 || fake.fft_log2 > 12 || fake.avg_log2 > 10 || period_us < 1000)
+		fake.period_ns = spectrum_period_ns(fake.fft_log2, fake.avg_log2, *extension(SPECTRUM_V1_ROW_PERIOD_US));
+		if (fake.period_ns == 0)
 			return -EINVAL;
-		// a row cannot be faster than its blocks: collect N samples, N log2(N) cycles of FFT, N of power
-		size = 1u << fake.fft_log2;
-		block_ns = size * 1000000000u / (uint64_t)fake.radio.sample_rate_sps + size * (fake.fft_log2 + 1) * SPEC_CLOCK_NS;
-		fake.period_ns = (uint64_t)period_us * 1000u;
-		if (fake.period_ns < block_ns << fake.avg_log2)
-			fake.period_ns = block_ns << fake.avg_log2;
 	} else {
 		period_us = *extension(NULL_V1_FRAME_PERIOD_US);
 		payload_words = *extension(NULL_V1_PAYLOAD_WORDS) & 0xFFFF;
@@ -538,19 +575,10 @@ int hw_stream_next_frame(const uint8_t **frame)
 		fake.next_frame_ns += (behind - FRAMES_BEHIND_MAX) * fake.period_ns;
 	}
 	payload_bytes = fake.frame_bytes - FRAME_HEADER_BYTES;
-	put_le(fake.frame + 0, FRAME_MAGIC, 4);
-	fake.frame[4] = 1;
-	fake.frame[5] = 0;
-	fake.frame[6] = FRAME_HEADER_BYTES;
-	fake.frame[7] = 0;
-	put_le(fake.frame + 8, fake.module->module_id, 2);
-	put_le(fake.frame + 10, is_spectrum() ? PAYLOAD_FORMAT_SPEC_U16 : PAYLOAD_FORMAT_TEST_U64, 2);
-	put_le(fake.frame + 12, fake.sequence, 4);
-	put_le(fake.frame + 16, samples_since(fake.started_ns, fake.next_frame_ns), 8);
-	put_le(fake.frame + 24, payload_bytes, 4);
-	put_le(fake.frame + 28, 0, 4);
+	put_frame_header(fake.frame, fake.module->module_id, is_spectrum() ? PAYLOAD_FORMAT_SPEC_U16 : PAYLOAD_FORMAT_TEST_U64,
+			 fake.sequence, samples_since(fake.started_ns, fake.next_frame_ns), payload_bytes);
 	if (is_spectrum()) {
-		fill_spectrum(fake.frame + FRAME_HEADER_BYTES, fake.next_frame_ns);
+		fill_spectrum(fake.frame + FRAME_HEADER_BYTES, fake.next_frame_ns, fake.fft_log2, fake.avg_log2);
 	} else {
 		for (unsigned word = 0; word < payload_bytes / 8; word++)
 			put_le(fake.frame + FRAME_HEADER_BYTES + 8 * word, (uint64_t)fake.sequence << 32 | word, 8);
@@ -560,4 +588,92 @@ int hw_stream_next_frame(const uint8_t **frame)
 	fake.next_frame_ns += fake.period_ns;
 	*frame = fake.frame;
 	return 1;
+}
+
+int hw_spectrum_prepare(struct hw_module_id *id)
+{
+	char digits[9];
+
+	if (static_spectrum.running)
+		return -EBUSY;
+	memset(id, 0, sizeof(*id));
+	id->module_id = SPECTRUM_V1_MODULE_ID;
+	id->version_major = 1;
+	id->abi_major = 1;
+	// the static spectrum's build ID is the first eight digits of the static design's commit
+	snprintf(digits, sizeof(digits), "%.8s", fake.static_id.commit);
+	id->build_id = (uint32_t)strtoul(digits, NULL, 16);
+	id->frame_bytes = FRAME_HEADER_BYTES + (2u << 10);
+	return fault("spectrum_test") ? -EIO : 0;
+}
+
+int hw_spectrum_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
+{
+	uint32_t fft_log2 = 10, avg_log2 = 4, period_us = 100000;
+
+	if (static_spectrum.running)
+		return -EBUSY;
+	for (int i = 0; i < setup->parameter_count; i++) {
+		if (setup->offsets[i] == SPECTRUM_V1_FFT_LOG2)
+			fft_log2 = setup->values[i] & 0xF;
+		else if (setup->offsets[i] == SPECTRUM_V1_AVG_LOG2)
+			avg_log2 = setup->values[i] & 0xF;
+		else if (setup->offsets[i] == SPECTRUM_V1_ROW_PERIOD_US)
+			period_us = setup->values[i];
+	}
+	static_spectrum.period_ns = spectrum_period_ns(fft_log2, avg_log2, period_us);
+	if (static_spectrum.period_ns == 0)
+		return -EINVAL;
+	static_spectrum.fft_log2 = fft_log2;
+	static_spectrum.avg_log2 = avg_log2;
+	static_spectrum.frame_bytes = FRAME_HEADER_BYTES + (2u << fft_log2);
+	static_spectrum.started_ns = now_ns();
+	static_spectrum.next_frame_ns = static_spectrum.started_ns;
+	static_spectrum.sequence = 0;
+	static_spectrum.frames_out = 0;
+	static_spectrum.frames_dropped = 0;
+	static_spectrum.running = true;
+	*frame_bytes = static_spectrum.frame_bytes;
+	return 0;
+}
+
+int hw_spectrum_stop(void)
+{
+	if (static_spectrum.running)
+		static_spectrum.samples_at_stop = samples_since(static_spectrum.started_ns, now_ns());
+	static_spectrum.running = false;
+	return 0;
+}
+
+int hw_spectrum_next_frame(const uint8_t **frame)
+{
+	uint64_t now = now_ns(), behind;
+
+	if (!static_spectrum.running || now < static_spectrum.next_frame_ns)
+		return 0;
+	behind = (now - static_spectrum.next_frame_ns) / static_spectrum.period_ns;
+	if (behind > FRAMES_BEHIND_MAX) {
+		static_spectrum.frames_dropped += behind - FRAMES_BEHIND_MAX;
+		static_spectrum.next_frame_ns += (behind - FRAMES_BEHIND_MAX) * static_spectrum.period_ns;
+	}
+	put_frame_header(static_spectrum.frame, SPECTRUM_V1_MODULE_ID, PAYLOAD_FORMAT_SPEC_U16, static_spectrum.sequence,
+			 samples_since(static_spectrum.started_ns, static_spectrum.next_frame_ns),
+			 static_spectrum.frame_bytes - FRAME_HEADER_BYTES);
+	fill_spectrum(static_spectrum.frame + FRAME_HEADER_BYTES, static_spectrum.next_frame_ns, static_spectrum.fft_log2,
+		      static_spectrum.avg_log2);
+	static_spectrum.sequence++;
+	static_spectrum.frames_out++;
+	static_spectrum.next_frame_ns += static_spectrum.period_ns;
+	*frame = static_spectrum.frame;
+	return 1;
+}
+
+int hw_spectrum_read_counters(struct hw_counters *counters)
+{
+	memset(counters, 0, sizeof(*counters));
+	counters->input_samples = static_spectrum.running ? samples_since(static_spectrum.started_ns, now_ns())
+							  : static_spectrum.samples_at_stop;
+	counters->output_frames = static_spectrum.frames_out;
+	counters->dropped_frames = static_spectrum.frames_dropped;
+	return 0;
 }

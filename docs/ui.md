@@ -103,7 +103,7 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
 
 - The line and the waterfall are cleared at every `epoch` event, so rows
   of two FFT sizes or two tunings never share a picture (UI-05)
-- A frame whose `stream_epoch` is not the current one is not drawn
+- A frame whose header `epoch` is not the current one is not drawn
 - "Follow the noise floor" is on at first.  The floor is taken as the
   middle level (the median) of each row, smoothed over a few rows; signals
   that fill less than half the band do not move it.  The weakest color is
@@ -132,7 +132,7 @@ stream epoch.
 | Sequence numbers skipped | gaps in `sequence`; expected when the service rate-limits |
 | Frames marked rate limited | frames with `RATE_LIMITED` set |
 | Frames marked dropped before | frames with `CLIENT_DROPPED` set |
-| Frames from an old epoch, discarded | frames whose `stream_epoch` is not the latest `epoch` event's |
+| Frames from an old epoch, discarded | frames whose header `epoch` is not the latest `epoch` event's |
 | Frames with a wrong test pattern | `TEST_U64` frames where a payload word is not `(sequence << 32) or k`; "not checked" for other formats |
 
 The counts start again at every `epoch` event (UI-05).

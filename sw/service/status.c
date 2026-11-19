@@ -17,10 +17,11 @@
 #include "mode.h"
 #include "profiles.h"
 #include "radio.h"
+#include "spectrum.h"
 #include "stream.h"
 #include "ws.h"
 
-#define API_VERSION "1.0"
+#define API_VERSION "1.1"
 #define SERVICE_VERSION "0.1.0"
 
 struct snapshot {
@@ -32,7 +33,7 @@ struct snapshot {
 	struct hw_fpga_manager fpga_manager;
 	struct hw_radio radio;
 	struct hw_radio_limits limits;
-	struct hw_counters counters;
+	struct hw_counters counters, spectrum_counters;
 	uint32_t parameters[PROFILE_PARAMETER_MAX];
 };
 
@@ -63,6 +64,8 @@ static void collect_snapshot(void *argument)
 	    (result = hw_read_radio(&snapshot->radio)) == 0 &&
 	    (result = hw_read_radio_limits(&snapshot->limits)) == 0)
 		result = hw_read_counters(&snapshot->counters);
+	if (result == 0)
+		result = hw_spectrum_read_counters(&snapshot->spectrum_counters);
 
 	if (result == 0) {
 		result = hw_read_module_id(&snapshot->module);
@@ -299,12 +302,13 @@ cJSON *status_build(void)
 	cJSON_AddItemToObject(root, "radio", radio_to_json(&snapshot.radio));
 	cJSON_AddItemToObject(root, "capabilities", capabilities_json(&snapshot.limits));
 	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters, &stream, &mode));
+	cJSON_AddItemToObject(root, "spectrum", spectrum_to_json(&snapshot.spectrum_counters));
 	return root;
 }
 
 cJSON *status_event_build(void)
 {
-	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager"};
+	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager", "spectrum"};
 	cJSON *status = status_build();
 	cJSON *event;
 
@@ -318,7 +322,7 @@ cJSON *status_event_build(void)
 	return event;
 }
 
-static cJSON *parameter_schema_json(const struct profile_parameter *parameter)
+cJSON *status_parameter_schema_json(const struct profile_parameter *parameter)
 {
 	cJSON *object = cJSON_CreateObject();
 
@@ -356,9 +360,10 @@ cJSON *profiles_build(void)
 			cJSON_AddNullToObject(profile, "payload_format");
 		cJSON_AddBoolToObject(profile, "loadable", static_match && info && module_files_readable(module));
 		for (int j = 0; info && j < info->parameter_count; j++)
-			cJSON_AddItemToArray(parameters, parameter_schema_json(&info->parameters[j]));
+			cJSON_AddItemToArray(parameters, status_parameter_schema_json(&info->parameters[j]));
 		cJSON_AddItemToObject(profile, "parameters", parameters);
 		cJSON_AddItemToArray(profiles, profile);
 	}
+	cJSON_AddItemToObject(root, "spectrum", spectrum_schema_json());
 	return root;
 }
