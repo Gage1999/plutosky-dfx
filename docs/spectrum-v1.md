@@ -3,10 +3,11 @@
 Power spectrum module: registers, arithmetic, payload scale and timing.
 
 Status: version 1.1.0, RTL simulated bit-exact against its model, average
-and peak, at paced and at full input rate.  Synthesized; implementation and
-the board run are pending.  Version 1.0.0, which sent the average only and
-used no sample that arrived during an FFT, was implemented and run on the
-board (results at the end).  The UI draws both values as lines and either
+and peak, at paced and at full input rate; implemented in the partition and
+as the static spectrum (release `f2c0d908`), and run on the board, where a
+loopback tone reads correctly at every FFT size and the share of samples
+used matches the cycle count (`make spectrum-test`).  Version 1.0.0 sent
+the average only and used no sample that arrived during an FFT.  The UI draws both values as lines and either
 one as a waterfall; see `ui.md`.
 
 Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
@@ -176,14 +177,18 @@ Frame header fields:
 
 ## Size
 
-Version 1.1.0, synthesized on its own on 2026-11-19, before
-implementation:
+Version 1.1.0 implemented in the partition against static build
+`f2c0d908`, module build `f2c0d908`:
 
 | Resource | Used | Partition | Share | `null-v1` |
 |---|---|---|---|---|
-| LUTs | 2113 | 14000 | 15.1 % | 573 |
+| LUTs | 2089 | 14000 | 14.9 % | 573 |
 | Block RAM (36 kbit tiles) | 27.5 | 40 | 68.8 % | 0 |
 | DSP blocks | 10 | 60 | 16.7 % | 0 |
+
+- Timing is met at 100 MHz; the worst path of the whole design, +0.332 ns
+  of slack, is in the static part.  `pr_verify` passes against the static
+  build.  Partial bitstream 1059616 bytes
 
 - Block RAM: 12 tiles for the two data memories, 7 for the power sums, 2
   for the peaks, 4 for the two output rows, 2 for the twiddle table, half a
@@ -241,8 +246,23 @@ through the AD9363 digital loopback.  Nothing is transmitted.
 | `static <size>`, `coverage <size>`, `gap-free <size>` | the static spectrum, see `static-spectrum.md` |
 | `restore` | `null-v1` is loaded again and `ACTIVE` |
 
-Version 1.0.0, run on 2026-11-15 at 30.72 MSPS, tone at 3.84 MHz and 0.25
+Version 1.1.0, run on 2026-11-20 at 30.72 MSPS, tone at 3.84 MHz and 0.25
 of full scale (-12.04 dBFS):
+
+| N | Strongest bin | Average | Peak | Median bin | Rows/s | Switch |
+|---|---|---|---|---|---|---|
+| 256 | 32 | -12.05 dBFS | -12.05 dBFS | -96.5 dBFS | 10.0 | 0.26 s |
+| 512 | 64 | -12.05 dBFS | -12.05 dBFS | -99.5 dBFS | 9.5 | 0.25 s |
+| 1024 | 128 | -12.05 dBFS | -12.05 dBFS | -102.5 dBFS | 10.0 | 0.31 s |
+| 2048 | 256 | -12.06 dBFS | -12.06 dBFS | -105.9 dBFS | 10.0 | 0.26 s |
+| 4096 | 512 | -12.07 dBFS | -12.07 dBFS | -109.1 dBFS | 10.0 | 0.25 s |
+
+- Negative tone at -6.144 MHz, N = 1024: bin 819, -12.28 dBFS in both; tone
+  off: highest bin -132.4 dBFS
+- The share of samples used, measured on the static spectrum, is in
+  `static-spectrum.md`
+
+Version 1.0.0, run on 2026-11-15, same settings:
 
 | N | Peak bin | Level | Median bin | Rows/s | Switch |
 |---|---|---|---|---|---|

@@ -3,10 +3,10 @@
 The spectrum as part of the static design: always running, beside whatever
 module the partition holds.
 
-Status: with `spectrum_v1` 1.0.0, implemented with timing met and on the
-board since 2026-11-16, static build `39920693`.  With `spectrum_v1` 1.1.0
-(average and peak, two data memories, one butterfly per cycle): simulated
-(`make sim`); the static build and the board run are pending.  The service
+Status: with `spectrum_v1` 1.1.0 (average and peak, two data memories, one
+butterfly per cycle): simulated (`make sim`), implemented with timing met,
+and on the board since 2026-11-20, static build `f2c0d908`.  `spectrum_v1`
+1.0.0 was on the board from 2026-11-16, static build `39920693`.  The service
 proves it at start and streams its rows beside the loaded module's frames;
 the API, version 1.2, is in `api.md`.  The UI does not show it yet: the
 spectrum the user sees is still the module `spectrum-v1`, loaded into the
@@ -138,14 +138,29 @@ the count as `spectrum.counters.samples_used`, so the share is measured:
 | `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with enough FFTs per row that rows are longer than 100 ms: the share used is within 2 percentage points of the formula |
 | `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, rows longer than 100 ms: at least 99.9 % used |
 
+Run on 2026-11-20, static build `f2c0d908`, over 3 s each:
+
+| N | FFTs per row | Sample rate | Used | Predicted |
+|---|---|---|---|---|
+| 256 | 8192 | 30.72 MSPS | 56.7 % | 56.7 % |
+| 1024 | 2048 | 30.72 MSPS | 52.3 % | 52.3 % |
+| 4096 | 512 | 30.72 MSPS | 46.0 % | 46.1 % |
+| 1024 | 1024 | 7.68 MSPS | 100.00 % | 100 % |
+| 4096 | 256 | 7.68 MSPS | 100.00 % | 100 % |
+
+At the default settings (N = 1024, 16 FFTs, 100 ms rows) the counters read
+1039 rows and 17022976 samples used, exactly 1039 x 16384: 0.53 % of the
+input.
+
 ## Size and timing
 
-With `spectrum_v1` 1.1.0 the spectrum alone synthesizes to 2113 LUTs, 27.5
-block RAM tiles and 10 DSP blocks; 1.0.0 took 1464 LUTs and 17.5 tiles once
-implemented.  Whole-design numbers for 1.1.0 are pending the static build.
+Whole design with `null-v1` in the partition, static build `f2c0d908`,
+`spectrum_v1` 1.1.0: 16679 LUTs, 38 block RAM tiles, 38 DSP blocks; worst
+setup slack +0.332 ns, worst hold slack +0.033 ns: 618 LUTs and 10 tiles
+more than with 1.0.0.  As a partition module 1.1.0 takes 2089 LUTs and 27.5
+tiles, where 1.0.0 took 1464 and 17.5.
 
-Whole design with `null-v1` in the partition, static build `39920693`,
-`spectrum_v1` 1.0.0:
+Static build `39920693`, `spectrum_v1` 1.0.0:
 
 | Resource | Before | With the static spectrum | Added | Device |
 |---|---|---|---|---|
