@@ -78,6 +78,8 @@ struct hw_counters {
 	uint64_t overruns;
 	uint64_t dma_errors;
 	uint64_t framing_errors;
+	// samples the static spectrum put into an FFT; always 0 for a module
+	uint64_t samples_used;
 };
 
 /*

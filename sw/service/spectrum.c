@@ -283,6 +283,7 @@ cJSON *spectrum_to_json(const struct hw_counters *hardware)
 	cJSON_AddNumberToObject(counters, "overruns", (double)hardware->overruns);
 	cJSON_AddNumberToObject(counters, "dma_errors", (double)current.dma_errors);
 	cJSON_AddNumberToObject(counters, "framing_errors", (double)hardware->framing_errors);
+	cJSON_AddNumberToObject(counters, "samples_used", (double)hardware->samples_used);
 	return object;
 }
 

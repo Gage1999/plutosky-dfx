@@ -1,15 +1,16 @@
 /*
- * The spectrum card: the newest SPEC_U16 row as a line, and a waterfall of
+ * The spectrum card: the newest SPEC_AVG_PEAK_U16 row as two lines, average and peak, and a waterfall of
  * the rows before it, on a frequency axis taken from the stream epoch
- * The waterfall's color range follows the noise floor or is set on the page, and is kept in the browser
+ * The waterfall shows the average or the peak; that choice and its color range, which follows the noise
+ * floor or is set on the page, are kept in the browser
  */
 import { card, el, setText } from './dom';
 import { trimmed } from './format';
 import { changed, loadedProfile, state } from './state';
 
-export const PAYLOAD_FORMAT_SPEC_U16 = 3;
+export const PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5;
 
-// SPEC_U16 scale: 256 per factor of two in power, a full-scale tone reads 11263
+// spectrum scale: 256 per factor of two in power, a full-scale tone reads 11263
 const FULL_SCALE_VALUE = 11263;
 const DB_PER_STEP = (10 * Math.log10(2)) / 256;
 const DB_MIN = -120;
@@ -25,6 +26,7 @@ const COLOR_RANGE_SPAN_MIN = 1;
 // time spent per animation frame on repainting kept rows after the color range changed
 const REPAINT_BUDGET_MS = 6;
 const COLOR_RANGE_STORAGE_KEY = 'plutosky.waterfall.range';
+const SOURCE_STORAGE_KEY = 'plutosky.waterfall.source';
 const MARGIN = { left: 46, right: 10, top: 8, bottom: 22 };
 const FREQUENCY_TICKS_WANTED = 8;
 // weakest to strongest: dark blue, blue, green, yellow, orange, red, dark red, evenly spaced
@@ -50,12 +52,17 @@ interface View {
   cursor: HTMLElement;
 }
 
+type Source = 'average' | 'peak';
+
 let view: View | null = null;
-/* the newest row in display order: lowest frequency first */
+/* the newest row in display order, lowest frequency first: its average and its peak */
 let row: Float32Array | null = null;
+let peakRow: Float32Array | null = null;
 let rowsDrawn = 0;
-/* the rows the waterfall shows, newest first, kept so that a new color range can repaint them */
-let history: Float32Array[] = [];
+/* what the waterfall shows; the line always shows both */
+let source: Source = 'peak';
+/* the rows the waterfall can show, newest first, kept so that a new color range or source can repaint them */
+let history: { average: Float32Array; peak: Float32Array }[] = [];
 /* for each kept row, the number of the color range it was last painted with */
 let paintedWith: number[] = [];
 let rangeNumber = 0;
@@ -153,50 +160,56 @@ function drawLine(): void {
     }
   }
 
-  if (row) {
-    const size = row.length;
-    context.strokeStyle = color('--accent');
-    context.lineWidth = 2;
+  const trace = (levels: Float32Array, stroke: string, lineWidth: number) => {
+    const size = levels.length;
+    context.strokeStyle = stroke;
+    context.lineWidth = lineWidth;
     context.lineJoin = 'round';
     context.beginPath();
     if (size <= plotWidth) {
       for (let bin = 0; bin < size; bin++) {
-        context.lineTo(MARGIN.left + ((bin + 0.5) / size) * plotWidth, yOf(row[bin]!));
+        context.lineTo(MARGIN.left + ((bin + 0.5) / size) * plotWidth, yOf(levels[bin]!));
       }
     } else {
       // more bins than pixels: each pixel column shows its strongest bin, so a narrow signal is never lost
       for (let x = 0; x < plotWidth; x++) {
         const end = Math.floor(((x + 1) * size) / plotWidth);
-        let peak = -Infinity;
-        for (let bin = Math.floor((x * size) / plotWidth); bin < end; bin++) peak = Math.max(peak, row[bin]!);
-        context.lineTo(MARGIN.left + x + 0.5, yOf(peak));
+        let strongest = -Infinity;
+        for (let bin = Math.floor((x * size) / plotWidth); bin < end; bin++) strongest = Math.max(strongest, levels[bin]!);
+        context.lineTo(MARGIN.left + x + 0.5, yOf(strongest));
       }
     }
     context.stroke();
-  }
+  };
+  // the peak first, so the average stays readable where the two meet
+  if (peakRow) trace(peakRow, color('--peak'), 1);
+  if (row) trace(row, color('--accent'), 2);
 }
 
 function drawReadout(): void {
   if (!view) return;
-  if (!row || !state.epoch) {
+  if (!row || !peakRow || !state.epoch) {
     setText(view.readout, 'No rows received in this stream epoch.');
     setText(view.cursor, '');
     return;
   }
-  let peak = 0;
-  for (let bin = 1; bin < row.length; bin++) if (row[bin]! > row[peak]!) peak = bin;
-  const binHz = state.epoch.sample_rate_sps / row.length;
-  const frequencyOf = (bin: number) => state.epoch!.center_frequency_hz + (bin - row!.length / 2) * binHz;
+  const average = row;
+  const peak = peakRow;
+  let strongest = 0;
+  for (let bin = 1; bin < peak.length; bin++) if (peak[bin]! > peak[strongest]!) strongest = bin;
+  const binHz = state.epoch.sample_rate_sps / average.length;
+  const frequencyOf = (bin: number) => state.epoch!.center_frequency_hz + (bin - average.length / 2) * binHz;
+  const levels = (bin: number) => `average ${average[bin]!.toFixed(1)} dBFS, peak ${peak[bin]!.toFixed(1)} dBFS`;
   setText(
     view.readout,
-    `Peak ${row[peak]!.toFixed(1)} dBFS at ${formatMhz(frequencyOf(peak))}. ` +
-      `${row.length} bins of ${trimmed(binHz / 1e3, 3)} kHz.`,
+    `Strongest bin: ${levels(strongest)} at ${formatMhz(frequencyOf(strongest))}. ` +
+      `${average.length} bins of ${trimmed(binHz / 1e3, 3)} kHz.`,
   );
   if (hoverFraction === null) {
     setText(view.cursor, 'Move the pointer over the plot to read one bin.');
   } else {
-    const bin = Math.min(row.length - 1, Math.floor(hoverFraction * row.length));
-    setText(view.cursor, `Pointer: ${row[bin]!.toFixed(1)} dBFS at ${formatMhz(frequencyOf(bin))}.`);
+    const bin = Math.min(average.length - 1, Math.floor(hoverFraction * average.length));
+    setText(view.cursor, `Pointer: ${levels(bin)} at ${formatMhz(frequencyOf(bin))}.`);
   }
 }
 
@@ -226,7 +239,7 @@ function repaintStaleRows(): void {
   for (let y = 0; y < history.length; y++) {
     if (paintedWith[y] === rangeNumber) continue;
     if (inTime) {
-      paintRow(context, history[y]!, y);
+      paintRow(context, history[y]![source], y);
       paintedWith[y] = rangeNumber;
       inTime = performance.now() - began < REPAINT_BUDGET_MS;
     } else {
@@ -270,9 +283,24 @@ function trackFloor(levels: Float32Array): void {
   if (min !== colorRange.min && setColorRange(min, min + rangeSpan)) showColorRange();
 }
 
+/* Shows the average or the peak in the waterfall, repainting the rows already shown */
+function setSource(next: Source): void {
+  source = next;
+  floorEstimate = null;
+  rangeNumber++;
+  if (view) {
+    view.waterfall.dataset.source = source;
+    if (history.length > 0) {
+      view.waterfall.dataset.stale = String(history.length);
+      queueRepaint();
+    }
+  }
+}
+
 /* Clears the plot and the waterfall, for a new stream epoch */
 export function resetSpectrum(): void {
   row = null;
+  peakRow = null;
   floorEstimate = null;
   rowsDrawn = 0;
   history = [];
@@ -286,16 +314,20 @@ export function resetSpectrum(): void {
   }
 }
 
-/* Takes one SPEC_U16 payload of the current epoch: the new line, and one more waterfall row */
+/* Takes one SPEC_AVG_PEAK_U16 payload of the current epoch: the new lines, and one more waterfall row */
 export function addSpectrumRow(payload: DataView): void {
-  const size = payload.byteLength / 2;
+  const size = payload.byteLength / 4;
   if (!view || size < 2 || !Number.isInteger(size)) return;
   if (!row || row.length !== size) row = new Float32Array(size);
-  // the payload starts at the center frequency: its upper half holds the frequencies below the center
+  if (!peakRow || peakRow.length !== size) peakRow = new Float32Array(size);
+  // N average values, then N peak values; each half starts at the center frequency, so its upper half holds
+  // the frequencies below the center
   for (let bin = 0; bin < size; bin++) {
-    const value = payload.getUint16(((bin + size / 2) % size) * 2, true);
-    row[bin] = (value - FULL_SCALE_VALUE) * DB_PER_STEP;
+    const offset = ((bin + size / 2) % size) * 2;
+    row[bin] = (payload.getUint16(offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
+    peakRow[bin] = (payload.getUint16(2 * size + offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
   }
+  const shown = source === 'peak' ? peakRow : row;
 
   const canvas = view.waterfall;
   if (canvas.width !== size) {
@@ -305,11 +337,11 @@ export function addSpectrumRow(payload: DataView): void {
     history = [];
     paintedWith = [];
   }
-  if (followFloor) trackFloor(row);
+  if (followFloor) trackFloor(shown);
   const context = canvas.getContext('2d')!;
   context.drawImage(canvas, 0, 1);
-  paintRow(context, row, 0);
-  history.unshift(row.slice());
+  paintRow(context, shown, 0);
+  history.unshift({ average: row.slice(), peak: peakRow.slice() });
   paintedWith.unshift(rangeNumber);
   if (history.length > WATERFALL_ROWS) {
     history.pop();
@@ -356,11 +388,24 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   follow.type = 'checkbox';
   const followLabel = el('label', '', 'Follow the noise floor');
   followLabel.htmlFor = follow.id;
-  const range = el('div', 'waterfall-range', follow, followLabel, weakestLabel, weakest, el('span', 'unit', 'dBFS'), scale, strongestLabel, strongest, el('span', 'unit', 'dBFS'));
+  const sourceSelect = el('select');
+  sourceSelect.id = 'waterfall-source';
+  for (const [value, label] of [
+    ['peak', 'Peak'],
+    ['average', 'Average'],
+  ]) {
+    const option = el('option', '', label!);
+    option.value = value!;
+    sourceSelect.append(option);
+  }
+  const sourceLabel = el('label', '', 'Waterfall shows');
+  sourceLabel.htmlFor = sourceSelect.id;
+  const range = el('div', 'waterfall-range', sourceLabel, sourceSelect, follow, followLabel, weakestLabel, weakest, el('span', 'unit', 'dBFS'), scale, strongestLabel, strongest, el('span', 'unit', 'dBFS'));
   const caption = el(
     'p',
     'hint',
-    `Waterfall: the newest row is at the top, ${WATERFALL_ROWS} rows deep. A level outside the color range takes the color of the nearer end. ` +
+    'Line: the thick trace is the average power of the FFTs in a row, the thin one the largest power any of them saw, so a short burst shows in the peak at its full level. ' +
+      `Waterfall: the newest row is at the top, ${WATERFALL_ROWS} rows deep. A level outside the color range takes the color of the nearer end. ` +
       'While the range follows the noise floor, the weakest color sits at the middle level of the rows and the span between the two ends is kept.',
   );
   content.append(readout, cursor, plot, range, rangeError, caption);
@@ -390,13 +435,34 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
     saveColorRange();
   };
   showColorRange();
+  try {
+    const saved = localStorage.getItem(SOURCE_STORAGE_KEY);
+    if (saved === 'average' || saved === 'peak') source = saved;
+  } catch {
+    // no storage: the peak stays
+  }
+  sourceSelect.value = source;
+  waterfall.dataset.source = source;
+  sourceSelect.addEventListener('change', () => {
+    setSource(sourceSelect.value === 'average' ? 'average' : 'peak');
+    if (followFloor) {
+      const shown = source === 'peak' ? peakRow : row;
+      if (shown) trackFloor(shown);
+    }
+    try {
+      localStorage.setItem(SOURCE_STORAGE_KEY, source);
+    } catch {
+      // the choice still applies to this page
+    }
+  });
   follow.addEventListener('change', () => {
     followFloor = follow.checked;
     setText(rangeError, '');
     if (followFloor) {
       rangeSpan = colorRange.max - colorRange.min;
       floorEstimate = null;
-      if (row) trackFloor(row);
+      const shown = source === 'peak' ? peakRow : row;
+      if (shown) trackFloor(shown);
     }
     showColorRange();
   });
@@ -431,7 +497,7 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   }).observe(plot);
 
   const update = () => {
-    const shown = loadedProfile()?.payload_format === 'SPEC_U16';
+    const shown = loadedProfile()?.payload_format === 'SPEC_AVG_PEAK_U16';
     if (panel.hidden === shown) {
       panel.hidden = !shown;
       lineStale = true;

@@ -41,6 +41,7 @@ module spectrum_static_tb;
   localparam [15:0] FFT_LOG2 = 16'h104;
   localparam [15:0] AVG_LOG2 = 16'h108;
   localparam [15:0] ROW_PERIOD_US = 16'h10C;
+  localparam [15:0] SAMPLES_USED = 16'h110;
 
   localparam [31:0] STATUS_IDLE = 32'h01;
   localparam [31:0] STATUS_SELFTEST_BUSY = 32'h02;
@@ -52,6 +53,8 @@ module spectrum_static_tb;
   localparam integer ROW_PERIOD = 1000;
   localparam integer ROW_PERIOD_CYCLES = 10000;
   localparam integer SELFTEST_MAX_CYCLES = 1000000;
+  // cycles per paced sample instant: more than the engine needs per sample at every N, so it is never behind
+  localparam integer PACED_SPACING = 8;
   // cycles from the release of RM_RESET until the shell couples the module
   localparam integer COUPLE_CYCLES = 40;
 
@@ -166,7 +169,7 @@ module spectrum_static_tb;
   integer     beat = 0;
   integer     frames_seen = 0;
   reg  [63:0] header [0:3];
-  reg  [63:0] payload [0:1023];
+  reg  [63:0] payload [0:2047];
   integer     frame_beats = 0;
 
   // the partition's stream: every sample instant must arrive, in order, one cycle later
@@ -466,7 +469,7 @@ module spectrum_static_tb;
     if (m_tvalid && m_tready) begin
       if (beat < 4) begin
         header[beat] <= m_tdata;
-      end else if (beat < 1028) begin
+      end else if (beat < 2052) begin
         payload[beat - 4] <= m_tdata;
       end
       if (m_tlast) begin
@@ -515,6 +518,23 @@ module spectrum_static_tb;
         end
       end
       adc_tvalid <= 1'b0;
+    end
+  endtask
+
+  /* Offer count sample instants from input_mem at offset, one every spacing cycles plus up to jitter more. */
+  task send_paced(input integer offset, input integer count, input integer spacing, input integer jitter);
+    integer k;
+    reg [23:0] sample;
+    begin
+      for (k = 0; k < count; k = k + 1) begin
+        sample = input_mem[offset + k];
+        adc_tdata <= {16'hDEAD, 16'hBEEF, {4{sample[23]}}, sample[23:12], {4{sample[11]}}, sample[11:0]};
+        adc_tvalid <= 1'b1;
+        sample_index <= sample_index + 48'd1;
+        @(posedge clk);
+        adc_tvalid <= 1'b0;
+        wait_cycles(spacing - 1 + ((jitter > 0) ? $urandom % (jitter + 1) : 0));
+      end
     end
   endtask
 
@@ -578,10 +598,10 @@ module spectrum_static_tb;
     end
   endtask
 
-  /* Upper bound in cycles for one FFT and its power pass. */
+  /* Upper bound in cycles for one FFT, its power pass and the frame. */
   function integer compute_cycles(input integer log2n);
     begin
-      compute_cycles = (1 << log2n) * (log2n + 1) + 21 * (log2n + 3) + 100;
+      compute_cycles = (1 << log2n) / 2 * (log2n + 4) + 21 * (log2n + 3) + 100;
     end
   endfunction
 
@@ -589,32 +609,33 @@ module spectrum_static_tb;
                     input discontinuity);
     begin
       check(header[0][31:0], 64'h594B5350, "frame magic");
-      check(header[0][55:32], 64'h200001, "ABI version and header size");
+      check(header[0][55:32], 64'h200101, "ABI version and header size");
       check(header[0][63:56], {58'd1, 3'b000, discontinuity}, "frame flags");
       check(header[1][15:0], 64'h0003, "module ID in the frame");
-      check(header[1][31:16], 64'h0003, "payload format");
+      check(header[1][31:16], 64'h0005, "payload format");
       check(header[1][63:32], frame_number, "frame sequence");
       check(header[2], first_index, "first sample index");
-      check(header[3][31:0], 2 << log2n, "payload bytes");
-      check(frame_beats, 4 + (1 << (log2n - 2)), "frame length in beats");
+      check(header[3][31:0], 4 << log2n, "payload bytes");
+      check(frame_beats, 4 + (1 << (log2n - 1)), "frame length in beats");
     end
   endtask
 
   /*
    * One configuration against the model, driven as the service drives the static spectrum:
-   * rows frames of 2^avg_log2 blocks each, sample instants from input_mem at input_offset,
-   * rows expected at expected_offset
+   * rows frames of 2^avg_log2 blocks each, every sample instant of a row offered back to back at
+   * the paced rate from input_mem at input_offset, rows expected at expected_offset
    */
   task run_case(input integer log2n, input integer avg_log2, input integer rows,
                 input integer input_offset, input integer expected_offset);
     integer row;
-    integer block;
     integer word;
     integer size;
+    integer row_words;
+    integer row_beats;
     integer offset;
     integer frames_before;
-    integer gap;
     reg [47:0] first_index;
+    reg [63:0] used_before;
     reg [63:0] frames_out_before;
     reg [63:0] beats_before;
     reg [63:0] dropped_before;
@@ -622,20 +643,22 @@ module spectrum_static_tb;
     integer sent_before;
     begin
       size = 1 << log2n;
+      row_words = size / 2;
+      row_beats = size << avg_log2;
       offset = input_offset;
-      gap = (log2n % 2 == 0) ? 0 : 2;
       sink_mode = (avg_log2 % 2 == 0) ? 0 : 1;
       window.write(FFT_LOG2, log2n);
       window.write(AVG_LOG2, avg_log2);
       window.write(ROW_PERIOD_US, ROW_PERIOD);
       window.read(FRAME_BYTES, value);
-      check(value, 32 + 2 * size, "FRAME_BYTES");
+      check(value, 32 + 4 * size, "FRAME_BYTES");
       read64_window(FRAMES_OUT, frames_out_before);
+      read64_window(SAMPLES_USED, used_before);
       read64_shell(SH_INGRESS_BEATS, beats_before);
       read64_shell(SH_INGRESS_DROPPED, dropped_before);
       read64_shell(SH_EGRESS_FRAMES, egress_before);
       frames_before = frames_seen;
-      spec_shell.write(SH_EGRESS_FRAME_BYTES, 32 + 2 * size);
+      spec_shell.write(SH_EGRESS_FRAME_BYTES, 32 + 4 * size);
       spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_EGRESS_OPEN);
       window.write(CONTROL, 32'h1);
       spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_EGRESS_OPEN | CTL_INGRESS_OPEN);
@@ -645,22 +668,15 @@ module spectrum_static_tb;
       @(posedge clk);
       for (row = 0; row < rows; row = row + 1) begin
         first_index = sample_index;
-        for (block = 0; block < (1 << avg_log2); block = block + 1) begin
-          send_block(offset, size, gap);
-          offset = offset + size;
-          if (block < (1 << avg_log2) - 1) begin
-            // sample instants during the FFT are accepted and not used
-            send_junk(size * log2n - 16);
-            wait_cycles(compute_cycles(log2n) - (size * log2n - 16));
-          end
-        end
+        send_paced(offset, row_beats, PACED_SPACING, (log2n % 2 == 0) ? 0 : 3);
+        offset = offset + row_beats;
         wait_frame(frames_before + row, 2 * compute_cycles(log2n) + 8 * size);
         check_header(log2n, row, first_index, row == 0);
-        for (word = 0; word < size / 4; word = word + 1) begin
-          if (payload[word] !== expected_mem[expected_offset + row * (size / 4) + word]) begin
+        for (word = 0; word < row_words; word = word + 1) begin
+          if (payload[word] !== expected_mem[expected_offset + row * row_words + word]) begin
             $display("FAIL at %0t: N=%0d avg=%0d row %0d word %0d: got %016x, want %016x", $time, size,
                      1 << avg_log2, row, word, payload[word],
-                     expected_mem[expected_offset + row * (size / 4) + word]);
+                     expected_mem[expected_offset + row * row_words + word]);
             $fatal(1);
           end
         end
@@ -680,6 +696,8 @@ module spectrum_static_tb;
       check(wide, dropped_before, "beats the spectrum's gate dropped while running");
       read64_shell(SH_EGRESS_FRAMES, wide);
       check(wide - egress_before, rows, "frames through the spectrum's egress gate");
+      read64_window(SAMPLES_USED, wide);
+      check(wide - used_before, rows * row_beats, "SAMPLES_USED: every paced sample instant is used");
       spec_shell.read(SH_EGRESS_FRAMING_ERRORS, value);
       check(value, 0, "framing errors");
       $display("case N=%0d avg=%0d rows=%0d: ok", size, 1 << avg_log2, rows);
@@ -756,7 +774,7 @@ module spectrum_static_tb;
     window.write(FFT_LOG2, 32'd8);
     window.write(AVG_LOG2, 32'd0);
     window.write(ROW_PERIOD_US, ROW_PERIOD);
-    spec_shell.write(SH_EGRESS_FRAME_BYTES, 32'd544);
+    spec_shell.write(SH_EGRESS_FRAME_BYTES, 32'd1056);
     spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_EGRESS_OPEN);
     window.write(CONTROL, 32'h1);
     spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_EGRESS_OPEN | CTL_INGRESS_OPEN);
@@ -767,7 +785,7 @@ module spectrum_static_tb;
     wait_cycles(10);
     spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_RM_RESET);
     wait_frame(i, 400);
-    check(frame_beats, 68, "length of the frame the shell completed after a reset");
+    check(frame_beats, 132, "length of the frame the shell completed after a reset");
     window.read(MAGIC, value);
     check(value, 32'hFFFFFFFF, "read of the spectrum during a later reset");
     spec_shell.read(SH_STATUS, value);

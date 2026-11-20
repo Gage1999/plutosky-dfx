@@ -2,10 +2,12 @@
 
 Power spectrum module: registers, arithmetic, payload scale and timing.
 
-Status: RTL simulated bit-exact against its model, implemented in the
-partition, and loaded on the board through the device service, where a
-loopback tone reads correctly at every FFT size (`make spectrum-test`).
-The UI draws it as a line and a waterfall; see `ui.md`.
+Status: version 1.1.0, RTL simulated bit-exact against its model, average
+and peak, at paced and at full input rate.  Synthesized; implementation and
+the board run are pending.  Version 1.0.0, which sent the average only and
+used no sample that arrived during an FFT, was implemented and run on the
+board (results at the end).  The UI draws both values as lines and either
+one as a waterfall; see `ui.md`.
 
 Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
 memories `hw/ip/common/sdp_ram.v`,
@@ -19,16 +21,37 @@ For each output row:
 1. collect N samples of RX1, weighting each with a Hann window
 2. FFT of N points
 3. power of each bin: real squared plus imaginary squared
-4. repeat 1 to 3 for `2^AVG_LOG2` blocks, adding the power per bin
-5. divide by the block count, take log2, send one frame of N values
+4. repeat 1 to 3 for `2^AVG_LOG2` blocks, adding the power per bin and
+   keeping the largest power per bin
+5. divide the sum by the block count, take log2 of it and of the largest,
+   send one frame of N average values and N peak values
+
+Two parts run at the same time:
+
+| Part | Job |
+|---|---|
+| Collector | windows the incoming samples into a free data memory, block after block |
+| Engine | transforms a full data memory, adds it into the sums and peaks, frees it, and sends the row after its last block |
+
+- There are two data memories.  While the engine works on one, the
+  collector fills the other, so samples are lost only when the collector has
+  filled its memory before the engine has freed the other one
+- Each data memory is split in two banks by the parity of the address (an
+  even or odd count of 1 bits).  The two points of a butterfly differ in one
+  address bit, so they are always in different banks: the engine reads both
+  in one cycle and writes both in one cycle, one butterfly per cycle
+- `SAMPLES_USED` counts the samples that went into an FFT.  Over the same
+  time, `SAMPLES_USED` / `INPUT_BEATS` is the share of the signal the
+  spectrum saw
 
 | Item | Value |
 |---|---|
 | `MODULE_ID` | 0x0003 |
-| `MODULE_VERSION` | 0x010000 (1.0.0) |
+| `MODULE_VERSION` | 0x010100 (1.1.0) |
+| `ABI_VERSION` | 0x00000101 (1.1): it sends a payload code added in ABI 1.1 |
 | `CAPABILITIES` | `channels_supported` = 1 (RX1), `TIMER_FLUSH` = 0, `EXTENSION` = 1 |
-| `EXT_VERSION` | 0x0100 (1.0) |
-| Payload format | `SPEC_U16`, 0x0003 |
+| `EXT_VERSION` | 0x0101 (1.1) |
+| Payload format | `SPEC_AVG_PEAK_U16`, 0x0005 |
 | Input used | `I0` and `Q0`, low 12 bits; RX2 is ignored |
 
 ## Extension registers
@@ -36,45 +59,66 @@ For each output row:
 | Offset | Name | Access | Reset | Valid | Contents |
 |---|---|---|---|---|---|
 | 0x104 | `FFT_LOG2` | RW | 10 | 8 to 12 | bits 3:0: log2 of the FFT size N, so N is 256 to 4096 |
-| 0x108 | `AVG_LOG2` | RW | 4 | 0 to 10 | bits 3:0: log2 of the FFTs averaged per row, so 1 to 1024 |
+| 0x108 | `AVG_LOG2` | RW | 4 | 0 to 13 | bits 3:0: log2 of the FFTs per row, so 1 to 8192 |
 | 0x10C | `ROW_PERIOD_US` | RW | 100000 | 1000 to 2^32 - 1 | shortest time between row starts, in microseconds |
+| 0x110 | `SAMPLES_USED_LO` | RO | 0 | | bits 31:0 of the count of samples that went into an FFT |
+| 0x114 | `SAMPLES_USED_HI` | RO | 0 | | bits 63:32 |
 
-- All three are sampled at `RUN` 0 -> 1.  A value outside its range gives
-  `ERROR_CODE` 0x0001 and the module stays idle
-- `FRAME_BYTES` = 32 + 2 x N, from `FFT_LOG2` as written
+- The first three are sampled at `RUN` 0 -> 1.  A value outside its range
+  gives `ERROR_CODE` 0x0001 and the module stays idle
+- `SAMPLES_USED` counts from reset, like the common counters; the self-test
+  does not move it
+- `FRAME_BYTES` = 32 + 4 x N, from `FFT_LOG2` as written
 - A row starts at `RUN` 0 -> 1 and then every `ROW_PERIOD_US`.  A row that
-  takes longer than the period delays the next one; no row is skipped for it
+  takes longer than the period delays the next one, which then starts as
+  soon as the row before it has its last block; no row is skipped for it
 
 ## What the FFT size changes
 
-| N | Bin width at 30.72 MSPS | Bin width at 2.083 MSPS | `FRAME_BYTES` | FFT time | Samples for one FFT at 30.72 MSPS |
+| N | Bin width at 30.72 MSPS | Bin width at 2.083 MSPS | `FRAME_BYTES` | Engine time per block | Samples for one FFT at 30.72 MSPS |
 |---|---|---|---|---|---|
-| 256 | 120 kHz | 8.14 kHz | 544 | 0.02 ms | 0.008 ms |
-| 512 | 60 kHz | 4.07 kHz | 1056 | 0.05 ms | 0.017 ms |
-| 1024 | 30 kHz | 2.03 kHz | 2080 | 0.10 ms | 0.033 ms |
-| 2048 | 15 kHz | 1.02 kHz | 4128 | 0.23 ms | 0.067 ms |
-| 4096 | 7.5 kHz | 0.51 kHz | 8224 | 0.49 ms | 0.133 ms |
+| 256 | 120 kHz | 8.14 kHz | 1056 | 14.7 us | 8.3 us |
+| 512 | 60 kHz | 4.07 kHz | 2080 | 30.3 us | 16.7 us |
+| 1024 | 30 kHz | 2.03 kHz | 4128 | 63.8 us | 33.3 us |
+| 2048 | 15 kHz | 1.02 kHz | 8224 | 135.7 us | 66.7 us |
+| 4096 | 7.5 kHz | 0.51 kHz | 16416 | 289.5 us | 133.3 us |
 
 - Bin width is the sample rate divided by N: a larger N separates signals
   that are closer together
 - A tone keeps its level at every N.  The noise floor per bin drops by 3 dB
   for each doubling of N, because the same noise is spread over twice as
   many bins
-- FFT time is N/2 x log2(N) butterflies at two clock cycles each.  The
-  module does not use the samples that arrive while it computes, so a row is
-  built from blocks with gaps between them
+- Engine time is 1 + log2(N) x (N/2 + 21) + N + 21 clock cycles: one
+  butterfly per cycle in each of the log2(N) stages, a drain of 21 cycles
+  after each, then the power pass of N cycles and its drain
 - The logic is the same for every N: the memories are sized for 4096 and a
   smaller N uses part of them
 
-Time for one block is the collect time, the FFT time and a power pass of N
-cycles.  Rows per second are then limited by `2^AVG_LOG2` blocks per row:
+### How much of the signal a row sees
 
-| N | Sample rate | One block | Largest average that still gives 10 rows/s |
-|---|---|---|---|
-| 1024 | 30.72 MSPS | 0.15 ms | 512 |
-| 4096 | 30.72 MSPS | 0.67 ms | 128 |
-| 1024 | 2.083 MSPS | 0.61 ms | 128 |
-| 4096 | 2.083 MSPS | 2.50 ms | 32 |
+A block is used whole or not at all.  When collecting a block takes longer
+than the engine needs for one, every sample is used.  When it takes less,
+the collector waits for a free memory and the samples arriving meanwhile
+are not used.  With rows back to back, the share used is
+
+    collect time / engine time = (N / sample rate) / (engine cycles / 100 MHz)
+
+| N | Share used at 30.72 MSPS | Highest sample rate with every sample used |
+|---|---|---|
+| 256 | 56.7 % | 17.4 MSPS |
+| 512 | 55.1 % | 16.9 MSPS |
+| 1024 | 52.3 % | 16.1 MSPS |
+| 2048 | 49.1 % | 15.1 MSPS |
+| 4096 | 46.1 % | 14.2 MSPS |
+
+Rows back to back means `2^AVG_LOG2` blocks take at least the row period.
+With fewer, the collector waits for the next row to start, and the share is
+`2^AVG_LOG2` x N samples out of a row period's worth.  Example: N = 1024,
+16 FFTs per row, 100 ms rows at 30.72 MSPS use 16384 of 3072000 samples,
+0.53 %.  `AVG_LOG2` 11 makes the rows 130 ms long and uses 52.3 %.
+
+Version 1.0.0 needed 2 cycles per butterfly and used no sample that arrived
+during an FFT: at most 23 % at N = 1024 and 30.72 MSPS.
 
 ## Arithmetic
 
@@ -85,12 +129,17 @@ Every step is integer arithmetic, mirrored exactly by the model.
 | Window | sample x (131071 - cos), rounded to 12 fraction bits | 25 bits signed |
 | Butterfly | `t = b x twiddle` rounded; `a' = (a + t) / 2`, `b' = (a - t) / 2`, both rounded | 25 bits signed, 18-bit twiddles |
 | Power | `re^2 + im^2` | 50 bits |
-| Sum | over the blocks of a row | 60 bits |
+| Sum | over the blocks of a row | 63 bits |
 | Average | sum shifted right by `AVG_LOG2` | 50 bits |
 | Log | 256 x log2: position of the leading one, plus a 1024-entry table on the next 10 bits | 16 bits |
+| Peak | the largest log of the power of each block | 16 bits |
+
+- The peak is kept as a log value.  log2 never decreases as its input
+  grows, so the largest log is the log of the largest power; 16 bits per
+  bin need 2 block RAM tiles where 50 would need 6
 
 - The window is `0.5 - 0.5 cos(2 pi n / N)`, taken from the FFT's own cosine
-  table, so there is no separate window ROM
+  table through its second read port, so there is no separate window ROM
 - Halving at every stage makes the result `X[k] / N`.  No stage can
   overflow, so the `SATURATED` flag is never set
 - Twiddles are 18 bits: with 16 bits their rounding put a floor about 90 dB
@@ -98,10 +147,16 @@ Every step is integer arithmetic, mirrored exactly by the model.
 
 ## Payload
 
-`SPEC_U16`: N values of 16 bits, four per beat, the lowest bin in bits 15:0.
+`SPEC_AVG_PEAK_U16`: N average values, then N peak values, 16 bits each,
+four per beat, the lowest bin in bits 15:0.
 
-- Value = 256 x log2(average power); 0 means the power was 0.  The largest
-  possible value is 12799
+- Value = 256 x log2(power): the average power of the row's blocks in the
+  first half, the largest power any of them had in the second.  0 means the
+  power was 0.  The largest possible value is 12799
+- A peak value is never below the average value of its bin.  A steady tone
+  reads the same in both; a burst in one of M blocks reads its full level in
+  the peak and 10 log10(M) dB less in the average
+- Bin order is the same in both halves
 - Bin 0 is the center frequency.  Bins 1 to N/2 - 1 are above it, bins N/2
   to N - 1 below it, so a display swaps the two halves
 - One step is 3.0103 / 256 = 0.0118 dB
@@ -112,47 +167,51 @@ Frame header fields:
 
 | Field | Value |
 |---|---|
-| `payload_bytes` | 2 x N |
+| `payload_bytes` | 4 x N |
 | `first_sample_index` | `sample_index` of the first sample of the row's first block |
 | `input_samples_per_frame` | 0: rows are started by a timer |
 | `payload_channels` | 1 (RX1) |
 | `DISCONTINUITY` | an input beat since the previous frame carried `discontinuity` |
-| `FRAMES_DROPPED` | a whole row period passed while one frame was waiting on the output |
+| `FRAMES_DROPPED` | a whole row period passed while one frame was waiting on the output: two row period ticks during one frame |
 
-## Size in the partition
+## Size
 
-Implemented against static build `39920693` on 2026-11-16, module build
-`39920693`.
+Version 1.1.0, synthesized on its own on 2026-11-19, before
+implementation:
 
 | Resource | Used | Partition | Share | `null-v1` |
 |---|---|---|---|---|
-| LUTs | 1464 | 14000 | 10.5 % | 573 |
-| Block RAM (36 kbit tiles) | 17.5 | 40 | 43.8 % | 0 |
+| LUTs | 2113 | 14000 | 15.1 % | 573 |
+| Block RAM (36 kbit tiles) | 27.5 | 40 | 68.8 % | 0 |
 | DSP blocks | 10 | 60 | 16.7 % | 0 |
 
-- Timing is met at 100 MHz.  The worst path of the whole design, 0.176 ns
-  of slack, is in the static part, not in the module
-- `pr_verify` passes against the static build
-- Block RAM: 6 tiles for the FFT memory, 7 for the power sums, 2 for the
-  output row, 2 for the twiddle table, half a tile for the log2 table
+- Block RAM: 12 tiles for the two data memories, 7 for the power sums, 2
+  for the peaks, 4 for the two output rows, 2 for the twiddle table, half a
+  tile for the log2 table
+- The partition budget is 70 % of each resource (STA-09); block RAM is
+  the one close to it
 - The size is set by the largest FFT.  A module limited to 1024 points would
   need about a quarter of the block RAM
-- Until 2026-11-15 (module build `41f8adad`) the twiddle table (2048 x 36
-  bits) was made of LUTs, and the module took 2192 LUTs and 15.5 tiles.
-  The table was read into two outputs joined in one assignment, a form the
-  synthesis tool does not take as a memory.  It is now read into one
-  36-bit register and becomes block RAM
+- Each ROM port must be read whole into one register.  Read into two
+  outputs joined in one assignment, the twiddle table was built from LUTs
+  (until module build `41f8adad`, 2192 LUTs).  With only the cosine half of
+  the window port connected, synthesis trimmed the other half and built
+  that port as a ROM of its own, one tile more
+
+Version 1.0.0 in the partition, against static build `39920693`: 1464
+LUTs, 17.5 tiles, 10 DSP blocks; timing met, `pr_verify` passed.
 
 ## Quiesce and self-test
 
 - `RUN` 1 -> 0 drops `s_axis_tready` at once.  A frame already on the output
-  is sent complete; a row still being computed is abandoned.  `IDLE` follows
-  within 25 cycles, or at the end of the frame
-- The self-test feeds 4096 values from an internal shift-register sequence
-  through the whole path at N = 4096 with no averaging, and folds the 1024
-  output words into the same 32-bit signature register as `null-v1`
-- Expected `SELFTEST_SIGNATURE` 0x110AD392; it takes about 57000 cycles,
-  0.57 ms
+  is sent complete; a row still being collected or computed is abandoned.
+  `IDLE` follows within 25 cycles, or at the end of the frame
+- The self-test feeds 8192 values from an internal shift-register sequence
+  through the whole path at N = 4096 with 2 FFTs per row, so the average and
+  the peak differ, and folds the 2048 output words into the same 32-bit
+  signature register as `null-v1`
+- Expected `SELFTEST_SIGNATURE` 0x2F31FBDD; it takes about 62000 cycles,
+  0.62 ms
 
 ## Verification
 
@@ -160,14 +219,14 @@ Implemented against static build `39920693` on 2026-11-16, module build
 
 | Check | Pass condition |
 |---|---|
-| model against floating point | a full-scale tone reads within 0.06 dB at every N; strong bins agree within 0.06 dB, bins near the rounding floor within 1.05 dB |
+| model against floating point | a full-scale tone reads within 0.06 dB at every N in the average and the peak; strong bins agree within 0.06 dB; bins near the rounding floor within 1.05 dB in the average and 2.26 dB in the peak; no peak below its average |
 | ROM | the committed `spectrum_v1_rom.v` equals what the model generates |
-| RTL against the model | every output word of 12 rows equal, over all five sizes, averages of 1 to 4, random output stalls and random gaps between input beats |
+| paced input | a beat every 8 cycles or more, which the engine always keeps up with: every output word of 12 rows equal to the model, average and peak, over all five sizes, 1 to 16 FFTs per row, random output stalls and random gaps; `SAMPLES_USED` counts every beat sent |
+| full-rate input | a beat every 1, 2 or 3 cycles, faster than the engine: the test bench logs the input offset of every block the module starts and checks each block takes consecutive beats; after the run the model recomputes each logged row from those blocks and every word must match.  Recorded: 53 % of the beats used at N = 1024 and a beat every 3 cycles |
 | frame header | sequence, first sample index, flags, payload length |
-| ignored input | beats sent during the FFT do not change the row |
 | quiesce | inside the FFT: idle, no frame, clean next run; inside a frame: frame completed |
 | stalled output | the next frame carries `FRAMES_DROPPED` and the counter moves |
-| invalid configuration | each register out of range gives `ERROR_CODE` 1 |
+| invalid configuration | each register out of range gives `ERROR_CODE` 1; `AVG_LOG2` 14 is out of range |
 | self-test | passes with the model's signature in under 10 ms |
 
 On the board, `make spectrum-test` (`tools/spectrum-test.py`) loads the
@@ -176,13 +235,14 @@ through the AD9363 digital loopback.  Nothing is transmitted.
 
 | Check | Pass condition |
 |---|---|
-| `N = <size>` | the switch ends in `ACTIVE`; the peak is in the bin of the tone; its level is within +1.0 and -2.5 dB of the DDS amplitude; it stands 40 dB above the median bin; 8 to 11 rows per second |
+| `N = <size>` | the switch ends in `ACTIVE`; the strongest bin, in the average and the peak, is the bin of the tone; its level is within +1.0 and -2.5 dB of the DDS amplitude; its peak within 0.2 dB of its average; it stands 40 dB above the median bin; no peak below its average; 8 to 11 rows per second |
 | `negative tone` | a tone below the center frequency peaks in the upper half of the bins |
 | `tone off` | no bin above -60 dBFS |
+| `static <size>`, `coverage <size>`, `gap-free <size>` | the static spectrum, see `static-spectrum.md` |
 | `restore` | `null-v1` is loaded again and `ACTIVE` |
 
-Run on 2026-11-15 at 30.72 MSPS, tone at 3.84 MHz and 0.25 of full scale
-(-12.04 dBFS):
+Version 1.0.0, run on 2026-11-15 at 30.72 MSPS, tone at 3.84 MHz and 0.25
+of full scale (-12.04 dBFS):
 
 | N | Peak bin | Level | Median bin | Rows/s | Switch |
 |---|---|---|---|---|---|

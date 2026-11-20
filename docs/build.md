@@ -86,6 +86,12 @@ inputs change:
   the block design or the shell RTL changes, and a module only when its own
   sources change.  A change to `null-v1` alone re-runs the implementation,
   which gives a new static build
+- ADI's project script keeps synthesized IP in a shared cache,
+  `third_party/adi-hdl/ipcache`.  Vivado keys our own RTL modules in the
+  block design (the shells, the CDC FIFO wrapper, the partition placeholder,
+  the static spectrum) by their parameters only, so `make bitstream`
+  removes their entries before each build and they are always synthesized
+  from their sources; ADI's IP still comes from the cache
 - `kernel` rebuilds when the defconfig, a patch in `sw/linux/patches/` or
   the `third_party/adi-linux` pin changes; a patch or pin change exports the
   source again and rebuilds everything

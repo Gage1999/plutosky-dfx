@@ -250,7 +250,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Errors | 404 for unknown paths, 405 for a wrong method, each with the common error body |
 | Later endpoints | captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
-| A different module | where `spectrum-v1` is installed: a switch from `null-v1`, the epoch and status of the new module, `SPEC_U16` rows at about 10 per second, an FFT size change to 4096, a size above the limit refused, and the switch back to `null-v1`.  Mock only: the fake's tone in bin N/8 at its exact value |
+| A different module | where `spectrum-v1` is installed: a switch from `null-v1`, the epoch and status of the new module, `SPEC_AVG_PEAK_U16` rows at about 10 per second with no peak below its average, an FFT size change to 4096, a size above the limit refused, and the switch back to `null-v1`.  Mock only: the fake's tone in bin N/8 at its exact value in both halves, and its burst in bin 3N/8 at its exact peak value |
 | Static spectrum | where the static design has one: identity and build ID against the booted static commit; `spectrum_epoch` event and type 2 rows at about 10 per second beside the module's frames; bad requests change nothing; an FFT size change, a stop, a start with parameters and a sample-rate change each end and start the right epochs; the module's stream is untouched by all of them |
 | Static spectrum through a switch | rows keep one epoch and a rising sequence across a module switch.  On the board none may be lost; the mock's switch is stretched to 400 ms, so it may lose two |
 | Static spectrum fails its self-test | mock only: state `FAILED` with the reason, requests refused with `wrong_state`, no rows, modules load and stream |
@@ -347,9 +347,10 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the mode list offers every installed profile and starts on the loaded one; no spectrum card for a module that sends none | UI-04 |
 | mock only: during a switch the page shows the switching state and its stage, with the mode controls off | UI-05 |
 | choosing Spectrum loads `spectrum-v1` and starts its stream; the header and the mode card name it | UI-04 |
-| the waterfall has one column per bin and gains rows; the line reports a peak; the pointer reads one bin | SPEC-02 |
-| mock only: the peak is the fake's tone at -12.0 dBFS and its frequency; the newest waterfall row is red there and not at the noise floor | |
-| mock only: the waterfall color range starts on the noise floor, -80 to -30 dBFS, and the floor is dark blue; with following off a typed range repaints the rows already shown and an unusable one is refused with a message; following again keeps the span | |
+| the waterfall has one column per bin and gains rows; the line reports the strongest bin's average and peak; the pointer reads both for one bin | SPEC-02 |
+| mock only: the strongest bin is the fake's tone at -12.0 dBFS in both, at its frequency; the newest waterfall row is red there and not at the noise floor | |
+| mock only: the waterfall starts on the peak, its color range on the peak's noise floor, -75 to -25 dBFS, and the floor is dark blue; with following off a typed range repaints the rows already shown and an unusable one is refused with a message; following again keeps the span | |
+| mock only: the average in the waterfall follows the average floor, -80 dBFS, and the peak can be chosen again; the pointer on the fake's burst reads -30 dBFS in the peak and 12 dB less in the average of 16 blocks | |
 | the FFT size is a list of real sizes; a chosen size is applied; the new epoch starts the waterfall again at the new width | UI-05 |
 | switching back restores the first module and the stream state, and the spectrum card goes away | |
 

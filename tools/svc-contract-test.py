@@ -75,17 +75,19 @@ WS_CLIENT_LIMIT = 4
 WS_FRAMES_PER_SECOND = 20
 PAYLOAD_FORMAT_TEST_U64 = 1
 NULL_V1_DEFAULTS = {"frame_period_us": 100000, "payload_words": 508}
-PAYLOAD_FORMAT_SPEC_U16 = 3
+PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5
 SPECTRUM_V1_DEFAULTS = {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000}
 SPECTRUM_VALUE_MAX = 12799
 # the fake's spectrum: a tone at a quarter of full scale in bin N/8, half its amplitude in each neighbor
 FAKE_TONE_VALUE = 10239
 FAKE_TONE_NEIGHBOR_VALUE = FAKE_TONE_VALUE - 512
+# and a burst at -30 dBFS in bin 3N/8 in one block of each row: the peak shows its full level
+FAKE_BURST_VALUE = 8712
 SPECTRUM_ROWS_PER_SECOND = (8.0, 11.0)
 SPECTRUM_STATES = {"RUNNING", "STOPPED", "FAILED"}
 SPECTRUM_COUNTERS = [
     "input_samples", "output_frames", "dropped_frames", "saturated_frames", "overruns", "dma_errors",
-    "framing_errors",
+    "framing_errors", "samples_used",
 ]
 # with --spawn: how much the service's memory may grow once a stalled client's queue is full
 # a quarter of what buffering the stalled client's frames would add: 20 frames/s of 64 KiB for the hold time
@@ -340,7 +342,7 @@ def check_status(checker, base, require_module):
     spectrum = body.get("spectrum") if isinstance(body.get("spectrum"), dict) else {}
     checker.check("status: spectrum state, epoch, parameters and counters",
                   spectrum.get("state") in SPECTRUM_STATES and is_int(spectrum.get("spectrum_epoch"))
-                  and spectrum.get("payload_format") == "SPEC_U16" and is_int(spectrum.get("frame_bytes"))
+                  and spectrum.get("payload_format") == "SPEC_AVG_PEAK_U16" and is_int(spectrum.get("frame_bytes"))
                   and set(spectrum.get("parameters", {})) == set(SPECTRUM_V1_DEFAULTS)
                   and (spectrum.get("error") is None or isinstance(spectrum.get("error"), str))
                   and all(is_int(spectrum.get("counters", {}).get(name)) and spectrum["counters"][name] >= 0
@@ -917,7 +919,7 @@ def check_mode(checker, base, timing_strict):
 
 
 def spectrum_problems(frames, epoch, size, synthetic, expected_type=WS_FRAME_TYPE_MODULE):
-    """Check WebSocket frame headers and SPEC_U16 payloads of N = size; returns a list of problems."""
+    """Check WebSocket frame headers and SPEC_AVG_PEAK_U16 payloads of N = size; returns a list of problems."""
     problems = []
     last_sequence = -1
     for header, payload in frames:
@@ -926,28 +928,35 @@ def spectrum_problems(frames, epoch, size, synthetic, expected_type=WS_FRAME_TYP
         label = f"frame {sequence}"
         if (version, header_bytes, frame_type) != (1, WS_HEADER.size, expected_type):
             problems.append(f"{label}: version, header size or type is {(version, header_bytes, frame_type)}")
-        if module_id != 3 or payload_format != PAYLOAD_FORMAT_SPEC_U16:
+        if module_id != 3 or payload_format != PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16:
             problems.append(f"{label}: module {module_id}, payload format {payload_format}")
         if stream_epoch != epoch:
             problems.append(f"{label}: epoch {stream_epoch}, expected {epoch}")
         if sequence <= last_sequence:
             problems.append(f"{label}: sequence did not go up from {last_sequence}")
         last_sequence = sequence
-        if payload_bytes != len(payload) or payload_bytes != 2 * size:
-            problems.append(f"{label}: payload_bytes {payload_bytes}, message carries {len(payload)}, expected {2 * size}")
+        if payload_bytes != len(payload) or payload_bytes != 4 * size:
+            problems.append(f"{label}: payload_bytes {payload_bytes}, message carries {len(payload)}, expected {4 * size}")
             continue
-        row = struct.unpack(f"<{size}H", payload)
-        if max(row) > SPECTRUM_VALUE_MAX:
-            problems.append(f"{label}: value {max(row)} is above the format's largest")
+        values = struct.unpack(f"<{2 * size}H", payload)
+        average, peak = values[:size], values[size:]
+        if max(values) > SPECTRUM_VALUE_MAX:
+            problems.append(f"{label}: value {max(values)} is above the format's largest")
+        if any(peak[k] < average[k] for k in range(size)):
+            problems.append(f"{label}: a peak value is below its average")
         if synthetic:
-            tone = size // 8
-            peak = max(range(size), key=row.__getitem__)
-            if peak != tone or row[tone] != FAKE_TONE_VALUE:
-                problems.append(f"{label}: peak {row[peak]} in bin {peak}, expected {FAKE_TONE_VALUE} in bin {tone}")
-            if row[tone - 1] != FAKE_TONE_NEIGHBOR_VALUE or row[tone + 1] != FAKE_TONE_NEIGHBOR_VALUE:
-                problems.append(f"{label}: the tone's neighbors read {row[tone - 1]} and {row[tone + 1]}")
-            if sorted(row)[size // 2] >= FAKE_TONE_VALUE - 40 * 85:
-                problems.append(f"{label}: the median bin is less than 40 dB under the tone")
+            tone, burst = size // 8, 3 * size // 8
+            for name, part in (("average", average), ("peak", peak)):
+                strongest = max(range(size), key=part.__getitem__)
+                if strongest != tone or part[tone] != FAKE_TONE_VALUE:
+                    problems.append(f"{label} {name}: strongest {part[strongest]} in bin {strongest}, "
+                                    f"expected {FAKE_TONE_VALUE} in bin {tone}")
+                if part[tone - 1] != FAKE_TONE_NEIGHBOR_VALUE or part[tone + 1] != FAKE_TONE_NEIGHBOR_VALUE:
+                    problems.append(f"{label} {name}: the tone's neighbors read {part[tone - 1]} and {part[tone + 1]}")
+                if sorted(part)[size // 2] >= FAKE_TONE_VALUE - 40 * 85:
+                    problems.append(f"{label} {name}: the median bin is less than 40 dB under the tone")
+            if peak[burst] != FAKE_BURST_VALUE:
+                problems.append(f"{label}: the burst's peak reads {peak[burst]}, expected {FAKE_BURST_VALUE}")
     return problems[:6]
 
 
@@ -979,14 +988,14 @@ def check_spectrum(checker, base, synthetic):
         checker.check("spectrum: the switch ends ok and the new epoch describes spectrum-v1 rows",
                       stages == SWITCH_STAGES and isinstance(final, dict) and final.get("outcome") == "ok"
                       and len(epochs) == 1 and event.get("profile") == "spectrum-v1" and event.get("module_id") == 3
-                      and event.get("payload_format") == "SPEC_U16" and event.get("frame_bytes") == 32 + 2 * size
+                      and event.get("payload_format") == "SPEC_AVG_PEAK_U16" and event.get("frame_bytes") == 32 + 4 * size
                       and event.get("input_samples_per_frame") == 0
                       and event.get("parameters") == SPECTRUM_V1_DEFAULTS, f"stages {stages}, final {final}, epochs {epochs}")
         after = wait_settled(base)
         module = after.get("module") or {}
         checker.check("status after the switch: spectrum-v1 verified with its default parameters, no error",
                       after.get("dfx", {}).get("state") == "ACTIVE" and module.get("profile") == "spectrum-v1"
-                      and module.get("module_id") == 3 and module.get("frame_bytes") == 32 + 2 * size
+                      and module.get("module_id") == 3 and module.get("frame_bytes") == 32 + 4 * size
                       and module.get("parameters") == SPECTRUM_V1_DEFAULTS
                       and after["dfx"].get("last_error") == before["dfx"].get("last_error")
                       and after["counters"]["switch_failures"] == before["counters"]["switch_failures"],
@@ -998,8 +1007,8 @@ def check_spectrum(checker, base, synthetic):
         frames = client.frames(seconds=window, epoch=epoch)
         rate = len(frames) / (time.monotonic() - began)
         problems = spectrum_problems(frames, epoch, size, synthetic)
-        checker.check("ws: SPEC_U16 rows of 1024 bins arrive at about 10 per second"
-                      + (", with the fake's tone in bin N/8" if synthetic else ""),
+        checker.check("ws: SPEC_AVG_PEAK_U16 rows of 1024 bins arrive at about 10 per second"
+                      + (", with the fake's tone in bin N/8 and burst in 3N/8" if synthetic else ""),
                       SPECTRUM_ROWS_PER_SECOND[0] <= rate <= SPECTRUM_ROWS_PER_SECOND[1] and not problems,
                       f"{rate:.1f} rows/s; " + "; ".join(problems))
 
@@ -1014,7 +1023,7 @@ def check_spectrum(checker, base, synthetic):
         checker.check("spectrum: a new FFT size starts an epoch with the larger frame",
                       status == 200 and isinstance(reply, dict) and reply.get("parameters") == changed
                       and event.get("stream_epoch") == epoch + 1 and event.get("parameters") == changed
-                      and event.get("frame_bytes") == 32 + 2 * 4096, f"got {status} {reply} then {event}")
+                      and event.get("frame_bytes") == 32 + 4 * 4096, f"got {status} {reply} then {event}")
         frames = client.frames(count=5, epoch=epoch + 1)
         problems = spectrum_problems(frames, epoch + 1, 4096, synthetic)
         checker.check("ws: rows of 4096 bins arrive after the change", len(frames) == 5 and not problems,
@@ -1076,7 +1085,7 @@ def check_static_spectrum(checker, base, synthetic):
                          status == 200 and spectrum.get("state") == "RUNNING" and spectrum.get("module_id") == 3
                          and spectrum.get("build_id") == body.get("firmware", {}).get("static_commit", "")[:8]
                          and spectrum.get("parameters") == SPECTRUM_V1_DEFAULTS and spectrum.get("error") is None
-                         and spectrum.get("frame_bytes") == 32 + 2 * size, f"got {status} {spectrum}"):
+                         and spectrum.get("frame_bytes") == 32 + 4 * size, f"got {status} {spectrum}"):
         return
     epoch = spectrum["spectrum_epoch"]
     check_static_spectrum_errors(checker, base)
@@ -1098,7 +1107,7 @@ def check_static_spectrum(checker, base, synthetic):
         checker.check("ws: hello carries the spectrum, and a spectrum_epoch event describes its stream",
                       hello.get("status", {}).get("spectrum", {}).get("spectrum_epoch") == epoch
                       and event.get("spectrum_epoch") == epoch and event.get("module_id") == 3
-                      and event.get("payload_format") == "SPEC_U16" and event.get("frame_bytes") == 32 + 2 * size
+                      and event.get("payload_format") == "SPEC_AVG_PEAK_U16" and event.get("frame_bytes") == 32 + 4 * size
                       and event.get("sample_rate_sps") == radio.get("sample_rate_sps")
                       and event.get("center_frequency_hz") == radio.get("center_frequency_hz")
                       and event.get("parameters") == SPECTRUM_V1_DEFAULTS, f"got {event}")
@@ -1108,8 +1117,8 @@ def check_static_spectrum(checker, base, synthetic):
         rows = client.frames(seconds=window, epoch=epoch, frame_type=WS_FRAME_TYPE_SPECTRUM)
         rate = len(rows) / (time.monotonic() - began)
         problems = spectrum_problems(rows, epoch, size, synthetic, WS_FRAME_TYPE_SPECTRUM)
-        checker.check("ws: frames of type 2 carry SPEC_U16 rows of 1024 bins at about 10 per second"
-                      + (", with the fake's tone in bin N/8" if synthetic else ""),
+        checker.check("ws: frames of type 2 carry SPEC_AVG_PEAK_U16 rows of 1024 bins at about 10 per second"
+                      + (", with the fake's tone in bin N/8 and burst in 3N/8" if synthetic else ""),
                       SPECTRUM_ROWS_PER_SECOND[0] <= rate <= SPECTRUM_ROWS_PER_SECOND[1] and not problems,
                       f"{rate:.1f} rows/s; " + "; ".join(problems))
         module_epoch = get_status(base)["dfx"]["stream_epoch"]
@@ -1128,7 +1137,7 @@ def check_static_spectrum(checker, base, synthetic):
                       status == 200 and spectrum.get("parameters") == changed and spectrum.get("spectrum_epoch") == epoch + 1
                       and end.get("spectrum_epoch") == epoch and end.get("reason") == "parameter_change"
                       and event.get("spectrum_epoch") == epoch + 1 and event.get("parameters") == changed
-                      and event.get("frame_bytes") == 32 + 2 * 4096
+                      and event.get("frame_bytes") == 32 + 4 * 4096
                       and get_status(base)["dfx"]["stream_epoch"] == module_epoch,
                       f"got {status} {spectrum}, {end} then {event}")
         epoch += 1
@@ -1182,7 +1191,8 @@ def check_static_spectrum(checker, base, synthetic):
         late = max((b[0][7] - a[0][7] for a, b in zip(rows, rows[1:])), default=0)
         spectrum = after.get("spectrum") or {}
         print(f"note  static spectrum through a switch: {len(rows)} rows in {elapsed:.1f} s, {lost} lost, "
-              f"largest step in sequence {late}")
+              f"largest step in sequence {late}, reply {status}, module epoch {module_epoch} then "
+              f"{after.get('dfx', {}).get('stream_epoch')}, spectrum epoch {epoch} then {spectrum.get('spectrum_epoch')}")
         checker.check("static spectrum: rows keep arriving through a module switch, in one epoch"
                       + ("" if synthetic else ", none lost"),
                       status == 202 and after.get("dfx", {}).get("state") == "ACTIVE"
@@ -1241,7 +1251,7 @@ def check_profiles(checker, base, status_body):
     checker.check("profiles: null-v1 is listed, as the rollback target", "null-v1" in names, f"got {names}")
     schema = body.get("spectrum") if isinstance(body.get("spectrum"), dict) else {}
     checker.check("profiles: the static spectrum's title, payload format and parameter schema",
-                  isinstance(schema.get("title"), str) and schema.get("payload_format") == "SPEC_U16"
+                  isinstance(schema.get("title"), str) and schema.get("payload_format") == "SPEC_AVG_PEAK_U16"
                   and {parameter.get("name"): parameter.get("default") for parameter in schema.get("parameters", [])}
                   == SPECTRUM_V1_DEFAULTS
                   and all(parameter.get("type") == "integer" and parameter["min"] <= parameter["default"] <= parameter["max"]

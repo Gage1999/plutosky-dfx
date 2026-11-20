@@ -1,5 +1,5 @@
 /*
- * Common control block shared by every reconfigurable module (RM ABI 1.0)
+ * Common control block shared by every reconfigurable module (RM ABI 1.x)
  * AXI4-Lite slave for the 64 KiB RM window: owns the common registers at
  * 0x000 to 0x0FF and hands 0x100 to 0xFFF to the module's extension
  */
@@ -10,7 +10,8 @@ module rm_ctrl #(
   parameter [15:0] MODULE_ID = 16'h0000,
   parameter [23:0] MODULE_VERSION = 24'h000000,
   parameter [31:0] BUILD_ID = 32'h00000000,
-  parameter [31:0] CAPABILITIES = 32'h00000000
+  parameter [31:0] CAPABILITIES = 32'h00000000,
+  parameter [ 7:0] ABI_MINOR = 8'd0
 ) (
   input             clk,
   input             resetn,
@@ -58,7 +59,7 @@ module rm_ctrl #(
 );
 
   localparam [31:0] MAGIC = 32'h594B5350;
-  localparam [31:0] ABI_VERSION = 32'h00000100;
+  localparam [31:0] ABI_VERSION = {16'h0000, 8'd1, ABI_MINOR};
 
   localparam [5:0] REG_MAGIC = 6'h00;
   localparam [5:0] REG_ABI_VERSION = 6'h01;

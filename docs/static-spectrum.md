@@ -3,11 +3,14 @@
 The spectrum as part of the static design: always running, beside whatever
 module the partition holds.
 
-Status: simulated (`make sim`), implemented with timing met and on the
-board since 2026-11-16, static build `39920693`.  The service proves it at
-start and streams its rows beside the loaded module's frames; the API is in
-`api.md`.  The UI does not show it yet: the spectrum the user sees is still
-the module `spectrum-v1`, loaded into the partition.
+Status: with `spectrum_v1` 1.0.0, implemented with timing met and on the
+board since 2026-11-16, static build `39920693`.  With `spectrum_v1` 1.1.0
+(average and peak, two data memories, one butterfly per cycle): simulated
+(`make sim`); the static build and the board run are pending.  The service
+proves it at start and streams its rows beside the loaded module's frames;
+the API, version 1.2, is in `api.md`.  The UI does not show it yet: the
+spectrum the user sees is still the module `spectrum-v1`, loaded into the
+partition.
 
 ## Why
 
@@ -85,7 +88,7 @@ Additions to the maps in `static-shell.md`, in
   alone, HP1 and HP2 the IIO paths'
 - Frame memory: a second reserved region of 1 MiB below the existing one,
   at 0x2FE00000: 16 frames of 65536 bytes.  The largest spectrum frame is
-  8224 bytes
+  16416 bytes
 - Device tree: the nodes are in the base tree, not in an overlay, since
   the logic is always present
 - The shell and module interrupts of the fixed slot are not connected: the
@@ -106,7 +109,9 @@ The service drives the static spectrum with the register sequences of
 - The spectrum is not part of a mode switch: no stage of a switch stops it
 - The hardware thread is busy for about 90 ms during a partial load.  Two
   DMA transfers are queued ahead, and rows come every 100 ms by default, so
-  no row is lost; one may arrive late
+  no row is lost; one may arrive late.  With a row period under about 45 ms
+  the two queued transfers last less than the load, and a row can be lost.
+  The browser takes at most 20 rows per second (50 ms) anyway
 - A failed self-test at start is reported in the status and the spectrum
   stays off; modules still work
 
@@ -115,9 +120,32 @@ status reply, `PUT /api/v1/spectrum`, binary frame type 2 and the
 `spectrum_epoch` and `spectrum_end` events.  The service side is in
 `device-service.md`, "Static spectrum".
 
+## How much of the signal it sees
+
+The collector fills one data memory while the engine transforms the other,
+so the share of samples used is set by the engine's cycle count once the
+rows follow each other: 52.3 % at N = 1024 and 30.72 MSPS, and every sample
+at 14 MSPS and below for every N.  The table and the formula are in
+`spectrum-v1.md`, "How much of the signal a row sees".  The service reports
+the count as `spectrum.counters.samples_used`, so the share is measured:
+
+    samples_used / input_samples, both differences over the same time
+
+`make spectrum-test` measures it on the board:
+
+| Check | Pass condition |
+|---|---|
+| `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with enough FFTs per row that rows are longer than 100 ms: the share used is within 2 percentage points of the formula |
+| `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, rows longer than 100 ms: at least 99.9 % used |
+
 ## Size and timing
 
-Whole design with `null-v1` in the partition, static build `39920693`:
+With `spectrum_v1` 1.1.0 the spectrum alone synthesizes to 2113 LUTs, 27.5
+block RAM tiles and 10 DSP blocks; 1.0.0 took 1464 LUTs and 17.5 tiles once
+implemented.  Whole-design numbers for 1.1.0 are pending the static build.
+
+Whole design with `null-v1` in the partition, static build `39920693`,
+`spectrum_v1` 1.0.0:
 
 | Resource | Before | With the static spectrum | Added | Device |
 |---|---|---|---|---|
@@ -173,7 +201,7 @@ On the board, static build `39920693`, 2026-11-16, by hand with `devmem`:
 | spectrum shell `MAGIC`, `VERSION` | 0x4C485350, 0x00000100 |
 | read of the spectrum window while in reset | 0xFFFFFFFF at once, no hang |
 | after release: `MODULE_ID`, `BUILD_ID` | 3, 0x39920693 |
-| self-test | passes, signature 0x110AD392 |
+| self-test | passes, signature 0x110AD392 (1.0.0) |
 | spectrum gate open onto the idle module | its dropped-beat counter runs: samples arrive |
 | spectrum DMA identification register | 0x444D4143 |
 
@@ -201,4 +229,6 @@ working tree deployed by `make deploy`:
 | Spectrum logic | `spectrum_v1` reused whole | a slimmer core: about 500 LUTs smaller, with a second register layout, no self-test, and new service code |
 | Shell for the fixed slot | a second whole `shell_top` | a few gates added to the first shell: smaller, but a reset of the spectrum could then hang the bus or leave the DMA inside a frame |
 | Output path | its own DMA on HP3 | rows merged into the decoder's DMA: no second DMA, but a busy decoder delays rows |
+| Share of the signal used | two data memories and one butterfly per cycle in the same core: about half at 30.72 MSPS, all at 14 MSPS and below | a streaming FFT taking a sample every cycle: all at every rate, a new core |
+| Average and peak | both in every row | one chosen by a setting: half the row size, no peak memory |
 | `spectrum-v1` as a module | kept for tests | removed |

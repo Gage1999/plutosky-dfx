@@ -24,8 +24,8 @@
     "spectrum_v1": {
       "name": "spectrum-v1",
       "module_id": 3,
-      "module_version": "1.0.0",
-      "rm_abi": "1.0",
+      "module_version": "1.1.0",
+      "rm_abi": "1.1",
       "build_id": "89abcdef",
       "clean": true,
       "partial": "rm/spectrum_v1/spectrum_v1_partial.bit.bin",

@@ -3,10 +3,13 @@
 
 Loads spectrum-v1 through the device service at every FFT size, with the
 TX1 DDS tone fed back through the AD9363 digital loopback, and reads the
-rows from the WebSocket. Checks the peak bin, its level, the floor around
-it and the row rate, then a tone below the center frequency and no tone.
+rows from the WebSocket. Checks the strongest bin, its level in the average
+and the peak, the floor around it and the row rate, then a tone below the
+center frequency and no tone.
 Then sets the static spectrum to every FFT size and checks its rows for the
-same tone, where the booted static design has one.
+same tone, where the booted static design has one, and measures the share
+of samples it uses against the share its cycle counts predict, at the
+radio's sample rate and at one where it must use every sample.
 The loopback is digital, so nothing is transmitted.
 Ends with null-v1 loaded, the static spectrum running with its defaults and
 the radio test settings put back.
@@ -24,7 +27,7 @@ from pathlib import Path
 TOOLS = Path(__file__).resolve().parent
 PROFILE = "spectrum-v1"
 MODULE_ID = 3
-PAYLOAD_FORMAT_SPEC_U16 = 3
+PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5
 FFT_LOG2_RANGE = range(8, 13)
 AVG_LOG2 = 4
 TONE_SCALE = 0.25
@@ -37,6 +40,20 @@ LEVEL_TOLERANCE_DB = (-2.5, 1.0)
 MIN_PEAK_ABOVE_MEDIAN_DB = 40.0
 ROWS_PER_SECOND = (8.0, 11.0)
 MEASURE_SECONDS = 2.0
+# a steady tone has the same power in every block, so its peak reads its average
+TONE_PEAK_OVER_AVERAGE_DB = 0.2
+CLOCK_HZ = 100_000_000
+# drains after each FFT stage and after the power pass, and the cycle that finds the next block
+DRAIN_CYCLES = 21
+# (log2 N, log2 of FFTs per row): enough FFTs that a row takes longer than its 100 ms period at 30.72 MSPS,
+# so the engine never waits for a row to start and the share used is set by its cycle count alone
+COVERAGE_CASES = [(8, 13), (10, 11), (12, 9)]
+COVERAGE_TOLERANCE = 0.02
+COVERAGE_SECONDS = 3.0
+# every N must use every sample at this rate: collecting a block takes longer than transforming one
+GAP_FREE_SAMPLE_RATE = 7680000
+GAP_FREE_CASES = [(10, 10), (12, 8)]
+GAP_FREE_MIN = 0.999
 
 
 def load(name):
@@ -80,7 +97,7 @@ def switch(base, parameters):
 
 
 def read_rows(base, size, static=False):
-    """Collect rows for MEASURE_SECONDS; returns (list of bin tuples, rows per second, problems).
+    """Collect rows for MEASURE_SECONDS; returns (list of (average, peak) bin tuples, rows per second, problems).
 
     The rows are the loaded module's, or with static those of the static spectrum.
     """
@@ -99,33 +116,67 @@ def read_rows(base, size, static=False):
     problems, rows = [], []
     for header, payload in frames:
         module_id, payload_format, payload_bytes = header[4], header[5], header[9]
-        if (module_id, payload_format) != (MODULE_ID, PAYLOAD_FORMAT_SPEC_U16):
+        if (module_id, payload_format) != (MODULE_ID, PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16):
             problems.append(f"frame from module {module_id}, payload format {payload_format}")
-        elif payload_bytes != 2 * size or len(payload) != 2 * size:
-            problems.append(f"payload of {len(payload)} bytes, expected {2 * size}")
+        elif payload_bytes != 4 * size or len(payload) != 4 * size:
+            problems.append(f"payload of {len(payload)} bytes, expected {4 * size}")
         else:
-            rows.append(struct.unpack(f"<{size}H", payload))
+            values = struct.unpack(f"<{2 * size}H", payload)
+            rows.append((values[:size], values[size:]))
     if not rows:
         problems.append("no spectrum rows arrived")
     return rows, len(frames) / elapsed, problems[:3]
 
 
 def tone_problems(rows, size, tone_hz, sample_rate):
-    """Check the last row for the tone; returns (problems, detail)."""
-    row = rows[-1]
+    """Check the last row's average and peak for the tone; returns (problems, detail)."""
+    average, peak = rows[-1]
     expected_bin = round(tone_hz * size / sample_rate) % size
-    peak_bin = max(range(size), key=row.__getitem__)
-    level = dbfs(row[peak_bin])
+    strongest = max(range(size), key=average.__getitem__)
+    level = dbfs(average[strongest])
+    peak_level = dbfs(peak[strongest])
     expected_level = 20 * math.log10(TONE_SCALE * (ADC_FULL_SCALE + 1) / ADC_FULL_SCALE)
-    median = dbfs(sorted(row)[size // 2])
+    median = dbfs(sorted(average)[size // 2])
     problems = []
-    if peak_bin != expected_bin:
-        problems.append(f"peak in bin {peak_bin}, expected {expected_bin}")
+    if strongest != expected_bin or max(range(size), key=peak.__getitem__) != expected_bin:
+        problems.append(f"strongest bin {strongest}, expected {expected_bin}")
     if not LEVEL_TOLERANCE_DB[0] <= level - expected_level <= LEVEL_TOLERANCE_DB[1]:
-        problems.append(f"peak at {level:.1f} dBFS, expected {expected_level:.1f}")
+        problems.append(f"tone at {level:.1f} dBFS, expected {expected_level:.1f}")
+    if abs(peak_level - level) > TONE_PEAK_OVER_AVERAGE_DB:
+        problems.append(f"the tone's peak reads {peak_level:.2f} dBFS against an average of {level:.2f}")
     if level - median < MIN_PEAK_ABOVE_MEDIAN_DB:
-        problems.append(f"peak only {level - median:.1f} dB above the median bin")
-    return problems, f"bin {peak_bin}, {level:.2f} dBFS, median bin {median:.1f} dBFS"
+        problems.append(f"tone only {level - median:.1f} dB above the median bin")
+    if any(high < low for row_average, row_peak in rows for low, high in zip(row_average, row_peak)):
+        problems.append("a peak value is below its average")
+    return problems, f"bin {strongest}, {level:.2f} dBFS, peak {peak_level:.2f} dBFS, median bin {median:.1f} dBFS"
+
+
+def engine_cycles(fft_log2):
+    """Clock cycles the spectrum's engine spends on one block: FFT stages and power pass with their drains."""
+    size = 1 << fft_log2
+    return 1 + fft_log2 * (size // 2 + DRAIN_CYCLES) + size + DRAIN_CYCLES
+
+
+def predicted_coverage(fft_log2, sample_rate):
+    """Share of samples the spectrum uses when its rows follow each other: collect time over engine time."""
+    collect_cycles = (1 << fft_log2) * CLOCK_HZ / sample_rate
+    return min(1.0, collect_cycles / engine_cycles(fft_log2))
+
+
+def measure_coverage(base, fft_log2, avg_log2):
+    """Run the static spectrum with these parameters; returns (samples used / samples in, problems)."""
+    status, spectrum, error = service.put_spectrum(
+        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_log2": avg_log2}})
+    if status != 200 or spectrum.get("state") != "RUNNING":
+        return None, [f"spectrum request answered {status} {error or spectrum}"]
+    time.sleep(0.5)
+    first = service.get_status(base).get("spectrum", {}).get("counters", {})
+    time.sleep(COVERAGE_SECONDS)
+    second = service.get_status(base).get("spectrum", {}).get("counters", {})
+    samples_in = second.get("input_samples", 0) - first.get("input_samples", 0)
+    if samples_in <= 0:
+        return None, ["no input samples counted"]
+    return (second.get("samples_used", 0) - first.get("samples_used", 0)) / samples_in, []
 
 
 def main():
@@ -189,7 +240,7 @@ def main():
                 time.sleep(0.3)
                 rows, _, problems = read_rows(base, size)
                 if rows:
-                    highest = dbfs(max(rows[-1]))
+                    highest = dbfs(max(max(rows[-1][0]), max(rows[-1][1])))
                     if highest > -60:
                         problems.append(f"highest bin at {highest:.1f} dBFS with the tone off")
                     record("tone off", problems, f"highest bin {highest:.1f} dBFS")
@@ -217,6 +268,33 @@ def main():
                         if not ROWS_PER_SECOND[0] <= rate <= ROWS_PER_SECOND[1]:
                             problems.append(f"{rate:.1f} rows per second")
                     record(f"static {size}", problems, f"{detail}, {rate:.1f} rows/s")
+
+                for fft_log2, avg_log2 in COVERAGE_CASES:
+                    size = 1 << fft_log2
+                    coverage, problems = measure_coverage(base, fft_log2, avg_log2)
+                    predicted = predicted_coverage(fft_log2, sample_rate)
+                    if coverage is not None and abs(coverage - predicted) > COVERAGE_TOLERANCE:
+                        problems.append(f"used {coverage:.1%} of the samples, predicted {predicted:.1%}")
+                    record(f"coverage {size}", problems, "" if coverage is None else
+                           f"{coverage:.1%} of {sample_rate} sps used, predicted {predicted:.1%}, "
+                           f"{1 << avg_log2} FFTs per row")
+
+                radio = service.get_status(base).get("radio", {})
+                status, reply = service.put_radio(base, {"sample_rate_sps": GAP_FREE_SAMPLE_RATE})
+                if status != 200:
+                    record("gap-free", [f"radio request answered {status} {reply}"])
+                else:
+                    try:
+                        for fft_log2, avg_log2 in GAP_FREE_CASES:
+                            size = 1 << fft_log2
+                            coverage, problems = measure_coverage(base, fft_log2, avg_log2)
+                            if coverage is not None and coverage < GAP_FREE_MIN:
+                                problems.append(f"used {coverage:.2%} of the samples, expected every one")
+                            record(f"gap-free {size}", problems, "" if coverage is None else
+                                   f"{coverage:.2%} of {GAP_FREE_SAMPLE_RATE} sps used, {1 << avg_log2} FFTs per row")
+                    finally:
+                        service.put_radio(base, {"sample_rate_sps": radio.get("sample_rate_sps", sample_rate),
+                                                 "rf_bandwidth_hz": radio.get("rf_bandwidth_hz")})
         finally:
             service.put_spectrum(base, {"run": True, "parameters": service.SPECTRUM_V1_DEFAULTS})
             for channel in smoke.DDS_TONE_CHANNELS:

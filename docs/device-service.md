@@ -96,19 +96,24 @@ and `TEST_U64` payload the real module emits, so one test checks payloads on
 both.  It skips frames when they are not collected, as the module does.
 
 With `spectrum-v1` loaded the fake has the module's three registers, their
-reset values and ranges, and `FRAME_BYTES` = 32 + 2 x N.  Its `SPEC_U16`
-rows are made up, not computed from samples:
+reset values and ranges, and `FRAME_BYTES` = 32 + 4 x N.  Its
+`SPEC_AVG_PEAK_U16` rows are made up, not computed from samples:
 
 | Part | Shape |
 |---|---|
 | Noise floor | -80 dBFS per bin at N = 1024, 3 dB lower for each doubling of N; the bin-to-bin spread is 4.3 dB with no averaging and shrinks with the square root of the average count |
 | Tone | bin N/8 (one eighth of the sample rate above the center) at -12.04 dBFS, value 10239, with both neighbors 6.02 dB lower as under a Hann window.  Same place and level as the tone of `make spectrum-test` |
 | Hump | peak -40 dBFS, 30 dB down at N/64 bins from its center; the center moves between -5/16 and -3/16 of the sample rate and back every 20 s, so a waterfall shows movement |
+| Peak of the noise | above the average floor by 10 log10 of the harmonic number of the block count, what the largest of that many noise powers comes to on average: 5.3 dB at 16 blocks; never below the average of its bin |
+| Burst | bin 3N/8, as if present in one block of each row: -30 dBFS, value 8712, in the peak, and 3.01 dB lower per doubling of the block count in the average |
 
 - The tone and its neighbors carry no noise, so a test can compare them
   exactly
 - Rows come every `row_period_us`, or slower when the blocks of one row take
-  longer, with the block time of the real module
+  longer, with the block time of the real module: the longer of collecting
+  a block and transforming one
+- The static spectrum's `samples_used` is the rows sent times N times the
+  block count
 - The radio settings do not move the signals: they sit at fixed fractions of
   the sample rate
 

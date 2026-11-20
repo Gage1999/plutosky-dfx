@@ -10,7 +10,7 @@ import { countFrame, resetFrames } from './frames';
 import { modeView } from './mode';
 import { radioView } from './radio';
 import { connectSocket } from './socket';
-import { addSpectrumRow, PAYLOAD_FORMAT_SPEC_U16, resetSpectrum, spectrumView } from './spectrum';
+import { addSpectrumRow, PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
 import type { Link } from './state';
 import { countersView, systemView } from './status';
@@ -149,7 +149,7 @@ function start(): void {
   connectSocket({
     onEvent: handleEvent,
     onFrame(header, payload) {
-      if (countFrame(header, payload) && header.payloadFormat === PAYLOAD_FORMAT_SPEC_U16) addSpectrumRow(payload);
+      if (countFrame(header, payload) && header.payloadFormat === PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16) addSpectrumRow(payload);
       changed();
     },
     onClose() {

@@ -8,6 +8,7 @@
   --line: #d9dde3;
   --accent: #1f6feb;
   --accent-text: #ffffff;
+  --peak: #c2410c;
   --ok: #1a7f37;
   --warn: #9a6700;
   --error: #c62828;
@@ -26,6 +27,7 @@
     --line: #343b46;
     --accent: #4c8dff;
     --accent-text: #0b0e13;
+    --peak: #f0883e;
     --ok: #4cc26a;
     --warn: #d9a43a;
     --error: #ff7b72;

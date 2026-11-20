@@ -39,7 +39,7 @@ sim-null_v1:
 	grep -qx PASS $(SIM_BUILD)/null_v1_tb.log
 
 # the model checks itself against floating point, the committed ROM against the model,
-# and then supplies the vectors the test bench compares bit for bit
+# supplies the vectors the test bench compares bit for bit, and checks the full-rate rows it logged
 sim-spectrum_v1:
 	mkdir -p $(SIM_BUILD)/spectrum_v1
 	$(SPECTRUM_MODEL) --check --write-rom $(SIM_BUILD)/spectrum_v1/rom.v --vectors $(SIM_BUILD)/spectrum_v1
@@ -48,6 +48,7 @@ sim-spectrum_v1:
 		spectrum_v1/tb/spectrum_v1_tb.sv common/tb/axil_master_bfm.sv $(SPECTRUM_V1)
 	cd $(SIM_BUILD)/spectrum_v1 && vvp -n ../spectrum_v1_tb.vvp | tee ../spectrum_v1_tb.log
 	grep -qx PASS $(SIM_BUILD)/spectrum_v1_tb.log
+	$(SPECTRUM_MODEL) --check-run $(SIM_BUILD)/spectrum_v1
 
 sim-shell:
 	mkdir -p $(SIM_BUILD)

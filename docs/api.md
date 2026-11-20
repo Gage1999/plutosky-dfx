@@ -10,6 +10,11 @@ capture endpoints answer 501 `not_implemented`.
 Version 1.1 (2026-11-16) added the static spectrum: the `spectrum` object,
 `PUT /api/v1/spectrum`, binary frame type 2 and the `spectrum_epoch` and
 `spectrum_end` events.  Nothing of 1.0 was removed or renamed.
+Version 1.2 (2026-11-19) added `spectrum.counters.samples_used`.  With it
+came `spectrum-v1` 1.1.0, whose rows carry the average and the peak of each
+bin as payload format `SPEC_AVG_PEAK_U16` and whose `avg_log2` goes to 13;
+the API passes payloads and parameter schemas through, so only their values
+changed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -69,7 +74,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.1",
+  "api": "1.2",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -140,11 +145,11 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "state": "RUNNING",
     "spectrum_epoch": 1,
     "module_id": 3,
-    "version": "1.0.0",
-    "rm_abi": "1.0",
+    "version": "1.1.0",
+    "rm_abi": "1.1",
     "build_id": "39920693",
-    "payload_format": "SPEC_U16",
-    "frame_bytes": 2080,
+    "payload_format": "SPEC_AVG_PEAK_U16",
+    "frame_bytes": 4128,
     "parameters": {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000},
     "error": null,
     "counters": {
@@ -154,7 +159,8 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
       "saturated_frames": 0,
       "overruns": 0,
       "dma_errors": 0,
-      "framing_errors": 0
+      "framing_errors": 0,
+      "samples_used": 0
     }
   }
 }
@@ -190,7 +196,8 @@ Field notes:
 | `spectrum.module_id`, `version`, `rm_abi`, `build_id` | read from the spectrum's identity registers; `null` when it did not answer |
 | `spectrum.frame_bytes` | frame size of the running or last stream; 0 before the first |
 | `spectrum.error` | `null`, or why the state is `FAILED`, or why the last start or run ended |
-| `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path; the first four restart at each spectrum epoch |
+| `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path, and `samples_used`; the first four and `samples_used` restart at each spectrum epoch |
+| `spectrum.counters.samples_used` | spectrum `SAMPLES_USED`: samples that went into an FFT.  Its difference over a time divided by that of `input_samples` is the share of the signal the spectrum saw (`spectrum-v1.md`) |
 
 Counters:
 
@@ -528,7 +535,7 @@ subset of the names in `spectrum.parameters` of the profile list.
 Reply, 200: the `spectrum` object of the status reply, after the change.
 
 ```json
-{"spectrum": {"state": "RUNNING", "spectrum_epoch": 2, "frame_bytes": 8224}}
+{"spectrum": {"state": "RUNNING", "spectrum_epoch": 2, "frame_bytes": 16416}}
 ```
 
 The example is cut short: the reply carries every field.
@@ -623,8 +630,8 @@ Every event has a `type`.
   "type": "spectrum_epoch",
   "spectrum_epoch": 2,
   "module_id": 3,
-  "payload_format": "SPEC_U16",
-  "frame_bytes": 8224,
+  "payload_format": "SPEC_AVG_PEAK_U16",
+  "frame_bytes": 16416,
   "sample_rate_sps": 4000000,
   "center_frequency_hz": 1089999998,
   "parameters": {"fft_log2": 12, "avg_log2": 0, "row_period_us": 100000}
@@ -690,7 +697,7 @@ endian.
   copying
 - A client ignores a frame whose `version` or `frame_type` it does not know
 - A type 2 frame has the same layout.  Its `module_id` is 3, its
-  `payload_format` `SPEC_U16`, and `sequence` and `first_sample_index` count
+  `payload_format` `SPEC_AVG_PEAK_U16`, and `sequence` and `first_sample_index` count
   within the spectrum epoch.  Sample indexes of the two frame types are not
   comparable: each path counts from the moment its own gate opened
 

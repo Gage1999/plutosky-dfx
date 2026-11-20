@@ -185,6 +185,10 @@ $(BUILD)/toolchain/.extracted: $(TOOLCHAIN_TARBALL)
 # MAKEFLAGS is emptied: ADI's make turns every command-line variable it inherits,
 # such as RMS, into a separate project directory and builds the design there
 bitstream:
+	# the IP cache keys our own RTL modules by parameters only: kept, a changed source reuses a stale netlist
+	@for xci in $(ADI_HDL_DIR)/ipcache/*/*/*/*.xci; do \
+		if grep -qs 'library="module_ref"' "$$xci"; then rm -rf "$$(dirname "$$xci")"; fi; \
+	done
 	$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT)
 	@! grep -n "s_axis_adc_t[a-z]*(.*1'b0" $(HDL_PROJECT)/plutosky.gen/sources_1/bd/system/synth/system.v || \
 		{ echo "bitstream: the block design tied a shell's sample input to 0"; exit 1; }

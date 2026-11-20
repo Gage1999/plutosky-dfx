@@ -1,7 +1,11 @@
 # Reconfigurable module interface
 
-ABI 1.0 for every reconfigurable module (RM): its input and output streams
+ABI 1.1 for every reconfigurable module (RM): its input and output streams
 (RM-01, RM-02) and its control registers (RM-03, RM-04, RM-06, RM-07).
+ABI 1.1 is ABI 1.0 with one more payload format code (0x0005): ports,
+registers and the frame header are unchanged, so the shell is the same and a
+1.0 module still works.  A module states the minor of the newest payload
+code it sends.
 
 Status:
 
@@ -184,7 +188,7 @@ Little endian, 4 beats:
 |---|---|---|---|
 | 0 | u32 | `magic` | `0x594B5350`, the bytes `P S K Y` |
 | 4 | u8 | `abi_major` | 1 |
-| 5 | u8 | `abi_minor` | 0 |
+| 5 | u8 | `abi_minor` | 0, or 1 for a module that sends a code added in 1.1 |
 | 6 | u8 | `header_bytes` | 32; lets a later minor version grow the header |
 | 7 | u8 | `flags` | below |
 | 8 | u16 | `module_id` | same value as the RM identity register (RM-04) |
@@ -222,8 +226,9 @@ Little endian, 4 beats:
 | 0x0000 | invalid | none | never emitted |
 | 0x0001 | `TEST_U64` | u64 test word | `null-v1` |
 | 0x0002 | `CS16` | I then Q, s16 each; channels in ascending order when both are present | `iq-record-v1` |
-| 0x0003 | `SPEC_U16` | u16 power per bin, fixed-point scale set by `spectrum-v1` | `spectrum-v1` |
+| 0x0003 | `SPEC_U16` | u16 power per bin, fixed-point scale set by `spectrum-v1` | `spectrum-v1` 1.0.0 |
 | 0x0004 | `AUDIO_S16` | s16 mono audio sample | `nbfm-v1` |
+| 0x0005 | `SPEC_AVG_PEAK_U16` | u16 average power per bin for N bins, then u16 peak power per bin for N bins, scale as `SPEC_U16`; added in ABI 1.1 | `spectrum-v1` 1.1.0 |
 
 New codes take the next free number and bump `abi_minor`.
 
@@ -304,7 +309,7 @@ The decoupler is a small custom block in the shell, not Xilinx IP; see
 | Offset | Name | Access | Reset | Contents |
 |---|---|---|---|---|
 | 0x000 | `MAGIC` | RO | 0x594B5350 | same value as the frame header `magic`: proves a real RM is answering |
-| 0x004 | `ABI_VERSION` | RO | 0x00000100 | bits 15:8 `abi_major` = 1, bits 7:0 `abi_minor` = 0 (RM-04) |
+| 0x004 | `ABI_VERSION` | RO | 0x00000100 or 0x00000101 | bits 15:8 `abi_major` = 1, bits 7:0 `abi_minor`, as in the frame header (RM-04) |
 | 0x008 | `MODULE_ID` | RO | per module | bits 15:0 from the module registry below, same as header `module_id` (RM-04) |
 | 0x00C | `MODULE_VERSION` | RO | per module | bits 23:16 major, 15:8 minor, 7:0 patch |
 | 0x010 | `BUILD_ID` | RO | per build | first 8 hex digits of the source commit the partial bitstream was built from, as `git log --oneline` shows it |

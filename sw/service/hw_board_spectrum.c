@@ -9,6 +9,8 @@
 #include "hw.h"
 #include "hw_board.h"
 
+#define SPECTRUM_SAMPLES_USED 0x110u
+
 static int spectrum_ready(void);
 
 static struct uio_map spectrum_shell = {.fd = -1}, spectrum_window = {.fd = -1};
@@ -108,6 +110,7 @@ int hw_spectrum_read_counters(struct hw_counters *counters)
 		counters->output_frames = board_reg_read64(&spectrum_window, RM_FRAMES_OUT);
 		counters->dropped_frames = board_reg_read64(&spectrum_window, RM_FRAMES_DROPPED);
 		counters->saturated_frames = board_reg_read64(&spectrum_window, RM_SATURATED_FRAMES);
+		counters->samples_used = board_reg_read64(&spectrum_window, SPECTRUM_SAMPLES_USED);
 	}
 	return 0;
 }

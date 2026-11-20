@@ -275,7 +275,8 @@ async function run(base) {
     const summary = await spectrumSummary.innerText();
     if (mock) {
       const toneMhz = ((status.radio.center_frequency_hz + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
-      check('the line shows the mock tone at its level and frequency', summary.startsWith(`Peak -12.0 dBFS at ${toneMhz} MHz`), summary);
+      check('the line shows the mock tone at its level and frequency, in the average and the peak',
+        summary.startsWith(`Strongest bin: average -12.0 dBFS, peak -12.0 dBFS at ${toneMhz} MHz`), summary);
       // the tone is one eighth of the sample rate above the center, which is the middle column
       const [tone, floor] = await page.evaluate((columns) => {
         const context = document.querySelector('canvas.waterfall').getContext('2d');
@@ -290,9 +291,13 @@ async function run(base) {
       const weakest = page.locator('#waterfall-min');
       const strongest = page.locator('#waterfall-max');
       const follow = page.locator('#waterfall-auto');
-      check('the waterfall colors start by following the noise floor: the mock floor of -80 dBFS, 50 dB to the strongest color',
+      const source = page.locator('#waterfall-source');
+      check('the waterfall starts on the peak', (await source.inputValue()) === 'peak'
+        && (await page.evaluate(() => document.querySelector('canvas.waterfall').dataset.source)) === 'peak');
+      // the peak of 16 blocks of noise stands 5.3 dB above their average: the mock floor reads -75 dBFS in the peak
+      check('the waterfall colors start by following the noise floor: the mock peak floor of -75 dBFS, 50 dB to the strongest color',
         (await follow.isChecked()) && (await weakest.isDisabled()) && (await strongest.isDisabled()) &&
-          (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30',
+          (await weakest.inputValue()) === '-75' && (await strongest.inputValue()) === '-25',
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
       const floorColor = await page.evaluate((x) => [...document.querySelector('canvas.waterfall').getContext('2d').getImageData(x, 3, 1, 1).data],
         size / 2 + size / 4);
@@ -316,15 +321,36 @@ async function run(base) {
       await follow.check();
       await repainted();
       check('following again moves the typed range back onto the noise floor, keeping its span',
-        (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30' && (await tonePixel()) === narrow,
+        (await weakest.inputValue()) === '-75' && (await strongest.inputValue()) === '-25' && (await tonePixel()) === narrow,
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      await source.selectOption('average');
+      await repainted();
+      check('the average in the waterfall follows the mock average floor of -80 dBFS',
+        (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30'
+          && (await page.evaluate(() => document.querySelector('canvas.waterfall').dataset.source)) === 'average',
+        `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      await source.selectOption('peak');
+      await repainted();
+      check('the peak is shown again, on its own floor', (await weakest.inputValue()) === '-75', await weakest.inputValue());
+      // the mock burst is in one block of 16, 3/8 of the sample rate above the center: column 7N/8 of the plot
+      const burstX = await page.evaluate((columns) => {
+        const canvas = document.querySelector('canvas.spectrum-line');
+        return 46 + ((7 * columns) / 8 + 0.5) / columns * (canvas.clientWidth - 46 - 10);
+      }, size);
+      await page.locator('canvas.spectrum-line').hover({ position: { x: burstX, y: 100 } });
+      const burstText = await page.locator('.card.spectrum .hint').first().innerText();
+      const burstLevels = burstText.match(/average (-?\d+\.\d) dBFS, peak (-?\d+\.\d) dBFS/);
+      check('the burst reads -30 dBFS in the peak and 12 dB lower in the average of 16 blocks',
+        burstLevels !== null && Number(burstLevels[2]) === -30 && Math.abs(Number(burstLevels[1]) - -42) <= 0.1, burstText);
     } else {
-      check('the line reports a peak level and frequency', /^Peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(summary), summary);
+      check('the line reports the strongest bin\'s levels and frequency',
+        /^Strongest bin: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(summary), summary);
     }
     await page.locator('canvas.spectrum-line').hover({ position: { x: 400, y: 100 } });
     const pointer = page.locator('.card.spectrum .hint').first();
     await pointer.filter({ hasText: 'Pointer:' }).waitFor();
-    check('the pointer reads the level and frequency of one bin', /^Pointer: -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(await pointer.innerText()),
+    check('the pointer reads the levels and frequency of one bin',
+      /^Pointer: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(await pointer.innerText()),
       await pointer.innerText());
 
     const sizeField = page.locator('#field-fft-size');

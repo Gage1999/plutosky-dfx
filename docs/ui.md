@@ -13,7 +13,7 @@ Audio and capture views arrive with their modules.
 | Card | Contents | Source |
 |---|---|---|
 | Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
-| Spectrum | the newest row as a line, and a waterfall; only while the loaded profile's payload format is `SPEC_U16` | binary frames, `epoch` event |
+| Spectrum | the newest row as two lines, average and peak, and a waterfall of either; only while the loaded profile's payload format is `SPEC_AVG_PEAK_U16` | binary frames, `epoch` event |
 | Mode | the profile list, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
 | Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
@@ -92,14 +92,15 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
 | Part | Rule |
 |---|---|
 | Vertical scale | fixed, -120 to 0 dBFS, grid every 20 dB; no auto-ranging |
-| dBFS | (value - 11263) x 3.0103 / 256, the `SPEC_U16` scale of `spectrum-v1.md` |
+| dBFS | (value - 11263) x 3.0103 / 256, the scale of `SPEC_AVG_PEAK_U16` in `spectrum-v1.md` |
 | Frequency axis | RF frequency in MHz, from the `epoch` event: center minus half the sample rate on the left, plus half on the right |
-| Bin order | the two halves of the payload are swapped, so the center frequency is in the middle |
-| Line | the newest row.  With more bins than pixels each pixel column shows its strongest bin |
+| Bin order | the payload holds N average values, then N peak values; in each, the two halves are swapped, so the center frequency is in the middle |
+| Line | the newest row: the average as a thick trace in the accent color, the peak as a thin one in the peak color behind it.  With more bins than pixels each pixel column shows its strongest bin |
 | Waterfall | one canvas column per bin, stretched to the plot width; newest row at the top, 256 rows deep |
+| Waterfall source | "Waterfall shows": the peak at first, or the average.  The peak shows a short burst at its full level; the average shows how often a signal is there.  A change repaints the rows already shown from the kept values of the other kind and restarts the floor tracking; the canvas attribute `data-source` names the one shown |
 | Waterfall color | dark blue for the weakest level through blue, green, yellow and orange to dark red for the strongest, in eleven evenly spaced steps blended between; the same in the light and dark page themes |
 | Waterfall color range | the levels of the weakest and strongest color, shown in two fields under the waterfall.  At first the range follows the noise floor: the weakest color is at the floor and the strongest 50 dB above it.  A level outside the range takes the color of the nearer end.  The line plot's scale does not change |
-| Readout | the peak bin's level and frequency, the bin count and width; under the pointer, the level and frequency of one bin |
+| Readout | the strongest bin of the peak, with its average and peak levels and frequency, the bin count and width; under the pointer, both levels and the frequency of one bin |
 
 - The line and the waterfall are cleared at every `epoch` event, so rows
   of two FFT sizes or two tunings never share a picture (UI-05)
@@ -117,8 +118,8 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
   newest rows first, so a moving floor does not stall the page; the canvas
   attribute `data-stale` counts the rows still to be repainted.  Both levels must be within -120 to 0 dBFS and at least 1 dB
   apart; otherwise a message is shown and the range in use stays
-- The color range and the follow setting are kept in the browser's local storage, so it is per
-  browser and survives a reload.  Nothing about it is sent to the service
+- The color range, the follow setting and the waterfall source are kept in the browser's local
+  storage, so they are per browser and survive a reload.  Nothing about them is sent to the service
 
 ## Received frames
 
