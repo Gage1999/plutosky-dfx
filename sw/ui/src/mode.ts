@@ -1,5 +1,5 @@
 /*
- * The mode card: the profiles the service lists, a request to switch to one,
+ * The decoder card: the profiles the service offers, a request to switch to one,
  * and the progress of a switch
  */
 import { ApiError, postMode } from './api';
@@ -16,9 +16,9 @@ const STAGE_TEXT: Record<string, string> = {
   CONFIGURE: 'starting the stream',
 };
 
-/* Builds the mode card and returns it with its redraw function */
+/* Builds the decoder card and returns it with its redraw function */
 export function modeView(): { panel: HTMLElement; update(): void } {
-  const { panel, content } = card('Mode', 'mode');
+  const { panel, content } = card('Decoder', 'mode');
   const summary = el('p', 'summary');
   const select = el('select');
   select.id = 'mode-select';
@@ -59,26 +59,32 @@ export function modeView(): { panel: HTMLElement; update(): void } {
   const update = () => {
     const status = state.status;
     if (!status) return;
-    const signature = state.profiles.map((profile) => `${profile.name}:${profile.loadable}`).join(',');
+    const loaded = loadedProfile();
+    // a module kept for tests is listed only while it is loaded, so the list can show what runs
+    const listedProfiles = state.profiles.filter((profile) => profile.offered || profile.name === loaded?.name);
+    const signature = listedProfiles.map((profile) => `${profile.name}:${profile.loadable}:${profile.offered}`).join(',');
     if (signature !== listed) {
       listed = signature;
       const chosen = select.value;
       select.replaceChildren(
-        ...state.profiles.map((profile) => {
-          const option = new Option(profile.loadable ? profile.title : `${profile.title} (not installed)`, profile.name);
-          option.disabled = !profile.loadable;
+        ...listedProfiles.map((profile) => {
+          const text = !profile.loadable ? `${profile.title} (not installed)` : profile.offered ? profile.title : `${profile.title} (test module)`;
+          const option = new Option(text, profile.name);
+          option.disabled = !profile.loadable || !profile.offered;
           return option;
         }),
       );
       select.value = chosen;
     }
-    const loaded = loadedProfile();
     if (!picked && loaded) select.value = loaded.name;
 
     const switching = status.dfx.state === 'SWITCHING';
     if (switching) {
       const stage = status.dfx.stage;
-      setText(summary, `Switching${stage ? `: ${STAGE_TEXT[stage] ?? stage}` : ''}. The stream is stopped until the new module is checked.`);
+      setText(
+        summary,
+        `Switching${stage ? `: ${STAGE_TEXT[stage] ?? stage}` : ''}. The decoder's stream is stopped until the new module is checked; the spectrum keeps running.`,
+      );
     } else if (loaded) {
       setText(summary, `Loaded: ${loaded.title} (${loaded.name} ${loaded.version}).`);
     } else {

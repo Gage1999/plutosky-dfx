@@ -15,6 +15,10 @@ came `spectrum-v1` 1.1.0, whose rows carry the average and the peak of each
 bin as payload format `SPEC_AVG_PEAK_U16` and whose `avg_log2` goes to 13;
 the API passes payloads and parameter schemas through, so only their values
 changed.
+Version 1.3 (2026-11-26) added `avg_auto` to the static spectrum, so the
+service chooses its FFTs per row, and `offered` to each profile.  `null-v1`
+is titled "No decoder", and a center-frequency change restarts the static
+spectrum under a new spectrum epoch.  Nothing was removed or renamed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -74,7 +78,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.2",
+  "api": "1.3",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -150,7 +154,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "build_id": "39920693",
     "payload_format": "SPEC_AVG_PEAK_U16",
     "frame_bytes": 4128,
-    "parameters": {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000},
+    "parameters": {"fft_log2": 10, "avg_auto": true, "avg_log2": 11, "row_period_us": 100000},
     "error": null,
     "counters": {
       "input_samples": 0,
@@ -195,6 +199,7 @@ Field notes:
 | `spectrum.spectrum_epoch` | counts up each time the spectrum's stream starts; 0 before the first.  It is separate from `dfx.stream_epoch` |
 | `spectrum.module_id`, `version`, `rm_abi`, `build_id` | read from the spectrum's identity registers; `null` when it did not answer |
 | `spectrum.frame_bytes` | frame size of the running or last stream; 0 before the first |
+| `spectrum.parameters` | the settings in use; `avg_log2` is the value in use, also while `avg_auto` chooses it.  See `PUT /api/v1/spectrum` |
 | `spectrum.error` | `null`, or why the state is `FAILED`, or why the last start or run ended |
 | `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path, and `samples_used`; the first four and `samples_used` restart at each spectrum epoch |
 | `spectrum.counters.samples_used` | spectrum `SAMPLES_USED`: samples that went into an FFT.  Its difference over a time divided by that of `input_samples` is the share of the signal the spectrum saw (`spectrum-v1.md`) |
@@ -232,12 +237,13 @@ The list is the DFX manifest's module list; nothing else can be loaded
   "profiles": [
     {
       "name": "null-v1",
-      "title": "Null (transport test)",
+      "title": "No decoder",
       "module_id": 1,
       "version": "1.0.0",
       "rm_abi": "1.0",
       "payload_format": "TEST_U64",
       "loadable": true,
+      "offered": true,
       "parameters": [
         {
           "name": "frame_period_us",
@@ -267,6 +273,7 @@ The list is the DFX manifest's module list; nothing else can be loaded
 | `spectrum` | beside `profiles`: `title`, `payload_format` and `parameters` of the static spectrum, in the same schema.  It is not a profile and cannot be named in a mode request |
 | `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
 | `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
+| `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one |
 | `payload_format` | name from the payload format registry in `rm-interface.md` |
 | `parameters` | ordered list; the UI builds the mode's controls from it |
 
@@ -343,6 +350,9 @@ Rules:
 - A sample-rate change while a stream runs restarts the stream with a new
   epoch, since frame timing changes.  A running static spectrum restarts
   the same way, under a new spectrum epoch
+- A center-frequency change restarts a running static spectrum under a new
+  spectrum epoch, so rows of two tunings never share one.  The module's
+  stream is not restarted for it
 
 `warnings` lists every setting outside its guaranteed range (RAD-03, RAD-07).
 It stays in the status reply for as long as the setting holds.
@@ -529,7 +539,36 @@ Request: `run`, `parameters`, both or neither.  `parameters` takes any
 subset of the names in `spectrum.parameters` of the profile list.
 
 ```json
-{"run": true, "parameters": {"fft_log2": 12, "avg_log2": 0}}
+{"run": true, "parameters": {"fft_log2": 12, "row_period_us": 200000}}
+```
+
+Parameters:
+
+| Name | Type | Default | Meaning |
+|---|---|---|---|
+| `fft_log2` | integer, 8 to 12 | 10 | log2 of the FFT size |
+| `avg_auto` | boolean | true | the service chooses `avg_log2` |
+| `avg_log2` | integer, 0 to 13 | 4 | log2 of the FFTs per row; set only with `avg_auto` false |
+| `row_period_us` | integer, 1000 to 2^32 - 1 | 100000 | shortest time between row starts, in microseconds |
+
+Automatic averaging, `avg_auto` true:
+
+- At every start the service sets `avg_log2` to the smallest value whose
+  FFTs take at least `row_period_us`, at most 13, from the FFT size, the
+  radio's sample rate and the engine time in `spectrum-v1.md`.  Rows then
+  follow each other and the spectrum uses as much of the signal as it can
+- One FFT takes the longer of collecting its N samples and transforming
+  them: at N = 1024 and 30.72 MSPS, 63.8 us.  100 ms needs 1567 of them,
+  so the service takes 2048: rows every 130.6 ms, 52.3 % of the samples
+- A row can therefore take up to twice `row_period_us`
+- A sample-rate change starts the spectrum again, and the averaging is
+  chosen again for the new rate
+- Naming `avg_log2` needs `avg_auto` false, already or in the same request;
+  otherwise the request is 400 `invalid_value` with field `avg_log2`.
+  With `avg_auto` set false alone, the value in use stays
+
+```json
+{"parameters": {"avg_auto": false, "avg_log2": 4}}
 ```
 
 Reply, 200: the `spectrum` object of the status reply, after the change.
@@ -634,7 +673,7 @@ Every event has a `type`.
   "frame_bytes": 16416,
   "sample_rate_sps": 4000000,
   "center_frequency_hz": 1089999998,
-  "parameters": {"fft_log2": 12, "avg_log2": 0, "row_period_us": 100000}
+  "parameters": {"fft_log2": 12, "avg_auto": true, "avg_log2": 7, "row_period_us": 100000}
 }
 ```
 

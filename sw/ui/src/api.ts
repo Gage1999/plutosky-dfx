@@ -3,7 +3,7 @@
  * Every path is relative, so the same bundle works behind the board,
  * the development proxy and the mock
  */
-import type { ParameterValues, Profile, Radio, RadioRequest, Status, StreamReply } from './types';
+import type { ParameterValues, ProfileList, Radio, RadioRequest, SpectrumStatus, Status, StreamReply } from './types';
 
 /* A failed request: the service's error body, or code "network" when nothing answered */
 export class ApiError extends Error {
@@ -47,7 +47,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const getStatus = () => request<Status>('GET', '/status');
 
-export const getProfiles = async () => (await request<{ profiles: Profile[] }>('GET', '/profiles')).profiles;
+export const getProfiles = () => request<ProfileList>('GET', '/profiles');
 
 export const putRadio = async (settings: RadioRequest) =>
   (await request<{ radio: Radio }>('PUT', '/radio', settings)).radio;
@@ -60,3 +60,7 @@ export const postMode = (profile: string) =>
 
 export const putParameters = async (parameters: ParameterValues) =>
   (await request<{ parameters: ParameterValues }>('PUT', '/mode/parameters', { parameters })).parameters;
+
+/* Sets parameters of the static spectrum; it restarts under a new spectrum epoch when they change */
+export const putSpectrum = async (parameters: ParameterValues) =>
+  (await request<{ spectrum: SpectrumStatus }>('PUT', '/spectrum', { parameters })).spectrum;

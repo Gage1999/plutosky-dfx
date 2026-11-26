@@ -4,20 +4,20 @@ Structure, build and test of the single-page UI the device service serves.
 
 ## Status
 
-Phase 3, step 7: a status page, the radio form, stream start and stop, the
-loaded module's parameters, the mode selector, and the spectrum view.
-Audio and capture views arrive with their modules.
+Phase 4, step A6: a status page, the radio form, the static spectrum with
+its settings, the decoder card, stream start and stop and the loaded
+module's parameters.  Audio and capture views arrive with their modules.
 
 ## What the page shows
 
 | Card | Contents | Source |
 |---|---|---|
 | Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
-| Spectrum | the newest row as two lines, average and peak, and a waterfall of either; only while the loaded profile's payload format is `SPEC_AVG_PEAK_U16` | binary frames, `epoch` event |
-| Mode | the profile list, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
+| Spectrum | the static spectrum, whatever module is loaded: its settings, the share of the signal it uses, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
+| Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
 | Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
-| Counters | the twelve counters of the status reply (SVC-08) | `status` events |
+| Counters | the twelve counters of the status reply (SVC-08), and the eight of the static spectrum | `status` events |
 | System | module, reconfiguration, firmware and service fields (SVC-07) | `hello` and status replies |
 
 A banner is shown when `service.backend` is `mock`.
@@ -27,11 +27,16 @@ A red banner is shown while the latest switch is a failed one, from
 is running now and the kernel log reference (UI-06).  It goes away after
 the next successful switch.
 
+A second red banner is shown while `spectrum.state` is `FAILED`, with
+`spectrum.error`: the spectrum could not be proven at service start and
+stays off until the service restarts.
+
 ## Behavior
 
 - All state comes from the WebSocket: `hello` on connect, then `status` once
   a second.  The page sends no periodic requests while the socket is open
-- After a successful request, an `epoch` or a `stream_end`, the page reads
+- After a successful request, an `epoch`, a `stream_end`, a
+  `spectrum_epoch` or a `spectrum_end`, the page reads
   `GET /api/v1/status` once, since those change fields the `status` event
   does not carry (module parameters, the gain range)
 - If the socket closes the page retries it after 1 s, doubling to 5 s, and
@@ -70,30 +75,61 @@ real numbers: `fft_log2` 8 to 12 becomes the choices 256 to 4096.  The
 request still carries the log2 value.  A trailing ", log2" is dropped from
 the title.
 
-## Mode selector
+## Decoder card
 
-The list holds every profile of `GET /api/v1/profiles`; one that is not
-`loadable` is shown disabled.  It follows the loaded module until another
-entry is chosen.
+The list holds the profiles of `GET /api/v1/profiles` whose `offered` is
+true; one that is not `loadable` is shown disabled.  `null-v1` is listed as
+"No decoder".  A module kept for tests (`offered` false, such as
+`spectrum-v1`) is listed only while it is loaded, disabled and marked as a
+test module, so the list can show what runs.  The list follows the loaded
+module until another entry is chosen.
 
 - Switch sends `POST /api/v1/mode` with the profile name only, so the
   module starts with its default parameters.  Choosing the loaded module
   reloads it
 - During a switch the card names the stage in plain words and its controls
   are off, as is the stream button (UI-05).  The header badge shows the
-  same state
+  same state.  The spectrum keeps running through it
 - A request the service refuses is reported in the card.  A switch that
   fails later is reported by the red banner
 
 ## Spectrum view
 
 Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
+It shows the static spectrum (`static-spectrum.md`), which runs beside
+whatever module is loaded, so it is on the page at all times and goes on
+through a decoder switch.
+
+Settings, applied as soon as one is chosen:
+
+| Control | Choices | Sent as |
+|---|---|---|
+| FFT size | the sizes of the schema's `fft_log2`, each with its bin width at the radio's sample rate: "1024 points, 30 kHz bins" | `fft_log2` |
+| Row time | 50, 100, 200, 500 and 1000 ms, and the value in use when it is another | `row_period_us` |
+
+- Every change sends `avg_auto` true as well: the service chooses the
+  FFTs per row, as many as fill the row time (`api.md`, `PUT
+  /api/v1/spectrum`).  "Averaging" shows the count in use.  Averaging fixed
+  through the API is shown as fixed, and the next change on the page makes
+  it automatic again
+- A row can take up to twice the row time chosen, since the count is a
+  power of two
+- While the request runs both lists are off.  A refused request is
+  reported under them and the lists go back to the values in use
+
+"Signal used" is measured from `spectrum.counters` of the status events,
+over the readings of the current spectrum epoch in the last 5.5 s: the
+change in `samples_used` over the change in `input_samples`, and the rows
+per second as the change in `output_frames` over the input samples divided
+by the sample rate.  Timing by the input samples keeps the browser's timer
+out of it.  Readings repeated during a switch are not used.  It reads
+"measuring" until the readings span 1.5 s of input.
 
 | Part | Rule |
 |---|---|
 | Vertical scale | fixed, -120 to 0 dBFS, grid every 20 dB; no auto-ranging |
 | dBFS | (value - 11263) x 3.0103 / 256, the scale of `SPEC_AVG_PEAK_U16` in `spectrum-v1.md` |
-| Frequency axis | RF frequency in MHz, from the `epoch` event: center minus half the sample rate on the left, plus half on the right |
+| Frequency axis | RF frequency in MHz, from the `spectrum_epoch` event: center minus half the sample rate on the left, plus half on the right |
 | Bin order | the payload holds N average values, then N peak values; in each, the two halves are swapped, so the center frequency is in the middle |
 | Line | the newest row: the average as a thick trace in the accent color, the peak as a thin one in the peak color behind it.  With more bins than pixels each pixel column shows its strongest bin |
 | Waterfall | one canvas column per bin, stretched to the plot width; newest row at the top, 256 rows deep |
@@ -102,9 +138,13 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
 | Waterfall color range | the levels of the weakest and strongest color, shown in two fields under the waterfall.  At first the range follows the noise floor: the weakest color is at the floor and the strongest 50 dB above it.  A level outside the range takes the color of the nearer end.  The line plot's scale does not change |
 | Readout | the strongest bin of the peak, with its average and peak levels and frequency, the bin count and width; under the pointer, both levels and the frequency of one bin |
 
-- The line and the waterfall are cleared at every `epoch` event, so rows
-  of two FFT sizes or two tunings never share a picture (UI-05)
-- A frame whose header `epoch` is not the current one is not drawn
+- The line and the waterfall are cleared at every `spectrum_epoch` event,
+  so rows of two FFT sizes or two tunings never share a picture (UI-05).
+  The service starts one for a new setting, a sample-rate change and a
+  center-frequency change.  A module's `epoch` event leaves them alone
+- After a `spectrum_end` the picture stays as it was until the next
+  `spectrum_epoch`, and the card says the spectrum is stopped
+- A row whose header `epoch` is not the current spectrum epoch is not drawn
 - "Follow the noise floor" is on at first.  The floor is taken as the
   middle level (the median) of each row, smoothed over a few rows; signals
   that fill less than half the band do not move it.  The weakest color is
@@ -123,8 +163,9 @@ Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
 
 ## Received frames
 
-The stream card counts the binary frames this page receives in the current
-stream epoch.
+The stream card counts the module's binary frames (type 1) this page
+receives in the current stream epoch.  The spectrum's rows (type 2) are not
+counted there.
 
 | Row | Meaning |
 |---|---|
@@ -154,8 +195,9 @@ internet.
 | `src/state.ts` | the shared state and the redraw queue |
 | `src/frames.ts` | per-epoch frame counts and the `TEST_U64` payload check |
 | `src/field.ts` | one form control that follows a live value until edited |
-| `src/radio.ts`, `src/stream.ts`, `src/status.ts`, `src/mode.ts` | the form and status cards |
-| `src/spectrum.ts` | the spectrum line and the waterfall |
+| `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the form and status cards |
+| `src/spectrum.ts` | the spectrum card: settings, share used, the line and the waterfall |
+| `src/mode.ts` | the decoder card |
 | `src/dom.ts`, `src/format.ts`, `src/style.css` | element helpers, text formatting, styles |
 | `test/ui-test.mjs` | the browser test |
 | `vite.config.ts` | bundle output and the development proxy |

@@ -8,7 +8,7 @@
 static const struct profile_info profile_table[] = {
 	{
 		.module_id = 1,
-		.title = "Null (transport test)",
+		.title = "No decoder",
 		.payload_format = "TEST_U64",
 		.parameter_count = 2,
 		.parameters = {
@@ -20,6 +20,7 @@ static const struct profile_info profile_table[] = {
 		.module_id = 3,
 		.title = "Spectrum",
 		.payload_format = "SPEC_AVG_PEAK_U16",
+		.test_only = true,
 		.parameter_count = 3,
 		.parameters = {
 			{"fft_log2", "FFT size, log2", NULL, 8, 12, 10, 0x104},

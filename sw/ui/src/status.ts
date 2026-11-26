@@ -3,7 +3,7 @@ import { card, el, setText, valueTable } from './dom';
 import type { ValueRow } from './dom';
 import { formatCount, formatDuration, formatUnixTime, shortHash, yesNo } from './format';
 import { loadedProfile, state } from './state';
-import type { Counters, Status } from './types';
+import type { Counters, SpectrumCounters, Status } from './types';
 
 /* Wraps a getter so a row reads "..." until the first status arrives */
 function from(read: (status: Status) => string): () => string {
@@ -17,6 +17,10 @@ function uptime(status: Status): string {
 
 function counter(label: string, key: keyof Counters): ValueRow {
   return [label, from((status) => formatCount(status.counters[key]))];
+}
+
+function spectrumCounter(label: string, key: keyof SpectrumCounters): ValueRow {
+  return [label, from((status) => formatCount(status.spectrum.counters[key]))];
 }
 
 function section(title: string, rows: ValueRow[]) {
@@ -93,7 +97,7 @@ export function systemView(): { panel: HTMLElement; update(): void } {
 export function countersView(): { panel: HTMLElement; update(): void } {
   const { panel, content } = card('Counters', 'counters');
   const sections = [
-    section('Module, since the stream started', [
+    section('Decoder module, since its stream started', [
       counter('Input samples', 'input_samples'),
       counter('Frames produced', 'output_frames'),
       counter('Frames skipped by the module', 'dropped_frames'),
@@ -105,6 +109,18 @@ export function countersView(): { panel: HTMLElement; update(): void } {
       counter('Framing errors', 'framing_errors'),
       counter('Failed switches', 'switch_failures'),
       counter('Recovered faults', 'recoverable_errors'),
+    ]),
+    section('Spectrum, since its epoch started', [
+      spectrumCounter('Spectrum input samples', 'input_samples'),
+      spectrumCounter('Samples used in an FFT', 'samples_used'),
+      spectrumCounter('Rows produced', 'output_frames'),
+      spectrumCounter('Rows skipped', 'dropped_frames'),
+      spectrumCounter('Rows with saturation', 'saturated_frames'),
+    ]),
+    section('Spectrum shell and service, since the service started', [
+      spectrumCounter('Spectrum input overruns', 'overruns'),
+      spectrumCounter('Spectrum DMA errors', 'dma_errors'),
+      spectrumCounter('Spectrum framing errors', 'framing_errors'),
     ]),
     section('Browser link', [
       counter('Connected pages', 'ws_clients'),

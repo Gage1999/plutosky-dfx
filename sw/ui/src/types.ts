@@ -90,6 +90,31 @@ export interface Counters {
   ws_frames_dropped: number;
 }
 
+export type SpectrumState = 'RUNNING' | 'STOPPED' | 'FAILED';
+export interface SpectrumCounters {
+  input_samples: number;
+  output_frames: number;
+  dropped_frames: number;
+  saturated_frames: number;
+  overruns: number;
+  dma_errors: number;
+  framing_errors: number;
+  samples_used: number;
+}
+/* The static spectrum, which runs beside whatever module is loaded */
+export interface SpectrumStatus {
+  state: SpectrumState;
+  spectrum_epoch: number;
+  module_id: number | null;
+  version: string | null;
+  rm_abi: string | null;
+  build_id: string | null;
+  payload_format: string;
+  frame_bytes: number;
+  parameters: ParameterValues;
+  error: string | null;
+  counters: SpectrumCounters;
+}
 export interface Status {
   api: string;
   service: {
@@ -113,6 +138,7 @@ export interface Status {
   radio: Radio;
   capabilities: Capabilities;
   counters: Counters;
+  spectrum: SpectrumStatus;
 }
 
 export interface ParameterSchema {
@@ -135,7 +161,19 @@ export interface Profile {
   rm_abi: string;
   payload_format: string;
   loadable: boolean;
+  /* false for a module kept for tests, which the UI does not offer */
+  offered: boolean;
   parameters: ParameterSchema[];
+}
+/* The static spectrum's entry beside the profile list: not a profile, never named in a mode request */
+export interface SpectrumSchema {
+  title: string;
+  payload_format: string;
+  parameters: ParameterSchema[];
+}
+export interface ProfileList {
+  profiles: Profile[];
+  spectrum: SpectrumSchema;
 }
 
 export interface StreamReply {
@@ -163,19 +201,38 @@ export interface StreamEndEvent {
   reason: string;
 }
 
+export interface SpectrumEpochEvent {
+  type: 'spectrum_epoch';
+  spectrum_epoch: number;
+  module_id: number;
+  payload_format: string;
+  frame_bytes: number;
+  sample_rate_sps: number;
+  center_frequency_hz: number;
+  parameters: ParameterValues;
+}
+export interface SpectrumEndEvent {
+  type: 'spectrum_end';
+  spectrum_epoch: number;
+  reason: string;
+}
 export type ServerEvent =
   | { type: 'hello'; status: Status }
-  | ({ type: 'status' } & Pick<Status, 'dfx' | 'radio' | 'counters' | 'fpga_manager'>)
+  | ({ type: 'status' } & Pick<Status, 'dfx' | 'radio' | 'counters' | 'fpga_manager' | 'spectrum'>)
   | { type: 'transition'; transition_id: number; state: DfxState; stage: string | null; outcome?: string }
   | EpochEvent
-  | StreamEndEvent;
+  | StreamEndEvent
+  | SpectrumEpochEvent
+  | SpectrumEndEvent;
 
 /* Header of one binary WebSocket message */
 export interface FrameHeader {
+  frameType: number;
   serviceFlags: number;
   moduleId: number;
   payloadFormat: number;
-  streamEpoch: number;
+  /* the stream epoch for a module frame, the spectrum epoch for a spectrum row */
+  epoch: number;
   sequence: number;
   firstSampleIndex: number;
   payloadBytes: number;

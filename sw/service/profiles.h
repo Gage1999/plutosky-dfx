@@ -5,6 +5,7 @@
 #ifndef PROFILES_H
 #define PROFILES_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define PROFILE_PARAMETER_MAX 8
@@ -21,6 +22,8 @@ struct profile_info {
 	unsigned module_id;
 	const char *title;
 	const char *payload_format;
+	// kept for tests: listed with offered false, so the UI does not show it as a choice
+	bool test_only;
 	unsigned input_samples_per_frame;
 	int parameter_count;
 	struct profile_parameter parameters[PROFILE_PARAMETER_MAX];

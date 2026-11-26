@@ -8,8 +8,9 @@ and the peak, the floor around it and the row rate, then a tone below the
 center frequency and no tone.
 Then sets the static spectrum to every FFT size and checks its rows for the
 same tone, where the booted static design has one, and measures the share
-of samples it uses against the share its cycle counts predict, at the
-radio's sample rate and at one where it must use every sample.
+of samples it uses with the averaging the service chooses against the share
+its cycle counts predict, at the radio's sample rate and at one where it
+must use every sample.
 The loopback is digital, so nothing is transmitted.
 Ends with null-v1 loaded, the static spectrum running with its defaults and
 the radio test settings put back.
@@ -45,14 +46,14 @@ TONE_PEAK_OVER_AVERAGE_DB = 0.2
 CLOCK_HZ = 100_000_000
 # drains after each FFT stage and after the power pass, and the cycle that finds the next block
 DRAIN_CYCLES = 21
-# (log2 N, log2 of FFTs per row): enough FFTs that a row takes longer than its 100 ms period at 30.72 MSPS,
+# log2 N with averaging chosen by the service: enough FFTs that a row takes at least its 100 ms period,
 # so the engine never waits for a row to start and the share used is set by its cycle count alone
-COVERAGE_CASES = [(8, 13), (10, 11), (12, 9)]
+COVERAGE_CASES = [8, 10, 12]
 COVERAGE_TOLERANCE = 0.02
 COVERAGE_SECONDS = 3.0
 # every N must use every sample at this rate: collecting a block takes longer than transforming one
 GAP_FREE_SAMPLE_RATE = 7680000
-GAP_FREE_CASES = [(10, 10), (12, 8)]
+GAP_FREE_CASES = [10, 12]
 GAP_FREE_MIN = 0.999
 
 
@@ -163,20 +164,26 @@ def predicted_coverage(fft_log2, sample_rate):
     return min(1.0, collect_cycles / engine_cycles(fft_log2))
 
 
-def measure_coverage(base, fft_log2, avg_log2):
-    """Run the static spectrum with these parameters; returns (samples used / samples in, problems)."""
+def measure_coverage(base, fft_log2, sample_rate):
+    """Run the static spectrum at this size with the averaging the service chooses.
+
+    Returns (samples used / samples in, FFTs per row, problems).
+    """
     status, spectrum, error = service.put_spectrum(
-        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_log2": avg_log2}})
+        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_auto": True, "row_period_us": 100000}})
     if status != 200 or spectrum.get("state") != "RUNNING":
-        return None, [f"spectrum request answered {status} {error or spectrum}"]
+        return None, None, [f"spectrum request answered {status} {error or spectrum}"]
+    chosen = spectrum.get("parameters", {}).get("avg_log2")
+    expected = service.automatic_avg_log2(fft_log2, 100000, sample_rate)
+    problems = [] if chosen == expected else [f"the service chose {chosen} as avg_log2, expected {expected}"]
     time.sleep(0.5)
     first = service.get_status(base).get("spectrum", {}).get("counters", {})
     time.sleep(COVERAGE_SECONDS)
     second = service.get_status(base).get("spectrum", {}).get("counters", {})
     samples_in = second.get("input_samples", 0) - first.get("input_samples", 0)
     if samples_in <= 0:
-        return None, ["no input samples counted"]
-    return (second.get("samples_used", 0) - first.get("samples_used", 0)) / samples_in, []
+        return None, chosen, problems + ["no input samples counted"]
+    return (second.get("samples_used", 0) - first.get("samples_used", 0)) / samples_in, chosen, problems
 
 
 def main():
@@ -256,7 +263,7 @@ def main():
                 for fft_log2 in FFT_LOG2_RANGE:
                     size = 1 << fft_log2
                     status, spectrum, error = service.put_spectrum(
-                        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_log2": AVG_LOG2}})
+                        base, {"run": True, "parameters": {"fft_log2": fft_log2, "avg_auto": False, "avg_log2": AVG_LOG2}})
                     if status != 200 or spectrum.get("state") != "RUNNING":
                         record(f"static {size}", [f"spectrum request answered {status} {error or spectrum}"])
                         continue
@@ -269,15 +276,15 @@ def main():
                             problems.append(f"{rate:.1f} rows per second")
                     record(f"static {size}", problems, f"{detail}, {rate:.1f} rows/s")
 
-                for fft_log2, avg_log2 in COVERAGE_CASES:
+                for fft_log2 in COVERAGE_CASES:
                     size = 1 << fft_log2
-                    coverage, problems = measure_coverage(base, fft_log2, avg_log2)
+                    coverage, chosen, problems = measure_coverage(base, fft_log2, sample_rate)
                     predicted = predicted_coverage(fft_log2, sample_rate)
                     if coverage is not None and abs(coverage - predicted) > COVERAGE_TOLERANCE:
                         problems.append(f"used {coverage:.1%} of the samples, predicted {predicted:.1%}")
                     record(f"coverage {size}", problems, "" if coverage is None else
                            f"{coverage:.1%} of {sample_rate} sps used, predicted {predicted:.1%}, "
-                           f"{1 << avg_log2} FFTs per row")
+                           f"{1 << chosen} FFTs per row chosen")
 
                 radio = service.get_status(base).get("radio", {})
                 status, reply = service.put_radio(base, {"sample_rate_sps": GAP_FREE_SAMPLE_RATE})
@@ -285,18 +292,18 @@ def main():
                     record("gap-free", [f"radio request answered {status} {reply}"])
                 else:
                     try:
-                        for fft_log2, avg_log2 in GAP_FREE_CASES:
+                        for fft_log2 in GAP_FREE_CASES:
                             size = 1 << fft_log2
-                            coverage, problems = measure_coverage(base, fft_log2, avg_log2)
+                            coverage, chosen, problems = measure_coverage(base, fft_log2, GAP_FREE_SAMPLE_RATE)
                             if coverage is not None and coverage < GAP_FREE_MIN:
                                 problems.append(f"used {coverage:.2%} of the samples, expected every one")
                             record(f"gap-free {size}", problems, "" if coverage is None else
-                                   f"{coverage:.2%} of {GAP_FREE_SAMPLE_RATE} sps used, {1 << avg_log2} FFTs per row")
+                                   f"{coverage:.2%} of {GAP_FREE_SAMPLE_RATE} sps used, {1 << chosen} FFTs per row chosen")
                     finally:
                         service.put_radio(base, {"sample_rate_sps": radio.get("sample_rate_sps", sample_rate),
                                                  "rf_bandwidth_hz": radio.get("rf_bandwidth_hz")})
         finally:
-            service.put_spectrum(base, {"run": True, "parameters": service.SPECTRUM_V1_DEFAULTS})
+            service.put_spectrum(base, {"run": True, "parameters": service.STATIC_SPECTRUM_DEFAULTS})
             for channel in smoke.DDS_TONE_CHANNELS:
                 smoke.write_attr(f"{dds_dir}/{channel}_scale", 0)
             smoke.write_attr(f"{phy_debug}/loopback", saved_loopback)

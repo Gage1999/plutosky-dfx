@@ -21,7 +21,7 @@
 #include "stream.h"
 #include "ws.h"
 
-#define API_VERSION "1.2"
+#define API_VERSION "1.3"
 #define SERVICE_VERSION "0.1.0"
 
 struct snapshot {
@@ -359,6 +359,7 @@ cJSON *profiles_build(void)
 		else
 			cJSON_AddNullToObject(profile, "payload_format");
 		cJSON_AddBoolToObject(profile, "loadable", static_match && info && module_files_readable(module));
+		cJSON_AddBoolToObject(profile, "offered", !(info && info->test_only));
 		for (int j = 0; info && j < info->parameter_count; j++)
 			cJSON_AddItemToArray(parameters, status_parameter_schema_json(&info->parameters[j]));
 		cJSON_AddItemToObject(profile, "parameters", parameters);

@@ -111,6 +111,7 @@ static struct {
 #define SPEC_BURST_VALUE (SPEC_FULL_SCALE - (int)(30 * SPEC_STEPS_PER_DB))
 // module clock cycle, for the time one FFT block takes
 #define SPEC_CLOCK_NS 10u
+#define SPEC_DRAIN_CYCLES 21u
 
 // how far the peak of noise stands above its average: 256 log2 of the harmonic number of the block count
 static const int spec_peak_offset[SPECTRUM_AVG_LOG2_MAX + 1] = {0, 150, 271, 369, 450, 517, 575, 625, 669, 709, 745,
@@ -461,11 +462,12 @@ static uint64_t spectrum_period_ns(unsigned fft_log2, unsigned avg_log2, uint32_
 
 	if (fft_log2 < 8 || fft_log2 > SPECTRUM_FFT_LOG2_MAX || avg_log2 > SPECTRUM_AVG_LOG2_MAX || period_us < 1000)
 		return 0;
-	// one block collects while the one before it is transformed: N/2 log2(N) cycles of FFT and N of power
+	// one block collects while the one before it is transformed: log2(N) stages of N/2 cycles and N of power,
+	// each pass followed by a drain of SPEC_DRAIN_CYCLES
 	size = 1u << fft_log2;
 	block_ns = size * 1000000000u / (uint64_t)fake.radio.sample_rate_sps;
-	if (block_ns < (size / 2 * fft_log2 + size) * SPEC_CLOCK_NS)
-		block_ns = (size / 2 * fft_log2 + size) * SPEC_CLOCK_NS;
+	if (block_ns < (1 + fft_log2 * (size / 2 + SPEC_DRAIN_CYCLES) + size + SPEC_DRAIN_CYCLES) * SPEC_CLOCK_NS)
+		block_ns = (1 + fft_log2 * (size / 2 + SPEC_DRAIN_CYCLES) + size + SPEC_DRAIN_CYCLES) * SPEC_CLOCK_NS;
 	period_ns = (uint64_t)period_us * 1000u;
 	return period_ns < block_ns << avg_log2 ? block_ns << avg_log2 : period_ns;
 }

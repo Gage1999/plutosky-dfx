@@ -1,10 +1,10 @@
 /*
  * Browser measurements of the spectrum view against a running service
- * Loads the page in headless Chromium, counts animation frames while rows arrive,
+ * Loads the page in headless Chromium, counts animation frames while static spectrum rows arrive,
  * and times how long a gain step at the radio takes to appear in the waterfall
  * Usage: ui-perf.mjs --url <base-url> [--seconds <per-run>] [--steps <gain-steps>] [--fixed-range]
  * With --fixed-range the waterfall colors do not follow the noise floor
- * The module, its parameters and the radio settings are put back before it ends
+ * The module stream is stopped meanwhile; it, the spectrum settings and the radio are put back before it ends
  */
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
@@ -18,14 +18,14 @@ const { values: options } = parseArgs({
   },
 });
 
-const PROFILE = 'spectrum-v1';
+// fixed averaging, so the row rate is the one asked for at any sample rate
 const RUNS = [
-  { fft_log2: 10, avg_log2: 4, row_period_us: 100000 },
-  { fft_log2: 12, avg_log2: 4, row_period_us: 100000 },
+  { fft_log2: 10, avg_auto: false, avg_log2: 4, row_period_us: 100000 },
+  { fft_log2: 12, avg_auto: false, avg_log2: 4, row_period_us: 100000 },
   // the service sends a client at most 20 frames per second
-  { fft_log2: 12, avg_log2: 4, row_period_us: 50000 },
+  { fft_log2: 12, avg_auto: false, avg_log2: 4, row_period_us: 50000 },
 ];
-const STEP_RUNS = [RUNS[0], { fft_log2: 10, avg_log2: 4, row_period_us: 50000 }];
+const STEP_RUNS = [RUNS[0], { fft_log2: 10, avg_auto: false, avg_log2: 4, row_period_us: 50000 }];
 const GAIN_DB = [60, 20];
 const SETTLE_MS = 1500;
 
@@ -40,6 +40,8 @@ const spread = (values, digits = 1) =>
 /* Runs in the page before its own script: times every binary WebSocket message and every animation frame */
 function instrument() {
   const HEADER_BYTES = 32;
+  const FRAME_TYPE_SPECTRUM_ROW = 2;
+  const isRow = (data) => typeof data !== 'string' && new DataView(data).getUint8(2) === FRAME_TYPE_SPECTRUM_ROW;
   const perf = { rows: [], frames: [], level: null, waiting: null };
   window.perf = perf;
 
@@ -56,7 +58,7 @@ function instrument() {
       let level = 0;
       // registered before the page sets onmessage, so it runs first
       this.addEventListener('message', (message) => {
-        if (typeof message.data === 'string') return;
+        if (!isRow(message.data)) return;
         arrived = performance.now();
         level = rowMedian(message.data);
         perf.level = level;
@@ -64,7 +66,7 @@ function instrument() {
       // registered after the page has set onmessage, so it runs last
       setTimeout(() =>
         this.addEventListener('message', (message) => {
-          if (typeof message.data === 'string') return;
+          if (!isRow(message.data)) return;
           const handled = performance.now();
           const row = { arrived, handled, shown: 0 };
           perf.rows.push(row);
@@ -108,7 +110,7 @@ async function settled(base) {
 }
 
 async function setParameters(base, parameters) {
-  await request(base, 'PUT', '/api/v1/mode/parameters', { parameters });
+  await request(base, 'PUT', '/api/v1/spectrum', { parameters });
   await sleep(SETTLE_MS);
 }
 
@@ -178,8 +180,8 @@ async function run(base) {
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     await page.addInitScript(instrument);
-    await request(base, 'POST', '/api/v1/mode', { profile: PROFILE, parameters: RUNS[0] });
-    await settled(base);
+    if (before.dfx.state === 'ACTIVE') await request(base, 'PUT', '/api/v1/stream', { run: false });
+    await request(base, 'PUT', '/api/v1/spectrum', { run: true, parameters: RUNS[0] });
     await page.goto(base);
     await page.locator('canvas.waterfall').waitFor();
     if (options['fixed-range']) await page.locator('#waterfall-auto').uncheck();
@@ -232,10 +234,12 @@ async function run(base) {
       gain_mode: radio.gain_mode,
       ...(radio.gain_mode === 'manual' ? { gain_db: radio.gain_db } : {}),
     });
-    if (before.module) {
-      await request(base, 'POST', '/api/v1/mode', { profile: before.module.profile, parameters: before.module.parameters });
-      await settled(base);
-    }
+    const { avg_log2: avgLog2, ...spectrum } = before.spectrum.parameters;
+    await request(base, 'PUT', '/api/v1/spectrum', {
+      run: before.spectrum.state === 'RUNNING',
+      parameters: spectrum.avg_auto ? spectrum : { ...spectrum, avg_log2: avgLog2 },
+    });
+    if (before.dfx.state === 'ACTIVE') await request(base, 'PUT', '/api/v1/stream', { run: true });
   }
 }
 

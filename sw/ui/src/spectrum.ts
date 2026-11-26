@@ -1,14 +1,20 @@
 /*
- * The spectrum card: the newest SPEC_AVG_PEAK_U16 row as two lines, average and peak, and a waterfall of
- * the rows before it, on a frequency axis taken from the stream epoch
+ * The spectrum card: the static spectrum's settings, how much of the signal it uses, its newest row as two
+ * lines, average and peak, and a waterfall of the rows before it, on a frequency axis from the spectrum epoch
  * The waterfall shows the average or the peak; that choice and its color range, which follows the noise
  * floor or is set on the page, are kept in the browser
  */
+import { ApiError, putSpectrum } from './api';
 import { card, el, setText } from './dom';
-import { trimmed } from './format';
-import { changed, loadedProfile, state } from './state';
+import { formatHz, trimmed } from './format';
+import { changed, state } from './state';
+import type { FrameHeader, SpectrumStatus } from './types';
 
-export const PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5;
+const PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5;
+const ROW_TIMES_MS = [50, 100, 200, 500, 1000];
+// how far back the share used and the row rate are measured, and the shortest span of input that gives a figure
+const USAGE_WINDOW_MS = 5500;
+const USAGE_SPAN_MIN_S = 1.5;
 
 // spectrum scale: 256 per factor of two in power, a full-scale tone reads 11263
 const FULL_SCALE_VALUE = 11263;
@@ -94,7 +100,7 @@ function buildRamp(): Uint8ClampedArray {
 
 /* Frequency of a position across the plot, 0 at the left edge and 1 at the right */
 function frequencyAt(fraction: number): number | null {
-  const epoch = state.epoch;
+  const epoch = state.spectrumEpoch;
   return epoch ? epoch.center_frequency_hz + (fraction - 0.5) * epoch.sample_rate_sps : null;
 }
 
@@ -188,8 +194,9 @@ function drawLine(): void {
 
 function drawReadout(): void {
   if (!view) return;
-  if (!row || !peakRow || !state.epoch) {
-    setText(view.readout, 'No rows received in this stream epoch.');
+  const epoch = state.spectrumEpoch;
+  if (!row || !peakRow || !epoch) {
+    setText(view.readout, epoch ? 'No rows received in this spectrum epoch yet.' : 'No rows: the spectrum is not running.');
     setText(view.cursor, '');
     return;
   }
@@ -197,8 +204,8 @@ function drawReadout(): void {
   const peak = peakRow;
   let strongest = 0;
   for (let bin = 1; bin < peak.length; bin++) if (peak[bin]! > peak[strongest]!) strongest = bin;
-  const binHz = state.epoch.sample_rate_sps / average.length;
-  const frequencyOf = (bin: number) => state.epoch!.center_frequency_hz + (bin - average.length / 2) * binHz;
+  const binHz = epoch.sample_rate_sps / average.length;
+  const frequencyOf = (bin: number) => epoch.center_frequency_hz + (bin - average.length / 2) * binHz;
   const levels = (bin: number) => `average ${average[bin]!.toFixed(1)} dBFS, peak ${peak[bin]!.toFixed(1)} dBFS`;
   setText(
     view.readout,
@@ -314,10 +321,11 @@ export function resetSpectrum(): void {
   }
 }
 
-/* Takes one SPEC_AVG_PEAK_U16 payload of the current epoch: the new lines, and one more waterfall row */
-export function addSpectrumRow(payload: DataView): void {
+/* Takes one spectrum row: the new lines and one more waterfall row; a row from another epoch is dropped */
+export function addSpectrumRow(header: FrameHeader, payload: DataView): void {
   const size = payload.byteLength / 4;
-  if (!view || size < 2 || !Number.isInteger(size)) return;
+  if (!view || state.spectrumEpoch === null || header.epoch !== state.spectrumEpoch.spectrum_epoch) return;
+  if (header.payloadFormat !== PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 || size < 2 || !Number.isInteger(size)) return;
   if (!row || row.length !== size) row = new Float32Array(size);
   if (!peakRow || peakRow.length !== size) peakRow = new Float32Array(size);
   // N average values, then N peak values; each half starts at the center frequency, so its upper half holds
@@ -352,11 +360,85 @@ export function addSpectrumRow(payload: DataView): void {
   lineStale = true;
 }
 
+interface UsageSample {
+  atMs: number;
+  epoch: number;
+  inputSamples: number;
+  samplesUsed: number;
+  rows: number;
+}
+
+/* Counter readings of the current spectrum epoch over the last few seconds, oldest first */
+let usage: UsageSample[] = [];
+let usageFrom: SpectrumStatus | null = null;
+
+/* Keeps one reading of the spectrum counters; readings repeated during a switch are not taken */
+function sampleUsage(spectrum: SpectrumStatus, switching: boolean): void {
+  if (spectrum === usageFrom) return;
+  usageFrom = spectrum;
+  if (switching || spectrum.state !== 'RUNNING') return;
+  const now = performance.now();
+  usage = usage.filter((sample) => sample.epoch === spectrum.spectrum_epoch && now - sample.atMs <= USAGE_WINDOW_MS);
+  usage.push({
+    atMs: now,
+    epoch: spectrum.spectrum_epoch,
+    inputSamples: spectrum.counters.input_samples,
+    samplesUsed: spectrum.counters.samples_used,
+    rows: spectrum.counters.output_frames,
+  });
+}
+
+/*
+ * The share of samples used and the rows per second over the kept readings, timed by the input sample count,
+ * not the browser's clock; null until they span long enough
+ */
+function measuredUsage(sampleRate: number): { share: number; rowsPerSecond: number } | null {
+  const first = usage[0];
+  const last = usage[usage.length - 1];
+  const input = last && first ? last.inputSamples - first.inputSamples : 0;
+  if (!first || !last || sampleRate <= 0 || input < USAGE_SPAN_MIN_S * sampleRate) return null;
+  return {
+    share: (last.samplesUsed - first.samplesUsed) / input,
+    rowsPerSecond: ((last.rows - first.rows) * sampleRate) / input,
+  };
+}
+
+function formatShare(share: number): string {
+  return share >= 0.9995 ? '100 %' : `${(share * 100).toFixed(share < 0.1 ? 2 : 1)} %`;
+}
+
 /* Builds the spectrum card and returns it with its redraw function */
 export function spectrumView(): { panel: HTMLElement; update(): void } {
   const { panel, content } = card('Spectrum', 'spectrum');
+  const settingSelect = (id: string, title: string) => {
+    const select = el('select');
+    select.id = id;
+    const label = el('label', '', title);
+    label.htmlFor = id;
+    return { select, row: el('div', 'field', label, el('div', 'control', select)) };
+  };
+  const fftSize = settingSelect('spectrum-fft-size', 'FFT size');
+  const rowTime = settingSelect('spectrum-row-time', 'Row time');
+  const averaging = el('span', 'value');
+  averaging.id = 'spectrum-averaging';
+  const used = el('span', 'value');
+  used.id = 'spectrum-usage';
+  const settingResult = el('p', 'result');
+  const settings = el(
+    'div',
+    'spectrum-settings',
+    fftSize.row,
+    rowTime.row,
+    el('div', 'field', el('span', '', 'Averaging'), el('div', 'control', averaging)),
+    el('div', 'field', el('span', '', 'Signal used'), el('div', 'control', used)),
+    settingResult,
+  );
+  const stateLine = el('p', 'summary');
+  stateLine.id = 'spectrum-state';
   const readout = el('p', 'summary');
+  readout.id = 'spectrum-readout';
   const cursor = el('p', 'hint');
+  cursor.id = 'spectrum-pointer';
   const line = el('canvas', 'spectrum-line');
   const waterfall = el('canvas', 'waterfall');
   waterfall.width = 1024;
@@ -408,8 +490,73 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
       `Waterfall: the newest row is at the top, ${WATERFALL_ROWS} rows deep. A level outside the color range takes the color of the nearer end. ` +
       'While the range follows the noise floor, the weakest color sits at the middle level of the rows and the span between the two ends is kept.',
   );
-  content.append(readout, cursor, plot, range, rangeError, caption);
+  const settingsCaption = el(
+    'p',
+    'hint',
+    'The service chooses how many FFTs go into each row: enough to keep the spectrum busy for the whole row time, so it uses as much of the signal as it can. ' +
+      'The count is a power of two, so a row can take up to twice the time chosen. Each change starts a new spectrum epoch and clears the picture.',
+  );
+  content.append(stateLine, settings, settingsCaption, readout, cursor, plot, range, rangeError, caption);
   view = { panel, line, waterfall, readout, cursor };
+
+  let busy = false;
+  let fftOptionsFor = '';
+  let rowOptionsFor = '';
+
+  const applySetting = async () => {
+    if (busy) return;
+    busy = true;
+    setText(settingResult, '');
+    settingResult.className = 'result';
+    changed();
+    try {
+      const reply = await putSpectrum({
+        fft_log2: Number(fftSize.select.value),
+        row_period_us: Number(rowTime.select.value),
+        avg_auto: true,
+      });
+      if (state.status) state.status.spectrum = reply;
+    } catch (error) {
+      setText(settingResult, `Not changed: ${error instanceof ApiError ? error.message : String(error)}.`);
+      settingResult.className = 'result error';
+    } finally {
+      busy = false;
+      changed();
+    }
+  };
+  fftSize.select.addEventListener('change', () => void applySetting());
+  rowTime.select.addEventListener('change', () => void applySetting());
+
+  /* Fills the two lists from the schema and the radio's sample rate, keeping the value in use listed */
+  const fillOptions = (spectrum: SpectrumStatus, sampleRate: number) => {
+    const schema = state.spectrumSchema?.parameters ?? [];
+    const fft = schema.find((parameter) => parameter.name === 'fft_log2');
+    const fftNow = Number(spectrum.parameters.fft_log2);
+    const fftLow = Math.min(fft?.min ?? fftNow, fftNow);
+    const fftHigh = Math.max(fft?.max ?? fftNow, fftNow);
+    const fftKey = `${fftLow}:${fftHigh}:${sampleRate}`;
+    if (fftKey !== fftOptionsFor) {
+      fftOptionsFor = fftKey;
+      fftSize.select.replaceChildren();
+      for (let log2 = fftLow; log2 <= fftHigh; log2++) {
+        const points = 2 ** log2;
+        const bins = sampleRate > 0 ? `, ${formatHz(Math.round(sampleRate / points))} bins` : '';
+        fftSize.select.append(new Option(`${points} points${bins}`, String(log2)));
+      }
+    }
+    const period = schema.find((parameter) => parameter.name === 'row_period_us');
+    const periodNow = Number(spectrum.parameters.row_period_us);
+    const periods = ROW_TIMES_MS.map((ms) => ms * 1000).filter(
+      (us) => us >= (period?.min ?? 0) && us <= (period?.max ?? Infinity),
+    );
+    if (!periods.includes(periodNow)) periods.push(periodNow);
+    periods.sort((a, b) => a - b);
+    const rowKey = periods.join(',');
+    if (rowKey !== rowOptionsFor) {
+      rowOptionsFor = rowKey;
+      rowTime.select.replaceChildren(...periods.map((us) => new Option(`${trimmed(us / 1000, 3)} ms`, String(us))));
+    }
+  };
 
   try {
     const saved = JSON.parse(localStorage.getItem(COLOR_RANGE_STORAGE_KEY) ?? 'null') as { min: number; max: number; auto?: boolean } | null;
@@ -497,12 +644,57 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   }).observe(plot);
 
   const update = () => {
-    const shown = loadedProfile()?.payload_format === 'SPEC_AVG_PEAK_U16';
+    const status = state.status;
+    const shown = status !== null;
     if (panel.hidden === shown) {
       panel.hidden = !shown;
       lineStale = true;
     }
-    if (!shown) return;
+    if (!status) return;
+    const spectrum = status.spectrum;
+    const available = spectrum.state !== 'FAILED';
+    settings.hidden = settingsCaption.hidden = plot.hidden = range.hidden = caption.hidden = !available;
+    readout.hidden = cursor.hidden = !available;
+    if (!available) {
+      setText(stateLine, `The spectrum is not available: ${spectrum.error ?? 'no reason given'}.`);
+      return;
+    }
+    const end = state.spectrumEnd;
+    setText(
+      stateLine,
+      spectrum.state === 'RUNNING'
+        ? ''
+        : `The spectrum is stopped${end ? ` (${end.reason.replace('_', ' ')})` : ''}. Its settings are kept for the next start.`,
+    );
+    stateLine.hidden = spectrum.state === 'RUNNING';
+
+    sampleUsage(spectrum, status.dfx.state === 'SWITCHING');
+    fillOptions(spectrum, status.radio.sample_rate_sps);
+    if (!busy) {
+      fftSize.select.value = String(spectrum.parameters.fft_log2);
+      rowTime.select.value = String(spectrum.parameters.row_period_us);
+    }
+    fftSize.select.disabled = rowTime.select.disabled = busy;
+    const count = 2 ** Number(spectrum.parameters.avg_log2);
+    setText(
+      averaging,
+      spectrum.parameters.avg_auto === false
+        ? `${count} FFTs per row, fixed through the API; a change here makes it automatic again`
+        : `automatic: ${count} FFTs per row`,
+    );
+    const measured = spectrum.state === 'RUNNING' ? measuredUsage(state.spectrumEpoch?.sample_rate_sps ?? status.radio.sample_rate_sps) : null;
+    setText(
+      used,
+      measured === null
+        ? spectrum.state === 'RUNNING'
+          ? 'measuring'
+          : 'none while stopped'
+        : `${formatShare(measured.share)} of the samples; a row every ${trimmed(1000 / Math.max(measured.rowsPerSecond, 1e-3), 1)} ms, ` +
+            `${trimmed(measured.rowsPerSecond, 1)} per second`,
+    );
+    if (busy) setText(settingResult, 'Applying: the spectrum restarts with the new setting.');
+    else if (settingResult.className !== 'result error') setText(settingResult, '');
+
     if (lineStale) {
       lineStale = false;
       drawLine();

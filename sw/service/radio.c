@@ -184,6 +184,9 @@ static void apply_request(void *argument)
 			return refused(job, &previous, written, "rf_bandwidth_hz", result);
 	}
 	if (frequency_moves) {
+		// the spectrum's rows name the center of their epoch, so rows of two tunings must not share one
+		if (!job->spectrum_paused)
+			job->spectrum_paused = spectrum_pause("radio_change");
 		written |= WROTE_FREQUENCY;
 		if ((result = hw_write_radio_center_frequency(request->frequency)) != 0)
 			return refused(job, &previous, written, "center_frequency_hz", result);

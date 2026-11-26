@@ -2,7 +2,7 @@
  * Browser test of the built UI against a running service
  * Loads the page in headless Chromium, compares what it shows with the API,
  * and drives the radio form, the stream button, the parameter form,
- * the mode selector and the spectrum view
+ * the spectrum view and its settings, and the decoder card
  * Usage: ui-test.mjs --url <base-url>
  *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
  * Settings it changes are put back before it ends
@@ -132,6 +132,12 @@ async function run(base) {
   const counterValues = await Promise.all(counterLabels.map((label) => cellNumber('counters', label)));
   check('all twelve counters are shown as numbers (UI-03)', counterValues.every(Number.isFinite),
     counterValues.join(' '));
+  const spectrumLabels = [
+    'Spectrum input samples', 'Samples used in an FFT', 'Rows produced', 'Rows skipped', 'Rows with saturation',
+    'Spectrum input overruns', 'Spectrum DMA errors', 'Spectrum framing errors',
+  ];
+  const spectrumValues = await Promise.all(spectrumLabels.map((label) => cellNumber('counters', label)));
+  check('the eight spectrum counters are shown as numbers', spectrumValues.every(Number.isFinite), spectrumValues.join(' '));
   // the count arrives with the first status event, up to a second after the page opens
   await sleep(1500);
   check('the page counts itself as a connected page', (await cellNumber('counters', 'Connected pages')) >= 1);
@@ -221,7 +227,7 @@ async function run(base) {
 
   // a failed switch: only the mock this test starts itself has a fault to make one fail
   if (options.spawn) {
-    const banner = page.locator('.banner.error');
+    const banner = page.locator('#switch-failure');
     check('no failure message is shown before a switch fails', !(await banner.isVisible()));
     await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
     await banner.waitFor();
@@ -235,45 +241,108 @@ async function run(base) {
     check('the message goes away after the next successful switch', true);
   }
 
-  // mode selector and spectrum view
+  // spectrum view: the static spectrum, shown whatever module the partition holds
   const profiles = (await (await fetch(`${base}/api/v1/profiles`)).json()).profiles;
-  if (!before.module?.profile || !profiles.some((profile) => profile.name === 'spectrum-v1' && profile.loadable)) {
-    console.log('skip  mode selector and spectrum view: spectrum-v1 is not installed');
-  } else {
-    const modeSelect = page.locator('#mode-select');
-    const modeButton = page.locator('.card.mode button.primary');
-    const modeSummary = page.locator('.card.mode .summary');
-    const spectrumCard = page.locator('.card.spectrum');
-    const spectrumSummary = page.locator('.card.spectrum .summary');
-    const waterfallRows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
-    const waterfallWidth = () => page.evaluate(() => document.querySelector('canvas.waterfall').width);
-
-    const offered = await modeSelect.locator('option:not([disabled])').evaluateAll((list) => list.map((option) => option.value));
-    const loadable = profiles.filter((profile) => profile.loadable).map((profile) => profile.name);
-    check('the mode list offers every installed profile (UI-04)', loadable.every((name) => offered.includes(name)),
-      `page ${offered}, API ${loadable}`);
-    check('the mode list starts on the loaded module', (await modeSelect.inputValue()) === before.module.profile);
-    check('no spectrum is shown for a module that sends none', !(await spectrumCard.isVisible()));
-
-    await modeSelect.selectOption('spectrum-v1');
-    await modeButton.click();
-    if (options.spawn) {
-      await page.locator('header .badge.state-switching').waitFor();
-      const text = await modeSummary.innerText();
-      check('a switch shows a switching state with its stage, and the controls are off (UI-05)',
-        text.startsWith('Switching') && (await modeButton.isDisabled()), text);
+  const spectrumCard = page.locator('.card.spectrum');
+  const spectrumReadout = page.locator('#spectrum-readout');
+  const pointer = page.locator('#spectrum-pointer');
+  const averaging = page.locator('#spectrum-averaging');
+  const usage = page.locator('#spectrum-usage');
+  const fftSize = page.locator('#spectrum-fft-size');
+  const rowTime = page.locator('#spectrum-row-time');
+  const waterfallRows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
+  const waterfallWidth = () => page.evaluate(() => document.querySelector('canvas.waterfall').width);
+  const rowsAtLeast = (rows, columns) => page.waitForFunction(([wanted, width]) => {
+    const canvas = document.querySelector('canvas.waterfall');
+    return Number(canvas.dataset.rows) >= wanted && (width === null || canvas.width === width);
+  }, [rows, columns ?? null], { timeout: 15000 });
+  const putSpectrum = async (parameters) =>
+    (await fetch(`${base}/api/v1/spectrum`, { method: 'PUT', body: JSON.stringify({ parameters }) })).json();
+  /* Reads the status until the test passes or the time runs out; returns the last status read */
+  const statusWhen = async (test, timeoutMs = 8000) => {
+    const ends = Date.now() + timeoutMs;
+    let latest = await getStatus();
+    while (!test(latest) && Date.now() < ends) {
+      await sleep(200);
+      latest = await getStatus();
     }
-    await spectrumCard.waitFor();
-    await page.waitForFunction(() => Number(document.querySelector('canvas.waterfall').dataset.rows) >= 30);
+    return latest;
+  };
+  // the page's text for a frequency, as src/format.ts writes it
+  const hzText = (hz) => (hz >= 1e6 ? `${mega(hz)} MHz` : hz >= 1e3 ? `${(hz / 1e3).toFixed(3).replace(/\.?0+$/, '')} kHz` : `${hz} Hz`);
+  const staticDefaults = { fft_log2: 10, avg_auto: true, row_period_us: 100000 };
+  const staticFixed = { fft_log2: 10, avg_auto: false, avg_log2: 4, row_period_us: 100000 };
+
+  status = await getStatus();
+  if (status.spectrum.state !== 'RUNNING') {
+    console.log(`skip  spectrum view: the static spectrum is ${status.spectrum.state} (${status.spectrum.error})`);
+    if (status.spectrum.state === 'FAILED') {
+      check('a failed spectrum is named in a banner', (await page.locator('#spectrum-failure').innerText()).includes(status.spectrum.error));
+    }
+  } else {
+    await putSpectrum(staticDefaults);
+    await rowsAtLeast(10, 1024);
     status = await getStatus();
-    check('choosing Spectrum on the page loads spectrum-v1 and starts its stream',
-      status.module?.profile === 'spectrum-v1' && status.dfx.state === 'ACTIVE', `${status.module?.profile}, ${status.dfx.state}`);
-    check('the header and the mode card name the new module',
-      (await page.locator('header .headline').first().innerText()) === 'Spectrum' && (await modeSummary.innerText()).includes('spectrum-v1'));
-    const size = 2 ** status.module.parameters.fft_log2;
-    check('the waterfall has one column per bin and gains rows', (await waterfallWidth()) === size, `${await waterfallWidth()} columns`);
-    const summary = await spectrumSummary.innerText();
+    check('the spectrum is shown from the static spectrum, with no spectrum module loaded',
+      (await spectrumCard.isVisible()) && status.module?.profile !== 'spectrum-v1', `module ${status.module?.profile}`);
+    check('the waterfall has one column per bin and gains rows', (await waterfallWidth()) === 1024, `${await waterfallWidth()} columns`);
+    check('the averaging is automatic, with the count the service chose',
+      status.spectrum.parameters.avg_auto === true
+        && (await averaging.innerText()) === `automatic: ${2 ** status.spectrum.parameters.avg_log2} FFTs per row`,
+      await averaging.innerText());
+    const sizes = await fftSize.locator('option').allInnerTexts();
+    const rate = status.radio.sample_rate_sps;
+    check('the FFT sizes are listed with their bin widths at the radio\'s sample rate',
+      sizes.length === 5 && sizes[2] === `1024 points, ${hzText(Math.round(rate / 1024))} bins` && sizes[0].startsWith('256 points'),
+      sizes.join(' | '));
+    check('the row times are listed, the one in use chosen',
+      (await rowTime.locator('option').allInnerTexts()).join(' ') === '50 ms 100 ms 200 ms 500 ms 1000 ms'
+        && (await rowTime.inputValue()) === '100000');
+
+    let epochBefore = status.spectrum.spectrum_epoch;
+    let rowsBefore = await waterfallRows();
+    await fftSize.selectOption('12');
+    await rowsAtLeast(1, 4096);
+    const rowsAfter = await waterfallRows();
+    status = await statusWhen((latest) => latest.spectrum.parameters.fft_log2 === 12);
+    check('an FFT size chosen on the page is applied, the averaging chosen again for it',
+      status.spectrum.parameters.fft_log2 === 12 && status.spectrum.parameters.avg_auto === true
+        && (await averaging.innerText()) === `automatic: ${2 ** status.spectrum.parameters.avg_log2} FFTs per row`,
+      JSON.stringify(status.spectrum.parameters));
+    check('the new spectrum epoch starts the waterfall again with the new size (UI-05)',
+      status.spectrum.spectrum_epoch > epochBefore && rowsAfter < rowsBefore, `rows ${rowsBefore} then ${rowsAfter}`);
+    // the share used and the row rate on the page against the counters over the same few seconds, in one epoch,
+    // so neither span holds the rows the mock drops while a module load holds its hardware thread
+    await usage.filter({ hasText: '%' }).waitFor({ timeout: 10000 });
+    const first = await getStatus();
+    const firstAt = performance.now();
+    await sleep(4000);
+    const second = await getStatus();
+    const seconds = (performance.now() - firstAt) / 1000;
+    const counted = (key) => second.spectrum.counters[key] - first.spectrum.counters[key];
+    const apiShare = (100 * counted('samples_used')) / counted('input_samples');
+    const apiRows = counted('output_frames') / seconds;
+    const usageText = await usage.innerText();
+    const shown = usageText.match(/^(\d+(?:\.\d+)?) % of the samples; a row every \d+(?:\.\d)? ms, (\d+(?:\.\d)?) per second$/);
+    check('the share of samples used and the row rate match the spectrum counters',
+      shown !== null && Math.abs(Number(shown[1]) - apiShare) <= 2 && Math.abs(Number(shown[2]) - apiRows) <= 1,
+      `page "${usageText}", counters ${apiShare.toFixed(1)} % and ${apiRows.toFixed(1)} rows/s`);
+
+    await rowTime.selectOption('200000');
+    status = await statusWhen((latest) => latest.spectrum.parameters.row_period_us === 200000);
+    check('a row time chosen on the page is applied', status.spectrum.parameters.row_period_us === 200000,
+      JSON.stringify(status.spectrum.parameters));
+
+    // fixed averaging of 16 FFTs for the levels below, which the mock's noise and burst are set for
+    await putSpectrum(staticFixed);
+    await averaging.filter({ hasText: 'fixed through the API' }).waitFor();
+    check('averaging fixed through the API is shown as fixed', (await averaging.innerText()).startsWith('16 FFTs per row'),
+      await averaging.innerText());
+    await rowsAtLeast(30, 1024);
+    const size = 1024;
+    const summary = await spectrumReadout.innerText();
     if (mock) {
+      status = await getStatus();
       const toneMhz = ((status.radio.center_frequency_hz + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
       check('the line shows the mock tone at its level and frequency, in the average and the peak',
         summary.startsWith(`Strongest bin: average -12.0 dBFS, peak -12.0 dBFS at ${toneMhz} MHz`), summary);
@@ -338,7 +407,7 @@ async function run(base) {
         return 46 + ((7 * columns) / 8 + 0.5) / columns * (canvas.clientWidth - 46 - 10);
       }, size);
       await page.locator('canvas.spectrum-line').hover({ position: { x: burstX, y: 100 } });
-      const burstText = await page.locator('.card.spectrum .hint').first().innerText();
+      const burstText = await pointer.innerText();
       const burstLevels = burstText.match(/average (-?\d+\.\d) dBFS, peak (-?\d+\.\d) dBFS/);
       check('the burst reads -30 dBFS in the peak and 12 dB lower in the average of 16 blocks',
         burstLevels !== null && Number(burstLevels[2]) === -30 && Math.abs(Number(burstLevels[1]) - -42) <= 0.1, burstText);
@@ -347,43 +416,92 @@ async function run(base) {
         /^Strongest bin: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(summary), summary);
     }
     await page.locator('canvas.spectrum-line').hover({ position: { x: 400, y: 100 } });
-    const pointer = page.locator('.card.spectrum .hint').first();
     await pointer.filter({ hasText: 'Pointer:' }).waitFor();
     check('the pointer reads the levels and frequency of one bin',
       /^Pointer: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(await pointer.innerText()),
       await pointer.innerText());
 
-    const sizeField = page.locator('#field-fft-size');
-    check('the FFT size is offered as real sizes', (await sizeField.locator('option').allInnerTexts()).join(' ') === '256 512 1024 2048 4096');
-    const rowsBefore = await waterfallRows();
-    const epochBefore = status.dfx.stream_epoch;
-    await sizeField.selectOption({ label: size === 4096 ? '2048' : '4096' });
-    await parameterApply.click();
-    await parameterResult.filter({ hasText: 'Applied' }).waitFor();
-    const newSize = size === 4096 ? 2048 : 4096;
-    await page.waitForFunction((columns) => {
-      const canvas = document.querySelector('canvas.waterfall');
-      return canvas.width === columns && Number(canvas.dataset.rows) >= 1;
-    }, newSize);
-    const rowsAfter = await waterfallRows();
-    status = await getStatus();
-    check('a size chosen from the list is applied to the module', 2 ** status.module.parameters.fft_log2 === newSize,
-      `fft_log2 ${status.module.parameters.fft_log2}`);
-    check('the new epoch starts the waterfall again with the new size (UI-05)',
-      status.dfx.stream_epoch > epochBefore && rowsAfter < rowsBefore, `rows ${rowsBefore} then ${rowsAfter}`);
+    await fftSize.selectOption('11');
+    status = await statusWhen((latest) => latest.spectrum.parameters.fft_log2 === 11);
+    await averaging.filter({ hasText: /^automatic/ }).waitFor();
+    check('a change on the page makes the averaging automatic again',
+      status.spectrum.parameters.avg_auto === true && (await averaging.innerText()).startsWith('automatic'),
+      JSON.stringify(status.spectrum.parameters));
 
-    await modeSelect.selectOption(before.module.profile);
+    // a retune starts a new spectrum epoch, so rows of two tunings never share the picture
+    await putSpectrum(staticDefaults);
+    await rowsAtLeast(5, 1024);
+    status = await getStatus();
+    epochBefore = status.spectrum.spectrum_epoch;
+    rowsBefore = await waterfallRows();
+    const centerBefore = status.radio.center_frequency_hz;
+    await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: centerBefore + 1000000 }) });
+    status = await statusWhen((latest) => latest.spectrum.spectrum_epoch > epochBefore && latest.spectrum.state === 'RUNNING');
+    await rowsAtLeast(1, 1024);
+    const retuned = status.radio.center_frequency_hz;
+    const axisLow = await page.evaluate(() => document.querySelector('canvas.waterfall').dataset.rows);
+    check('a retune starts the waterfall again under a new spectrum epoch (UI-05)',
+      status.spectrum.spectrum_epoch > epochBefore && Number(axisLow) < rowsBefore, `rows ${rowsBefore} then ${axisLow}`);
+    if (mock) {
+      const toneMhz = ((retuned + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
+      await spectrumReadout.filter({ hasText: `at ${toneMhz} MHz` }).waitFor();
+      check('the frequency axis follows the retune: the mock tone reads at its new frequency', true);
+    }
+    await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: centerBefore }) });
+    await statusWhen((latest) => latest.radio.center_frequency_hz === centerBefore && latest.spectrum.state === 'RUNNING');
+  }
+
+  // decoder card
+  if (!before.module?.profile) {
+    console.log('skip  decoder card: no module is loaded');
+  } else {
+    const modeSelect = page.locator('#mode-select');
+    const modeButton = page.locator('.card.mode button.primary');
+    const modeSummary = page.locator('.card.mode .summary');
+    const listed = await modeSelect.locator('option:not([disabled])').evaluateAll((list) => list.map((option) => option.value));
+    const offered = profiles.filter((profile) => profile.loadable && profile.offered).map((profile) => profile.name);
+    check('the decoder list offers every installed decoder and no test module (UI-04)',
+      offered.every((name) => listed.includes(name)) && listed.every((name) => offered.includes(name)) && !listed.includes('spectrum-v1'),
+      `page ${listed}, API ${offered}`);
+    check('the card is titled Decoder and starts on the loaded module',
+      (await page.locator('.card.mode h2').innerText()) === 'Decoder' && (await modeSelect.inputValue()) === before.module.profile);
+    if (before.module.profile === 'null-v1') {
+      check('null-v1 is listed and named in the header as no decoder',
+        (await modeSelect.locator('option[value="null-v1"]').innerText()) === 'No decoder'
+          && (await page.locator('header .headline').first().innerText()) === 'No decoder');
+    }
+
+    status = await getStatus();
+    const spectrumRunning = status.spectrum.state === 'RUNNING';
+    const spectrumEpoch = status.spectrum.spectrum_epoch;
+    const rowsBefore = spectrumRunning ? await waterfallRows() : 0;
+    const transitionBefore = status.dfx.transition_id;
+    check('choosing the loaded module offers to reload it', (await modeButton.innerText()) === 'Reload');
     await modeButton.click();
-    await spectrumCard.waitFor({ state: 'hidden' });
+    if (options.spawn) {
+      await page.locator('header .badge.state-switching').waitFor();
+      const text = await modeSummary.innerText();
+      check('a switch shows a switching state with its stage, and the controls are off (UI-05)',
+        text.startsWith('Switching') && text.includes('the spectrum keeps running') && (await modeButton.isDisabled()), text);
+    }
+    status = await statusWhen((latest) => latest.dfx.transition_id > transitionBefore && latest.dfx.state !== 'SWITCHING', 15000);
     await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
+    check('a reload from the page loads the module again and starts its stream',
+      status.module?.profile === before.module.profile && status.dfx.state === 'ACTIVE', `${status.module?.profile}, ${status.dfx.state}`);
+    if (spectrumRunning) {
+      await sleep(1000);
+      const rowsAfter = await waterfallRows();
+      status = await getStatus();
+      check('the spectrum keeps its epoch and its waterfall through a decoder switch',
+        status.spectrum.spectrum_epoch === spectrumEpoch && rowsAfter > rowsBefore, `rows ${rowsBefore} then ${rowsAfter}`);
+    }
     if (before.dfx.state !== 'ACTIVE') {
       await page.locator('.card.stream button', { hasText: 'Stop stream' }).click();
       await page.locator('.card.stream button', { hasText: 'Start stream' }).waitFor();
     }
     status = await getStatus();
-    check('switching back restores the first module and the stream state, and the spectrum goes away',
-      status.module?.profile === before.module.profile && status.dfx.state === before.dfx.state,
-      `${status.module?.profile}, ${status.dfx.state}`);
+    check('the module and the stream state are as before', status.module?.profile === before.module.profile
+      && status.dfx.state === before.dfx.state, `${status.module?.profile}, ${status.dfx.state}`);
   }
 
   check('the page logged no errors', pageErrors.length === 0, pageErrors.join(' | '));

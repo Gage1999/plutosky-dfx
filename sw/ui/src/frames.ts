@@ -27,7 +27,7 @@ export function resetFrames(): void {
 /* Counts one received frame; false for a frame from before the current epoch, which is discarded */
 export function countFrame(header: FrameHeader, payload: DataView): boolean {
   const frames = state.frames;
-  if (state.epoch === null || header.streamEpoch !== state.epoch.stream_epoch) {
+  if (state.epoch === null || header.epoch !== state.epoch.stream_epoch) {
     frames.staleDiscarded++;
     return false;
   }

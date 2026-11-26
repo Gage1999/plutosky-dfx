@@ -231,7 +231,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Group | Checks |
 |---|---|
 | `GET /api/v1/status` | every field in SVC-07 and counter in SVC-08 present with the right type; radio settings inside the reported limits; no transmit capability |
-| `GET /api/v1/profiles` | name format, identity, parameter schema; `null-v1` listed; the loaded module is a listed profile |
+| `GET /api/v1/profiles` | name format, identity, `loadable` and `offered` flags, parameter schema; `null-v1` listed, offered and titled "No decoder"; `spectrum-v1`, where listed, not offered; the static spectrum's schema with `avg_auto` as a boolean; the loaded module is a listed profile |
 | `PUT /api/v1/radio`, accepted | all six settings, one setting alone, an empty request; the reply and the next status reply both show the read-back (RAD-01, RAD-04) |
 | `PUT /api/v1/radio`, flagged | frequency below and above the guaranteed range, bandwidth above 20 MHz, rate above 30.72 MSPS, bandwidth wider than the sample rate: accepted with a warning each; the lowest rate accepted without one (RAD-03, RAD-07) |
 | `PUT /api/v1/radio`, adjusted | a frequency move into a band with a narrower gain range, with the gain held and with a gain in the request: the gain lands on the nearest allowed value with an `adjusted` warning, which the status reply does not repeat |
@@ -251,7 +251,7 @@ against `api.md` with `tools/svc-contract-test.py`.  No board is needed.
 | Later endpoints | captures answer 501 `not_implemented` until their step |
 | Static files | `/` serves `index.html`; a missing file gives 404; a path climbing out of the bundle is not served |
 | A different module | where `spectrum-v1` is installed: a switch from `null-v1`, the epoch and status of the new module, `SPEC_AVG_PEAK_U16` rows at about 10 per second with no peak below its average, an FFT size change to 4096, a size above the limit refused, and the switch back to `null-v1`.  Mock only: the fake's tone in bin N/8 at its exact value in both halves, and its burst in bin 3N/8 at its exact peak value |
-| Static spectrum | where the static design has one: identity and build ID against the booted static commit; `spectrum_epoch` event and type 2 rows at about 10 per second beside the module's frames; bad requests change nothing; an FFT size change, a stop, a start with parameters and a sample-rate change each end and start the right epochs; the module's stream is untouched by all of them |
+| Static spectrum | where the static design has one: with `avg_auto` the FFTs per row are the fewest that fill the row period, by the test's own copy of the rule; identity and build ID against the booted static commit; with fixed averaging a `spectrum_epoch` event and type 2 rows at about 10 per second beside the module's frames; bad requests change nothing, including `avg_auto` that is not a boolean and `avg_log2` while `avg_auto` is true; an FFT size change, a stop and a start with parameters each end and start the right epochs; a sample-rate change starts a new epoch with the averaging chosen again for the new rate; a center-frequency change starts a new epoch with the new center; the module's stream is untouched by all of them |
 | Static spectrum through a switch | rows keep one epoch and a rising sequence across a module switch.  On the board none may be lost; the mock's switch is stretched to 400 ms, so it may lose two |
 | Static spectrum fails its self-test | mock only: state `FAILED` with the reason, requests refused with `wrong_state`, no rows, modules load and stream |
 
@@ -344,23 +344,31 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | a typed module parameter is applied, the epoch goes up, the frame rate follows | |
 | an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
 | mock only: a failed switch shows a message with the stage, the reason and the restored module; the stream runs again; the message goes after the next successful switch | UI-06 |
-| the mode list offers every installed profile and starts on the loaded one; no spectrum card for a module that sends none | UI-04 |
-| mock only: during a switch the page shows the switching state and its stage, with the mode controls off | UI-05 |
-| choosing Spectrum loads `spectrum-v1` and starts its stream; the header and the mode card name it | UI-04 |
-| the waterfall has one column per bin and gains rows; the line reports the strongest bin's average and peak; the pointer reads both for one bin | SPEC-02 |
+| the spectrum card shows the static spectrum with no spectrum module loaded; the waterfall has one column per bin and gains rows | SPEC-02 |
+| the averaging reads automatic with the count the service chose; the FFT sizes are listed with their bin widths at the radio's sample rate; the row times are listed with the one in use chosen | |
+| an FFT size chosen on the page is applied with the averaging chosen again; the new spectrum epoch starts the waterfall again at the new width; a chosen row time is applied | UI-05 |
+| over 4 s of one spectrum epoch, the share of samples used and the rows per second on the page are within 2 points and 1 row per second of the spectrum counters | |
+| averaging fixed through the API is shown as fixed, and the next change on the page makes it automatic again | |
+| with fixed averaging, 16 FFTs per row: the line reports the strongest bin's average and peak; the pointer reads both for one bin | SPEC-02 |
 | mock only: the strongest bin is the fake's tone at -12.0 dBFS in both, at its frequency; the newest waterfall row is red there and not at the noise floor | |
 | mock only: the waterfall starts on the peak, its color range on the peak's noise floor, -75 to -25 dBFS, and the floor is dark blue; with following off a typed range repaints the rows already shown and an unusable one is refused with a message; following again keeps the span | |
 | mock only: the average in the waterfall follows the average floor, -80 dBFS, and the peak can be chosen again; the pointer on the fake's burst reads -30 dBFS in the peak and 12 dB less in the average of 16 blocks | |
-| the FFT size is a list of real sizes; a chosen size is applied; the new epoch starts the waterfall again at the new width | UI-05 |
-| switching back restores the first module and the stream state, and the spectrum card goes away | |
+| a retune starts the waterfall again under a new spectrum epoch; mock only: the fake's tone then reads at its new frequency | UI-05 |
+| the eight spectrum counters are shown | |
+| the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-04 |
+| Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
+| the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
 
 - The script puts back the frequency, the parameter, the module and the
-  stream state it found
-- The mode and spectrum checks are skipped where `spectrum-v1` is not
-  installed
+  stream state it found, and leaves the static spectrum at its service
+  defaults
+- The spectrum checks are skipped where the static spectrum is not
+  running; where it failed, the banner naming the reason is checked instead
 - The mock the script starts takes 0.8 s per module load, so the switching
   state can be read from the page; a switch on the board is too short for
   that
+- Run on 2026-11-26, step A6, against the mock (three runs) and the board,
+  service of the working tree on static build `f2c0d908`: all checks passed
 - Run on 2026-11-16 with the mode and spectrum checks against the mock and
   the board: all checks passed
 - Run on 2026-11-15 against the mock, the board, and the dev server proxying
@@ -467,7 +475,10 @@ new kernel lines with no fault.
 
 `make ui-perf` (`sw/ui/test/ui-perf.mjs`) loads the page from the deployed
 service in headless Chromium on the build host and measures the spectrum
-view.  It reports numbers only and has no pass condition.
+view.  It reports numbers only and has no pass condition.  Since step A6 it
+drives the static spectrum, with fixed averaging of 16 FFTs per row, and
+stops the module's stream meanwhile; the run below was made with the
+module `spectrum-v1`.
 
 | Measurement | How |
 |---|---|
@@ -484,7 +495,8 @@ view.  It reports numbers only and has no pass condition.
 - Options, passed through `UI_PERF_ARGS`: `--seconds N` per frame rate run,
   `--steps N` gain steps, `--fixed-range` to turn off the color range that
   follows the floor
-- The module, its parameters and the radio settings are put back at the end
+- The spectrum settings, the module's stream and the radio settings are put
+  back at the end
 
 Run on 2026-11-16: service `f514716` on the board, Chromium 159 headless
 with software drawing on the build host (Xeon X3430, 4 cores), page of

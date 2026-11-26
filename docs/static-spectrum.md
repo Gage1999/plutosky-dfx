@@ -8,9 +8,9 @@ butterfly per cycle): simulated (`make sim`), implemented with timing met,
 and on the board since 2026-11-20, static build `f2c0d908`.  `spectrum_v1`
 1.0.0 was on the board from 2026-11-16, static build `39920693`.  The service
 proves it at start and streams its rows beside the loaded module's frames;
-the API, version 1.2, is in `api.md`.  The UI does not show it yet: the
-spectrum the user sees is still the module `spectrum-v1`, loaded into the
-partition.
+the API, version 1.3, is in `api.md`.  Since step A6 (2026-11-26) the UI
+shows it at all times, with its settings (`ui.md`, "Spectrum view"), and
+no longer offers the module `spectrum-v1` as a mode.
 
 ## Why
 
@@ -103,13 +103,18 @@ The service drives the static spectrum with the register sequences of
    the build ID with the static build, run the self-test
 2. write the parameters, write `EGRESS_FRAME_BYTES`, open the egress gate,
    set `RUN`, open the ingress gate with RX1
-3. on a parameter or sample-rate change: clear `RUN`, wait for `IDLE`,
-   close the gates, then step 2 again
+3. on a parameter, sample-rate or center-frequency change: clear `RUN`,
+   wait for `IDLE`, close the gates, then step 2 again
+
+- With `avg_auto` true, the default, the service chooses `AVG_LOG2` before
+  every start: the fewest FFTs per row whose blocks fill the row period, so
+  rows follow each other (`api.md`, `PUT /api/v1/spectrum`).  The rule uses
+  the engine time of `spectrum_v1` 1.1, in `spectrum-v1.md`
 
 - The spectrum is not part of a mode switch: no stage of a switch stops it
 - The hardware thread is busy for about 90 ms during a partial load.  Two
-  DMA transfers are queued ahead, and rows come every 100 ms by default, so
-  no row is lost; one may arrive late.  With a row period under about 45 ms
+  DMA transfers are queued ahead, and rows come every 100 ms or more by
+  default, so no row is lost; one may arrive late.  With a row period under about 45 ms
   the two queued transfers last less than the load, and a row can be lost.
   The browser takes at most 20 rows per second (50 ms) anyway
 - A failed self-test at start is reported in the status and the spectrum
@@ -135,8 +140,8 @@ the count as `spectrum.counters.samples_used`, so the share is measured:
 
 | Check | Pass condition |
 |---|---|
-| `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with enough FFTs per row that rows are longer than 100 ms: the share used is within 2 percentage points of the formula |
-| `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, rows longer than 100 ms: at least 99.9 % used |
+| `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with the FFTs per row the service chooses for 100 ms rows: it chose what the rule gives, and the share used is within 2 percentage points of the formula |
+| `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, with the FFTs per row the service chooses: it chose what the rule gives, and at least 99.9 % is used |
 
 Run on 2026-11-20, static build `f2c0d908`, over 3 s each:
 
@@ -148,9 +153,11 @@ Run on 2026-11-20, static build `f2c0d908`, over 3 s each:
 | 1024 | 1024 | 7.68 MSPS | 100.00 % | 100 % |
 | 4096 | 256 | 7.68 MSPS | 100.00 % | 100 % |
 
-At the default settings (N = 1024, 16 FFTs, 100 ms rows) the counters read
-1039 rows and 17022976 samples used, exactly 1039 x 16384: 0.53 % of the
-input.
+At the defaults before API 1.3 (N = 1024, 16 FFTs, 100 ms rows) the
+counters read 1039 rows and 17022976 samples used, exactly 1039 x 16384:
+0.53 % of the input.  Since API 1.3 the default is automatic averaging, so
+the spectrum uses the share in the table from the start: 52.3 % at N = 1024
+and 30.72 MSPS, with a row every 130.6 ms.
 
 ## Size and timing
 
@@ -237,6 +244,18 @@ working tree deployed by `make deploy`:
 | the spectrum over the 100 switches | one spectrum epoch throughout, 760 rows, `dropped_frames` 0, no overrun, DMA or framing error |
 | `make ui-board-test` | passes: the UI ignores frame type 2 until it is taught to draw it |
 
+Step A6, 2026-11-26: API 1.3 and the UI that shows the static spectrum,
+service of the working tree deployed by `make deploy` on static build
+`f2c0d908`:
+
+| Check | Result |
+|---|---|
+| `make svc-board-test` | passes, with the automatic averaging, retune and `offered` checks |
+| rows through one module switch (contract test) | 30 rows in 3.0 s, none lost, largest sequence step 1 |
+| `make spectrum-test`, static part | the tone at -12.05 to -12.07 dBFS at all five FFT sizes; the service chose 8192, 2048 and 512 FFTs for N = 256, 1024 and 4096 at 30.72 MSPS, using 56.7 %, 52.3 % and 46.1 %, and 1024 and 256 for N = 1024 and 4096 at 7.68 MSPS, using 100.00 % |
+| `make phase3-test` | passes; 100 of 100 switches, ping 228 of 228 |
+| `make ui-board-test` | passes: the spectrum card shows the static spectrum with `null-v1` loaded, and it keeps its epoch and waterfall through a decoder switch |
+
 ## Decisions
 
 | Decision | Choice | Alternative |
@@ -246,4 +265,5 @@ working tree deployed by `make deploy`:
 | Output path | its own DMA on HP3 | rows merged into the decoder's DMA: no second DMA, but a busy decoder delays rows |
 | Share of the signal used | two data memories and one butterfly per cycle in the same core: about half at 30.72 MSPS, all at 14 MSPS and below | a streaming FFT taking a sample every cycle: all at every rate, a new core |
 | Average and peak | both in every row | one chosen by a setting: half the row size, no peak memory |
+| FFTs per row | chosen by the service, the fewest that fill the row period: rows follow each other and may take up to twice the period | fixed by default, 16: 0.53 % used at 30.72 MSPS; or the most that fit in the period: rows on time, 34.1 % used |
 | `spectrum-v1` as a module | kept for tests | removed |

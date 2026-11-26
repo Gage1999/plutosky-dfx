@@ -17,6 +17,10 @@
 #include "ws.h"
 
 #define SPECTRUM_MODULE_ID 3u
+#define AVG_AUTO_NAME "avg_auto"
+// engine timing of spectrum_v1 1.1 on its 100 MHz clock: a core with other timing needs its own averaging rule
+#define ENGINE_CLOCK_NS 10u
+#define ENGINE_DRAIN_CYCLES 21u
 // rows taken per poll, so a burst cannot keep queued jobs waiting
 #define FRAMES_PER_POLL 8
 
@@ -28,6 +32,8 @@ struct spectrum_view {
 	bool identified;
 	struct hw_module_id id;
 	uint32_t parameters[PROFILE_PARAMETER_MAX];
+	// true while the service chooses avg_log2 at each start
+	bool avg_auto;
 	// why the state is FAILED, or why the last start or run ended; empty when nothing went wrong
 	char error[120];
 	uint64_t dma_errors;
@@ -40,6 +46,8 @@ struct job {
 };
 
 static const struct profile_info *info;
+// where fft_log2, avg_log2 and row_period_us sit in the parameter list
+static int fft_index, avg_index, period_index;
 static pthread_mutex_t view_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct spectrum_view view = {.error = "not started"};
 
@@ -57,13 +65,46 @@ static void set_error(const char *message)
 	pthread_mutex_unlock(&view_lock);
 }
 
-static cJSON *parameters_json(const uint32_t *parameters)
+static cJSON *parameters_json(const uint32_t *parameters, bool avg_auto)
 {
 	cJSON *object = cJSON_CreateObject();
 
-	for (int i = 0; i < info->parameter_count; i++)
+	for (int i = 0; i < info->parameter_count; i++) {
+		if (i == avg_index)
+			cJSON_AddBoolToObject(object, AVG_AUTO_NAME, avg_auto);
 		cJSON_AddNumberToObject(object, info->parameters[i].name, parameters[i]);
+	}
 	return object;
+}
+
+/*
+ * FFTs per row, as log2, that keep the engine busy for at least the row period, so rows follow each other
+ * and use the most signal: the smallest power of two whose blocks take that long, at most avg_log2_max
+ */
+static uint32_t automatic_avg_log2(uint32_t fft_log2, uint32_t row_period_us, int64_t sample_rate_sps,
+				   uint32_t avg_log2_max)
+{
+	uint64_t size = 1ull << fft_log2;
+	uint64_t engine_ns = (1 + fft_log2 * (size / 2 + ENGINE_DRAIN_CYCLES) + size + ENGINE_DRAIN_CYCLES) * ENGINE_CLOCK_NS;
+	uint64_t collect_ns = size * 1000000000ull / (uint64_t)sample_rate_sps;
+	uint64_t block_ns = engine_ns > collect_ns ? engine_ns : collect_ns;
+	uint64_t period_ns = (uint64_t)row_period_us * 1000;
+	uint32_t avg_log2 = 0;
+
+	while (avg_log2 < avg_log2_max && block_ns << avg_log2 < period_ns)
+		avg_log2++;
+	return avg_log2;
+}
+
+/* With avg_auto, set avg_log2 for the radio's sample rate; the value given stays when the rate cannot be read */
+static void choose_averaging(uint32_t *parameters, bool avg_auto)
+{
+	struct hw_radio radio = {0};
+
+	if (!avg_auto || hw_read_radio(&radio) != 0 || radio.sample_rate_sps <= 0)
+		return;
+	parameters[avg_index] = automatic_avg_log2(parameters[fft_index], parameters[period_index], radio.sample_rate_sps,
+						   (uint32_t)info->parameters[avg_index].max);
 }
 
 /* Release the spectrum and check that it is the one built with the booted static design; the reason in the view on failure */
@@ -109,6 +150,10 @@ static bool start(void)
 	int result;
 
 	get_view(&current);
+	choose_averaging(current.parameters, current.avg_auto);
+	pthread_mutex_lock(&view_lock);
+	memcpy(view.parameters, current.parameters, sizeof(view.parameters));
+	pthread_mutex_unlock(&view_lock);
 	for (int i = 0; i < info->parameter_count; i++) {
 		setup.offsets[i] = info->parameters[i].extension_offset;
 		setup.values[i] = current.parameters[i];
@@ -140,7 +185,7 @@ static bool start(void)
 	cJSON_AddNumberToObject(event, "frame_bytes", frame_bytes);
 	cJSON_AddNumberToObject(event, "sample_rate_sps", (double)radio.sample_rate_sps);
 	cJSON_AddNumberToObject(event, "center_frequency_hz", (double)radio.center_frequency_hz);
-	cJSON_AddItemToObject(event, "parameters", parameters_json(current.parameters));
+	cJSON_AddItemToObject(event, "parameters", parameters_json(current.parameters, current.avg_auto));
 	ws_begin_spectrum_epoch(event);
 	return true;
 }
@@ -171,15 +216,28 @@ static void init_job(void *unused)
 	pthread_mutex_lock(&view_lock);
 	for (int i = 0; i < info->parameter_count; i++)
 		view.parameters[i] = (uint32_t)info->parameters[i].default_value;
+	view.avg_auto = true;
 	pthread_mutex_unlock(&view_lock);
 	prove();
 	if (view.state == SPECTRUM_STOPPED)
 		start();
 }
 
+static int parameter_index(const char *name)
+{
+	for (int i = 0; i < info->parameter_count; i++)
+		if (strcmp(info->parameters[i].name, name) == 0)
+			return i;
+	fprintf(stderr, "spectrum: the profile table has no parameter %s\n", name);
+	abort();
+}
+
 void spectrum_init(void)
 {
 	info = profile_info_find(SPECTRUM_MODULE_ID);
+	fft_index = parameter_index("fft_log2");
+	avg_index = parameter_index("avg_log2");
+	period_index = parameter_index("row_period_us");
 	hwthread_call(init_job, NULL);
 }
 
@@ -270,7 +328,7 @@ cJSON *spectrum_to_json(const struct hw_counters *hardware)
 	}
 	cJSON_AddStringToObject(object, "payload_format", info->payload_format);
 	cJSON_AddNumberToObject(object, "frame_bytes", current.frame_bytes);
-	cJSON_AddItemToObject(object, "parameters", parameters_json(current.parameters));
+	cJSON_AddItemToObject(object, "parameters", parameters_json(current.parameters, current.avg_auto));
 	if (current.error[0])
 		cJSON_AddStringToObject(object, "error", current.error);
 	else
@@ -294,8 +352,18 @@ cJSON *spectrum_schema_json(void)
 
 	cJSON_AddStringToObject(object, "title", info->title);
 	cJSON_AddStringToObject(object, "payload_format", info->payload_format);
-	for (int i = 0; i < info->parameter_count; i++)
+	for (int i = 0; i < info->parameter_count; i++) {
+		if (i == avg_index) {
+			cJSON *entry = cJSON_CreateObject();
+
+			cJSON_AddStringToObject(entry, "name", AVG_AUTO_NAME);
+			cJSON_AddStringToObject(entry, "title", "FFTs per row chosen by the service");
+			cJSON_AddStringToObject(entry, "type", "boolean");
+			cJSON_AddBoolToObject(entry, "default", true);
+			cJSON_AddItemToArray(parameters, entry);
+		}
 		cJSON_AddItemToArray(parameters, status_parameter_schema_json(&info->parameters[i]));
+	}
 	return object;
 }
 
@@ -304,10 +372,11 @@ static void update_job(void *argument)
 	struct job *job = argument;
 	const cJSON *run = cJSON_GetObjectItemCaseSensitive(job->request, "run");
 	const cJSON *values = cJSON_GetObjectItemCaseSensitive(job->request, "parameters");
+	const cJSON *auto_item = values ? cJSON_GetObjectItemCaseSensitive(values, AVG_AUTO_NAME) : NULL;
 	uint32_t updated[PROFILE_PARAMETER_MAX];
 	struct spectrum_view current;
 	struct hw_counters counters;
-	bool want_run, changed;
+	bool want_run, changed, avg_auto;
 
 	get_view(&current);
 	if (current.state == SPECTRUM_FAILED) {
@@ -315,8 +384,32 @@ static void update_job(void *argument)
 		return;
 	}
 	memcpy(updated, current.parameters, sizeof(updated));
-	if (values && !stream_parse_parameters(info, "the spectrum", values, updated, job->error))
+	if (auto_item && !cJSON_IsBool(auto_item)) {
+		api_error_set(job->error, 400, "invalid_value", AVG_AUTO_NAME, "avg_auto must be true or false");
 		return;
+	}
+	avg_auto = auto_item ? cJSON_IsTrue(auto_item) : current.avg_auto;
+	if (values) {
+		// avg_auto has no register, so the shared parser sees the request without it
+		cJSON *registers = cJSON_Duplicate(values, true);
+		bool parsed;
+
+		if (!registers) {
+			api_error_set(job->error, 500, "internal", NULL, "out of memory");
+			return;
+		}
+		cJSON_DeleteItemFromObjectCaseSensitive(registers, AVG_AUTO_NAME);
+		parsed = stream_parse_parameters(info, "the spectrum", registers, updated, job->error);
+		cJSON_Delete(registers);
+		if (!parsed)
+			return;
+	}
+	if (avg_auto && values && cJSON_GetObjectItemCaseSensitive(values, "avg_log2")) {
+		api_error_set(job->error, 400, "invalid_value", "avg_log2",
+			      "avg_log2 is chosen by the service while avg_auto is true");
+		return;
+	}
+	choose_averaging(updated, avg_auto);
 	changed = memcmp(updated, current.parameters, sizeof(updated)) != 0;
 	want_run = run ? cJSON_IsTrue(run) : current.state == SPECTRUM_RUNNING;
 
@@ -325,6 +418,7 @@ static void update_job(void *argument)
 		stop(want_run ? "parameter_change" : "stopped");
 	pthread_mutex_lock(&view_lock);
 	memcpy(view.parameters, updated, sizeof(updated));
+	view.avg_auto = avg_auto;
 	pthread_mutex_unlock(&view_lock);
 	if (want_run && (changed || current.state != SPECTRUM_RUNNING) && !start()) {
 		get_view(&current);

@@ -6,7 +6,8 @@ import type { FrameHeader, ServerEvent } from './types';
 
 const HEADER_BYTES = 32;
 const FRAME_VERSION = 1;
-const FRAME_TYPE_MODULE_RESULT = 1;
+export const FRAME_TYPE_MODULE_RESULT = 1;
+export const FRAME_TYPE_SPECTRUM_ROW = 2;
 const FIRST_RETRY_MS = 1000;
 const LONGEST_RETRY_MS = 5000;
 
@@ -24,14 +25,18 @@ export interface SocketHandlers {
 export function parseFrameHeader(message: ArrayBuffer): FrameHeader | null {
   if (message.byteLength < HEADER_BYTES) return null;
   const view = new DataView(message);
-  if (view.getUint8(0) !== FRAME_VERSION || view.getUint8(2) !== FRAME_TYPE_MODULE_RESULT) return null;
+  const frameType = view.getUint8(2);
+  if (view.getUint8(0) !== FRAME_VERSION || (frameType !== FRAME_TYPE_MODULE_RESULT && frameType !== FRAME_TYPE_SPECTRUM_ROW)) {
+    return null;
+  }
   // this UI reads the 32-byte layout only: a longer header would shift the payload
   if (view.getUint8(1) !== HEADER_BYTES) return null;
   return {
+    frameType,
     serviceFlags: view.getUint8(3),
     moduleId: view.getUint16(4, true),
     payloadFormat: view.getUint16(6, true),
-    streamEpoch: view.getUint32(8, true),
+    epoch: view.getUint32(8, true),
     sequence: view.getUint32(12, true),
     firstSampleIndex: Number(view.getBigUint64(16, true)),
     payloadBytes: view.getUint32(24, true),

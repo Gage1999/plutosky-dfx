@@ -3,7 +3,7 @@
  * One mutable object; code that changes it calls changed(), which redraws
  * every view at most once per display frame
  */
-import type { EpochEvent, Profile, Status, StreamEndEvent } from './types';
+import type { EpochEvent, Profile, SpectrumEndEvent, SpectrumEpochEvent, SpectrumSchema, Status, StreamEndEvent } from './types';
 
 /* connecting: no answer yet; live: WebSocket open; polling: status by HTTP only; down: nothing answers */
 export type Link = 'connecting' | 'live' | 'polling' | 'down';
@@ -27,9 +27,13 @@ export interface AppState {
   /* performance.now() when status.service.uptime_s was read */
   statusAtMs: number;
   profiles: Profile[];
+  /* the static spectrum's parameter schema, from the profile list */
+  spectrumSchema: SpectrumSchema | null;
   epoch: EpochEvent | null;
   streamEnd: StreamEndEvent | null;
   frames: FrameStats;
+  spectrumEpoch: SpectrumEpochEvent | null;
+  spectrumEnd: SpectrumEndEvent | null;
 }
 
 export function emptyFrameStats(): FrameStats {
@@ -51,9 +55,12 @@ export const state: AppState = {
   status: null,
   statusAtMs: 0,
   profiles: [],
+  spectrumSchema: null,
   epoch: null,
   streamEnd: null,
   frames: emptyFrameStats(),
+  spectrumEpoch: null,
+  spectrumEnd: null,
 };
 
 const views = new Set<() => void>();

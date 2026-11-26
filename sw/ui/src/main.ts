@@ -9,8 +9,8 @@ import { formatHz } from './format';
 import { countFrame, resetFrames } from './frames';
 import { modeView } from './mode';
 import { radioView } from './radio';
-import { connectSocket } from './socket';
-import { addSpectrumRow, PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16, resetSpectrum, spectrumView } from './spectrum';
+import { connectSocket, FRAME_TYPE_SPECTRUM_ROW } from './socket';
+import { addSpectrumRow, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
 import type { Link } from './state';
 import { countersView, systemView } from './status';
@@ -36,7 +36,9 @@ async function refreshStatus(): Promise<void> {
 
 async function refreshProfiles(): Promise<void> {
   try {
-    state.profiles = await getProfiles();
+    const list = await getProfiles();
+    state.profiles = list.profiles;
+    state.spectrumSchema = list.spectrum;
     changed();
   } catch {
     // kept from the last successful read
@@ -49,6 +51,8 @@ function handleEvent(event: ServerEvent): void {
       state.link = 'live';
       state.epoch = null;
       state.streamEnd = null;
+      state.spectrumEpoch = null;
+      state.spectrumEnd = null;
       resetFrames();
       resetSpectrum();
       setStatus(event.status);
@@ -61,6 +65,7 @@ function handleEvent(event: ServerEvent): void {
           radio: event.radio,
           counters: event.counters,
           fpga_manager: event.fpga_manager,
+          spectrum: event.spectrum,
         });
         changed();
       }
@@ -83,12 +88,23 @@ function handleEvent(event: ServerEvent): void {
       state.epoch = event;
       state.streamEnd = null;
       resetFrames();
-      resetSpectrum();
       void refreshStatus();
       break;
     case 'stream_end':
       state.streamEnd = event;
       state.epoch = null;
+      void refreshStatus();
+      break;
+    case 'spectrum_epoch':
+      state.spectrumEpoch = event;
+      state.spectrumEnd = null;
+      resetSpectrum();
+      void refreshStatus();
+      break;
+    case 'spectrum_end':
+      // the picture stays until the next spectrum epoch clears it
+      state.spectrumEnd = event;
+      state.spectrumEpoch = null;
       void refreshStatus();
       break;
   }
@@ -102,7 +118,11 @@ function buildPage(root: HTMLElement): void {
   const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
   mock.hidden = true;
   const failure = el('p', 'banner error');
+  failure.id = 'switch-failure';
   failure.hidden = true;
+  const spectrumFailure = el('p', 'banner error');
+  spectrumFailure.id = 'spectrum-failure';
+  spectrumFailure.hidden = true;
   const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
   const mode = modeView();
   const spectrum = spectrumView();
@@ -110,7 +130,7 @@ function buildPage(root: HTMLElement): void {
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, failure, el('main', '', spectrum.panel, mode.panel, radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(header, mock, failure, spectrumFailure, el('main', '', spectrum.panel, mode.panel, radio.panel, stream.panel, counters.panel, system.panel));
 
   subscribe(() => {
     const status = state.status;
@@ -132,6 +152,11 @@ function buildPage(root: HTMLElement): void {
         const now = error.restored ? `${error.restored} was restored and is running.` : 'No module is loaded.';
         setText(failure, `Switching to ${error.profile} failed at ${error.stage}: ${error.message}. ${now} (${error.log_reference ?? 'no log reference'})`);
       }
+      const spectrumState = status.spectrum;
+      spectrumFailure.hidden = spectrumState.state !== 'FAILED';
+      if (spectrumState.state === 'FAILED') {
+        setText(spectrumFailure, `The spectrum is off: ${spectrumState.error ?? 'no reason given'}. It is checked again when the service restarts; decoders still work.`);
+      }
     }
     mode.update();
     spectrum.update();
@@ -149,13 +174,15 @@ function start(): void {
   connectSocket({
     onEvent: handleEvent,
     onFrame(header, payload) {
-      if (countFrame(header, payload) && header.payloadFormat === PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16) addSpectrumRow(payload);
+      if (header.frameType === FRAME_TYPE_SPECTRUM_ROW) addSpectrumRow(header, payload);
+      else countFrame(header, payload);
       changed();
     },
     onClose() {
       if (state.link === 'live') {
         state.link = 'connecting';
         state.epoch = null;
+        state.spectrumEpoch = null;
         changed();
       }
     },

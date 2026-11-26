@@ -77,6 +77,13 @@ PAYLOAD_FORMAT_TEST_U64 = 1
 NULL_V1_DEFAULTS = {"frame_period_us": 100000, "payload_words": 508}
 PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5
 SPECTRUM_V1_DEFAULTS = {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000}
+# what puts the static spectrum back to its service defaults, and a fixed setting giving 10 rows per second
+STATIC_SPECTRUM_DEFAULTS = {"fft_log2": 10, "avg_auto": True, "row_period_us": 100000}
+STATIC_SPECTRUM_FIXED = {"fft_log2": 10, "avg_auto": False, "avg_log2": 4, "row_period_us": 100000}
+STATIC_SPECTRUM_SCHEMA_DEFAULTS = {"fft_log2": 10, "avg_auto": True, "avg_log2": 4, "row_period_us": 100000}
+SPECTRUM_AVG_LOG2_MAX = 13
+SPECTRUM_CLOCK_NS = 10
+SPECTRUM_DRAIN_CYCLES = 21
 SPECTRUM_VALUE_MAX = 12799
 # the fake's spectrum: a tone at a quarter of full scale in bin N/8, half its amplitude in each neighbor
 FAKE_TONE_VALUE = 10239
@@ -343,7 +350,7 @@ def check_status(checker, base, require_module):
     checker.check("status: spectrum state, epoch, parameters and counters",
                   spectrum.get("state") in SPECTRUM_STATES and is_int(spectrum.get("spectrum_epoch"))
                   and spectrum.get("payload_format") == "SPEC_AVG_PEAK_U16" and is_int(spectrum.get("frame_bytes"))
-                  and set(spectrum.get("parameters", {})) == set(SPECTRUM_V1_DEFAULTS)
+                  and set(spectrum.get("parameters", {})) == set(STATIC_SPECTRUM_SCHEMA_DEFAULTS)
                   and (spectrum.get("error") is None or isinstance(spectrum.get("error"), str))
                   and all(is_int(spectrum.get("counters", {}).get(name)) and spectrum["counters"][name] >= 0
                           for name in SPECTRUM_COUNTERS), f"got {spectrum}")
@@ -1043,6 +1050,23 @@ def check_spectrum(checker, base, synthetic):
         client.close()
 
 
+def automatic_avg_log2(fft_log2, row_period_us, sample_rate_sps):
+    """The FFTs per row, as log2, the service must choose: the fewest whose blocks fill the row period."""
+    size = 1 << fft_log2
+    engine_ns = (1 + fft_log2 * (size // 2 + SPECTRUM_DRAIN_CYCLES) + size + SPECTRUM_DRAIN_CYCLES) * SPECTRUM_CLOCK_NS
+    block_ns = max(engine_ns, size * 1_000_000_000 // sample_rate_sps)
+    avg_log2 = 0
+    while avg_log2 < SPECTRUM_AVG_LOG2_MAX and block_ns << avg_log2 < row_period_us * 1000:
+        avg_log2 += 1
+    return avg_log2
+
+
+def automatic_parameters(sample_rate_sps, fft_log2=10, row_period_us=100000):
+    """The static spectrum's parameters with automatic averaging at this sample rate."""
+    return {"fft_log2": fft_log2, "avg_auto": True,
+            "avg_log2": automatic_avg_log2(fft_log2, row_period_us, sample_rate_sps), "row_period_us": row_period_us}
+
+
 def put_spectrum(base, body):
     """PUT /api/v1/spectrum; returns (status, the spectrum object of the reply or {}, the error of the reply or {})."""
     status, reply = put_json(base, "/api/v1/spectrum", body)
@@ -1061,6 +1085,8 @@ def check_static_spectrum_errors(checker, base):
             ("a fractional parameter", {"parameters": {"avg_log2": 1.5}}, "invalid_value", "avg_log2"),
             ("a valid parameter next to an invalid one", {"parameters": {"avg_log2": 2, "row_period_us": 10}},
              "out_of_range", "row_period_us"),
+            ("avg_auto as a number", {"parameters": {"avg_auto": 1}}, "invalid_value", "avg_auto"),
+            ("avg_log2 with avg_auto true", {"parameters": {"avg_auto": True, "avg_log2": 4}}, "invalid_value", "avg_log2"),
     ):
         status, _, error = put_spectrum(base, body)
         after = get_status(base).get("spectrum") or {}
@@ -1079,12 +1105,17 @@ def check_static_spectrum(checker, base, synthetic):
         checker.skip("static spectrum checks", "the booted static design has no spectrum")
         return
     put_json(base, "/api/v1/stream", {"run": True})
-    status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": SPECTRUM_V1_DEFAULTS})
-    size = 1 << SPECTRUM_V1_DEFAULTS["fft_log2"]
-    if not checker.check("static spectrum: running with its defaults, identified as module 3 of the booted static design",
+    status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_DEFAULTS})
+    rate = body.get("radio", {}).get("sample_rate_sps", 0)
+    checker.check("static spectrum: with avg_auto it chooses the fewest FFTs per row that fill the row period",
+                  status == 200 and spectrum.get("parameters") == automatic_parameters(rate),
+                  f"at {rate} sps got {status} {spectrum.get('parameters')}, expected {automatic_parameters(rate)}")
+    status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_FIXED})
+    size = 1 << STATIC_SPECTRUM_FIXED["fft_log2"]
+    if not checker.check("static spectrum: running with fixed averaging, identified as module 3 of the booted static design",
                          status == 200 and spectrum.get("state") == "RUNNING" and spectrum.get("module_id") == 3
                          and spectrum.get("build_id") == body.get("firmware", {}).get("static_commit", "")[:8]
-                         and spectrum.get("parameters") == SPECTRUM_V1_DEFAULTS and spectrum.get("error") is None
+                         and spectrum.get("parameters") == STATIC_SPECTRUM_FIXED and spectrum.get("error") is None
                          and spectrum.get("frame_bytes") == 32 + 4 * size, f"got {status} {spectrum}"):
         return
     epoch = spectrum["spectrum_epoch"]
@@ -1110,7 +1141,7 @@ def check_static_spectrum(checker, base, synthetic):
                       and event.get("payload_format") == "SPEC_AVG_PEAK_U16" and event.get("frame_bytes") == 32 + 4 * size
                       and event.get("sample_rate_sps") == radio.get("sample_rate_sps")
                       and event.get("center_frequency_hz") == radio.get("center_frequency_hz")
-                      and event.get("parameters") == SPECTRUM_V1_DEFAULTS, f"got {event}")
+                      and event.get("parameters") == STATIC_SPECTRUM_FIXED, f"got {event}")
         client.frames(count=2, epoch=epoch, frame_type=WS_FRAME_TYPE_SPECTRUM)
         window = 2.0
         began = time.monotonic()
@@ -1129,7 +1160,7 @@ def check_static_spectrum(checker, base, synthetic):
                       and event.get("spectrum", {}).get("counters", {}).get("output_frames", 0) > 0,
                       f"{len(module_frames)} module frames, spectrum {event.get('spectrum')}")
 
-        changed = {**SPECTRUM_V1_DEFAULTS, "fft_log2": 12, "avg_log2": 0}
+        changed = {**STATIC_SPECTRUM_FIXED, "fft_log2": 12, "avg_log2": 0}
         status, spectrum, _ = put_spectrum(base, {"parameters": {"fft_log2": 12, "avg_log2": 0}})
         end = client.next_event("spectrum_end") or {}
         event = client.next_event("spectrum_epoch") or {}
@@ -1155,26 +1186,46 @@ def check_static_spectrum(checker, base, synthetic):
                       and end.get("spectrum_epoch") == epoch and quiet
                       and len(client.frames(count=3, epoch=module_epoch)) == 3
                       and get_status(base)["dfx"]["state"] == "ACTIVE", f"got {status} {spectrum}, event {end}")
-        status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": SPECTRUM_V1_DEFAULTS})
+        status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_DEFAULTS})
         event = client.next_event("spectrum_epoch") or {}
+        original_rate = radio.get("sample_rate_sps")
         checker.check("static spectrum: one request sets the parameters and starts it under the next epoch",
                       status == 200 and spectrum.get("state") == "RUNNING" and spectrum.get("spectrum_epoch") == epoch + 1
-                      and event.get("spectrum_epoch") == epoch + 1 and event.get("parameters") == SPECTRUM_V1_DEFAULTS,
+                      and event.get("spectrum_epoch") == epoch + 1
+                      and event.get("parameters") == automatic_parameters(original_rate),
                       f"got {status} {spectrum}, event {event}")
         epoch += 1
 
-        original_rate = radio.get("sample_rate_sps")
         other_rate = 4000000 if original_rate != 4000000 else 8000000
         put_json(base, "/api/v1/radio", {"sample_rate_sps": other_rate})
         end = client.next_event("spectrum_end") or {}
         event = client.next_event("spectrum_epoch") or {}
-        checker.check("static spectrum: a sample-rate change restarts it under a new epoch",
+        checker.check("static spectrum: a sample-rate change restarts it under a new epoch, averaging chosen again",
                       end.get("reason") == "radio_change" and end.get("spectrum_epoch") == epoch
-                      and event.get("spectrum_epoch") == epoch + 1 and event.get("sample_rate_sps") == other_rate,
+                      and event.get("spectrum_epoch") == epoch + 1 and event.get("sample_rate_sps") == other_rate
+                      and event.get("parameters") == automatic_parameters(other_rate)
+                      and automatic_parameters(other_rate) != automatic_parameters(original_rate),
                       f"got {end} then {event}")
         put_json(base, "/api/v1/radio", {"sample_rate_sps": original_rate})
         client.next_event("spectrum_epoch")
         epoch += 2
+
+        original_center = radio.get("center_frequency_hz")
+        put_json(base, "/api/v1/radio", {"center_frequency_hz": original_center + 1000000})
+        end = client.next_event("spectrum_end") or {}
+        event = client.next_event("spectrum_epoch") or {}
+        checker.check("static spectrum: a center-frequency change restarts it under a new epoch with the new center",
+                      end.get("reason") == "radio_change" and end.get("spectrum_epoch") == epoch
+                      and event.get("spectrum_epoch") == epoch + 1
+                      and event.get("center_frequency_hz") == get_status(base)["radio"]["center_frequency_hz"]
+                      and event.get("center_frequency_hz") != original_center,
+                      f"got {end} then {event}")
+        put_json(base, "/api/v1/radio", {"center_frequency_hz": original_center})
+        client.next_event("spectrum_epoch")
+
+        # fixed averaging for 10 rows per second through the switch
+        status, spectrum, _ = put_spectrum(base, {"parameters": STATIC_SPECTRUM_FIXED})
+        epoch = spectrum.get("spectrum_epoch")
 
         # through a module switch: the spectrum's epoch stands and its rows keep their sequence
         # the fake's load is stretched to FAKE_LOAD_MS, which holds the hardware thread for several row periods
@@ -1203,7 +1254,7 @@ def check_static_spectrum(checker, base, synthetic):
                       f"{len(rows)} rows in {elapsed:.1f} s, {lost} lost, spectrum {spectrum}, dfx {after.get('dfx')}")
     finally:
         client.close()
-        put_spectrum(base, {"run": True, "parameters": SPECTRUM_V1_DEFAULTS})
+        put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_DEFAULTS})
 
 
 def check_spectrum_fails(checker, base):
@@ -1235,11 +1286,16 @@ def check_profiles(checker, base, status_body):
                   len(set(names)) == len(names)
                   and all(isinstance(name, str) and name and all(c.islower() or c.isdigit() or c == "-" for c in name)
                           for name in names), f"got {names}")
-    checker.check("profiles: identity, loadable flag and parameter list on every entry",
+    checker.check("profiles: identity, loadable and offered flags and parameter list on every entry",
                   all(is_int(profile.get("module_id")) and isinstance(profile.get("version"), str)
                       and isinstance(profile.get("rm_abi"), str) and isinstance(profile.get("title"), str)
-                      and isinstance(profile.get("loadable"), bool) and isinstance(profile.get("parameters"), list)
-                      for profile in profiles))
+                      and isinstance(profile.get("loadable"), bool) and isinstance(profile.get("offered"), bool)
+                      and isinstance(profile.get("parameters"), list) for profile in profiles))
+    offered = {profile.get("name"): profile.get("offered") for profile in profiles}
+    checker.check("profiles: null-v1 offered as the choice of no decoder, spectrum-v1 kept for tests only",
+                  offered.get("null-v1") is True and offered.get("spectrum-v1", False) is False
+                  and next((profile for profile in profiles if profile.get("name") == "null-v1"), {}).get("title") == "No decoder",
+                  f"got {offered}")
     parameters = [parameter for profile in profiles for parameter in profile.get("parameters", [])]
     checker.check("profiles: every parameter has name, title, type and default",
                   all(isinstance(parameter.get("name"), str) and isinstance(parameter.get("title"), str)
@@ -1253,8 +1309,9 @@ def check_profiles(checker, base, status_body):
     checker.check("profiles: the static spectrum's title, payload format and parameter schema",
                   isinstance(schema.get("title"), str) and schema.get("payload_format") == "SPEC_AVG_PEAK_U16"
                   and {parameter.get("name"): parameter.get("default") for parameter in schema.get("parameters", [])}
-                  == SPECTRUM_V1_DEFAULTS
-                  and all(parameter.get("type") == "integer" and parameter["min"] <= parameter["default"] <= parameter["max"]
+                  == STATIC_SPECTRUM_SCHEMA_DEFAULTS
+                  and all(parameter.get("type") == "boolean" if parameter.get("name") == "avg_auto"
+                          else parameter.get("type") == "integer" and parameter["min"] <= parameter["default"] <= parameter["max"]
                           for parameter in schema.get("parameters", [])), f"got {schema}")
     if status_body and not status_body.get("module"):
         checker.skip("profiles: the loaded module is a listed profile", "no module is answering")
