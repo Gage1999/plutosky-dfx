@@ -1,8 +1,10 @@
 # PlutoSky DFX
 
 A browser-controlled software-defined radio on a Zynq-7020 + AD9363 board
-(PlutoSky / Fishball), built to swap FPGA signal-processing modules at runtime
-with Dynamic Function eXchange while Linux and the radio keep running.
+(PlutoSky / Fishball).  A spectrum runs at all times in the static FPGA
+design; signal decoders are swapped into one reconfigurable partition at
+runtime with Dynamic Function eXchange while Linux, the radio and the
+spectrum keep running.
 
 The project owns the whole platform: a PL design reproduced from ADI's HDL and
 retargeted to this board, the boot image, a Linux 6.1 kernel with FPGA region
@@ -19,7 +21,9 @@ sources and hash-checked vendor binaries.
 | Reproducible build from this repo | done, see `docs/build.md` |
 | Static shell with stream gates and `null-v1` partial module | done: `null-v1` partial loads on the board in 0.05 to 0.06 s with SSH, network and IIO alive (`make exit-test`) |
 | Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; `make phase2-test` passes; the laptop run of the exit criterion remains |
-| Spectrum, NBFM and IQ recorder modes | planned |
+| First DFX UI: `spectrum-v1` as a module, waterfall | done: 100 of 100 switches between `null-v1` and `spectrum-v1` with no kernel fault or DMA hang (`make phase3-test`) |
+| Always-on spectrum in the static design | done: on the page whatever decoder is loaded, with average and peak per bin and about half of the signal used at 30.72 MSPS, all of it at 14 MSPS and below |
+| Streamed IQ recorder, FM decoder | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.
 
@@ -36,7 +40,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
-| `sw/service/` | the device service: HTTP API, WebSocket, radio and stream control |
+| `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum and module control |
 | `sw/ui/` | the browser UI the service serves |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and shell test scripts |
 | `third_party/` | ADI HDL, ADI Linux, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
@@ -67,6 +71,10 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 - `docs/rm-interface.md`: stream and control register ABI for reconfigurable modules
 - `docs/static-shell.md`: static shell registers, stream gates and decoupler
 - `docs/spectrum-v1.md`: spectrum module registers, arithmetic, payload scale and size
+- `docs/static-spectrum.md`: the always-on spectrum in the static design
+- `docs/api.md`: the HTTP and WebSocket API of the device service
+- `docs/device-service.md`: the device service's structure and hardware layer
+- `docs/ui.md`: the browser UI
 - `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
 - `docs/build.md`: build system and reproducibility
 - `docs/verification.md`: build-time and on-board checks

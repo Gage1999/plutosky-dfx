@@ -227,7 +227,7 @@ Little endian, 4 beats:
 | 0x0001 | `TEST_U64` | u64 test word | `null-v1` |
 | 0x0002 | `CS16` | I then Q, s16 each; channels in ascending order when both are present | `iq-record-v1` |
 | 0x0003 | `SPEC_U16` | u16 power per bin, fixed-point scale set by `spectrum-v1` | `spectrum-v1` 1.0.0 |
-| 0x0004 | `AUDIO_S16` | s16 mono audio sample | `nbfm-v1` |
+| 0x0004 | `AUDIO_S16` | s16 mono audio sample | `fm-v1` |
 | 0x0005 | `SPEC_AVG_PEAK_U16` | u16 average power per bin for N bins, then u16 peak power per bin for N bins, scale as `SPEC_U16`; added in ABI 1.1 | `spectrum-v1` 1.1.0 |
 
 New codes take the next free number and bump `abi_minor`.
@@ -481,7 +481,7 @@ One active-high, level-sensitive line per RM:
 | 0x0001 | `null-v1` |
 | 0x0002 | `iq-record-v1` |
 | 0x0003 | `spectrum-v1` |
-| 0x0004 | `nbfm-v1` |
+| 0x0004 | `fm-v1` |
 
 The `-v1` in a name is the module's major version, also in `MODULE_VERSION`.
 A new module takes the next free code.

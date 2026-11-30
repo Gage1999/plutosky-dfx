@@ -64,7 +64,7 @@ Every failed request returns an HTTP error status and this body:
 | 400 | `out_of_range` | a number outside the hard limits |
 | 404 | `not_found` | no such endpoint, profile or capture |
 | 405 | `method_not_allowed` | the endpoint exists but not with this method |
-| 409 | `busy` | a mode request while a transition or capture is active (DFX-02), or a queued request that waited past the limit |
+| 409 | `busy` | a mode request while another transition is active (DFX-02), or a queued request that waited past the limit |
 | 409 | `wrong_state` | the request is not valid in the current DFX state |
 | 500 | `hardware_error` | the kernel or the PL refused; the previous settings were restored |
 | 500 | `internal` | a service fault |
@@ -410,7 +410,7 @@ Reply, 202:
 | profile listed but `loadable` is false | 409 `wrong_state` |
 | the partial bitstream or the overlay does not match its hash in the manifest | 409 `wrong_state`, nothing is changed and a running stream keeps running (DFX-07) |
 | the modules were built for another static design | 409 `wrong_state` (DFX-06) |
-| a transition or capture is active | 409 `busy` (DFX-02) |
+| another transition is active | 409 `busy` (DFX-02) |
 | the named profile is already loaded | accepted: the module is reloaded and verified |
 
 The hashes are checked when the request arrives, before the switch is

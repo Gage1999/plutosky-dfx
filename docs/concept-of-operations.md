@@ -13,9 +13,10 @@ status table at the end says which scenarios work today.
 
 A PlutoSky (Fishball) Zynq-7020 board with an AD9363 runs Linux, a web server
 and a radio-control service.  A laptop with a browser configures the radio,
-picks a signal-processing personality and views live results.  Picking a
-personality swaps one FPGA module at runtime through Dynamic Function eXchange
-(DFX) while Linux, the network and the radio keep running.
+watches a spectrum that runs at all times, picks a decoder for the signal in
+view, and records raw IQ as a download.  Picking a decoder swaps one FPGA
+module at runtime through Dynamic Function eXchange (DFX) while Linux, the
+network, the radio and the spectrum keep running.
 
 ![PlutoSky DFX architecture](img/architecture.svg)
 
@@ -23,7 +24,7 @@ personality swaps one FPGA module at runtime through Dynamic Function eXchange
 
 | Role | Who | Goals | Interface |
 |---|---|---|---|
-| Operator | person with a laptop near the board | tune the radio, pick a mode, watch results, download captures | browser |
+| Operator | person with a laptop near the board | tune the radio, watch the spectrum, pick a decoder, listen, record | browser |
 | Developer | author of RTL, kernel, device tree and service code | build, deploy, debug and recover the board without touching it | SSH, console, JTAG, browser, `make` |
 | Maintainer | person restoring or updating a deployed board | replace boot files safely, roll back a bad image | SD card, backup tools, console |
 
@@ -75,7 +76,7 @@ flowchart LR
     end
 
     subgraph board["PlutoSky board"]
-        svc["Device service, iiod, DFX manager"]
+        svc["Device service, DFX manager"]
         ftdi["FT2232: JTAG, PS console UART"]
     end
 
@@ -127,20 +128,25 @@ stateDiagram-v2
     ACTIVE --> OFF: power removed
 ```
 
-| State | Meaning | PL contents | Operator sees |
+| State | Meaning | Partition contents | Operator sees |
 |---|---|---|---|
 | OFF | no power | none | nothing |
-| BOOTING | FSBL loads the static design, U-Boot loads kernel, device tree and ramdisk, services start | static shell with `null-v1` | unreachable, then reachable |
-| IDLE | service up, radio configurable, no stream | `null-v1` | status page, controls |
-| ACTIVE | a personality is loaded and streaming, or a capture is running | the selected module | live spectrum, audio or capture progress |
-| SWITCHING | DFX transaction in progress, streams gated | changing | switching indicator, buffers reset |
-| DEGRADED | last switch failed and no module could be restored | static shell, partition held in reset | failing stage and log reference |
+| BOOTING | FSBL loads the static design, U-Boot loads kernel, device tree and ramdisk, services start | `null-v1` | unreachable, then reachable |
+| IDLE | service up, radio configurable, no decoder stream | the loaded module | spectrum, status page, controls |
+| ACTIVE | a decoder is loaded and streaming | the selected module | spectrum and the decoder's output, such as audio |
+| SWITCHING | DFX transaction in progress, the decoder's stream gated | changing | switching indicator; decoder buffers reset; the spectrum continues |
+| DEGRADED | last switch failed and no module could be restored | held in reset | spectrum; failing stage and log reference |
 | HUNG | PS stalled, no network or console | any | board absent |
 
+These are the partition's states.  The spectrum and the recorder are in the
+static design, so they run in every state from IDLE on, SWITCHING included.
+The spectrum has its own states, `RUNNING`, `STOPPED` and `FAILED` (`api.md`).
+
 `null-v1` is the initial module in the boot bitstream.  It does nothing except
-provide the health and transport test; every processing block replaces it on
-request.  If a block is later proven correct and becomes the general case, it
-may take over as the boot module; the state table then changes accordingly.
+provide the health and transport test, and the UI lists it as "No decoder";
+every decoder replaces it on request.  If a decoder is later proven correct
+and becomes the general case, it may take over as the boot module; the state
+table then changes accordingly.
 
 Power removal is destructive only to a mode selection: PL configuration is
 volatile and the FSBL restores the boot design on every reset, so the board
@@ -175,15 +181,15 @@ no other web server.
 
 Receive only.  There is no transmit control in version 1.
 
-### S3: switch personality
+### S3: switch decoder
 
 | Item | Detail |
 |---|---|
 | Actor | operator, through the browser; the service performs it |
-| Precondition | no capture or transition active |
-| Trigger | mode request naming an allow-listed personality |
+| Precondition | no other transition active.  A running recording does not block a switch and continues through it |
+| Trigger | mode request naming an allow-listed module, from the decoder choice or a preset |
 | Outcome | new module loaded and verified, new stream epoch published, UI resumes |
-| Effect | intentional data gap; the UI shows a switching state and resets waterfall and audio buffers |
+| Effect | intentional gap in the decoder's output; the UI shows a switching state and resets the decoder's buffers, such as audio.  The spectrum and waterfall continue |
 
 The API service, not browser JavaScript, owns partial bitstream loading.  A
 switch is a state machine:
@@ -191,7 +197,7 @@ switch is a state machine:
 ```mermaid
 stateDiagram-v2
     [*] --> RUNNING
-    RUNNING --> SWITCHING: mode request, no capture or transition active
+    RUNNING --> SWITCHING: mode request, no other transition active
 
     state SWITCHING {
         direction LR
@@ -211,7 +217,7 @@ stateDiagram-v2
     ROLLBACK --> DEGRADED: nothing restored
 ```
 
-1. Reject a request while a capture or transition is active, and one whose
+1. Reject a request while another transition is active, and one whose
    partial image or overlay does not match its hash in the manifest.  Nothing
    has been touched at that point, so a running stream keeps running.
 2. Close the static ingress gate and ask the RM to quiesce, with a short
@@ -234,7 +240,7 @@ stateDiagram-v2
 
 Rules that hold at every step:
 
-- the browser names a personality, never a file path
+- the browser names a module, never a file path
 - the service loads a bundle only if its static build ID matches the booted
   static shell: a partial image is built against one exact static design, so
   the ID of that build must equal the ID the running design reports through
@@ -243,24 +249,28 @@ Rules that hold at every step:
 - every PL driver is unbound before reprogramming; see "Loading bitstreams
   safely" in `hardware-design.md`
 
-### S4: watch a spectrum
+### S4: watch the spectrum
 
 | Item | Detail |
 |---|---|
 | Actor | operator |
-| Precondition | S2 done; personality `spectrum-v1` selected through S3 |
-| Steps | open the spectrum view |
-| Outcome | live spectrum and waterfall rows over the WebSocket at a bounded rate |
-| Failure | overruns or drops appear in the status counters; the stream continues |
+| Precondition | S2 done.  Nothing else: the spectrum runs in the static design whatever decoder is loaded |
+| Steps | open the page; choose the FFT size and the row time; choose whether the waterfall shows the peak or the average |
+| Outcome | a line with the average and the peak of each bin, a waterfall, and the share of the signal used, at a bounded row rate.  It continues through a decoder switch |
+| Failure | overruns or drops appear in the spectrum's counters and the rows continue.  A spectrum that fails its self-test at service start is named in a banner and stays off until the service restarts; decoders still work |
 
-### S5: listen to narrowband FM
+A change of FFT size, row time, sample rate or center frequency starts the
+spectrum again and clears the picture, so rows of two settings or tunings
+never share one.
+
+### S5: listen to FM
 
 | Item | Detail |
 |---|---|
 | Actor | operator |
-| Precondition | `nbfm-v1` selected through S3 |
-| Steps | set frequency and channel parameters; optionally enable audio playback |
-| Outcome | audio level meter, and low-rate audio in the browser if enabled |
+| Precondition | the FM decoder selected through S3 |
+| Steps | choose a preset or the station and the channel width (broadcast, 200 kHz, first); optionally enable audio playback |
+| Outcome | audio level meter, and audio in the browser if enabled |
 | Failure | audio underruns are counted and shown |
 
 ### S6: record IQ
@@ -268,21 +278,24 @@ Rules that hold at every step:
 | Item | Detail |
 |---|---|
 | Actor | operator |
-| Precondition | `iq-record-v1` selected through S3; free storage sufficient for the requested length |
-| Steps | choose decimation and duration; start; wait or stop early; download |
-| Outcome | IQ file plus JSON metadata (frequency, rate, gain, module and build hashes, counters), saved by the browser to the laptop |
-| Failure | storage or duration limit exceeded: request rejected before start.  Mode switches are refused while a capture runs |
+| Precondition | S2 done; any decoder, or none |
+| Steps | start a recording; the browser saves it as it arrives; stop |
+| Outcome | a raw IQ file of the whole band plus metadata (frequency, rate, gain, module and build hashes, counters) on the laptop |
+| Failure | link slower than the radio: the board buffers the difference; when the buffer is full the recording ends, marked as ended early, never with a gap |
 
-Captures are bounded.  The browser never receives raw AD936x-rate samples.
-The board only stages a capture until it is downloaded; permanent storage is
-the laptop's.
+The live page never receives raw AD936x-rate samples; a recording is the
+only way they leave the board, as a download the operator starts.  The board
+holds a recording only in its buffer while it streams; permanent storage is
+the laptop's.  The recorder is in the static design, so a decoder switch
+during a recording does not interrupt it.  The API, the file format and the
+controls are set in the recorder spec (Phase 4, step B2).
 
 ### S7: recover from a failed switch
 
 | Item | Detail |
 |---|---|
 | Trigger | any failure in the S3 sequence |
-| System response | gate streams, restore the prior module with its parameters, or `null-v1` when that fails, and restart the stream |
+| System response | gate the decoder's stream, restore the prior module with its parameters, or `null-v1` when that fails, and restart the stream; the spectrum continues |
 | Operator sees | a message with the mode asked for, the failing stage, the reason, a kernel log reference and what is running now |
 | Operator action | retry the switch, pick another mode, or report the log |
 | If nothing can be restored | DEGRADED with no module loaded; a mode request may recover, otherwise a power cycle restores the boot design |
@@ -371,31 +384,33 @@ after the first stable data path is measured.
 
 | Limit | Value | Applies to |
 |---|---|---|
-| Capture duration | 10 s | S6 |
-| Capture size | 64 MiB | S6 |
-| Staged captures | 1; a new capture replaces the old one once it has been downloaded, or on request | S6 |
-| Free-space reserve | 128 MiB of the RAM filesystem stays free | S6 |
-| Spectrum output rate | 10 rows per second | S4 |
-| Audio format | 16 kHz, mono, 16 bit | S5 |
+| Recording buffer | 512 MiB of board memory; no length limit while the link keeps up | S6 |
+| Board memory kept free while recording | 128 MiB | S6 |
+| Recordings at a time | 1 | S6 |
+| Recording sample width | 16 bit | S6 |
+| Spectrum row time | 100 ms by default; up to twice that with automatic averaging; at most 20 rows per second to a client | S4 |
+| Audio format | 48 kHz, mono, 16 bit | S5 |
 | Quiesce timeout | 1 s | S3 |
 | Supported sample rate | 2.083 to 30.72 MSPS; higher rates up to 61.44 MSPS are accepted but flagged | S2 |
 
-Staged captures live in the board's RAM filesystem, so a reboot deletes them.
-Download before power-off.
+The recording buffer is in the board's RAM, so a reboot ends a recording.
 
 ## Availability of scenarios by phase
 
+Updated 2026-11-26.
+
 | Scenario | Phase | Status |
 |---|---|---|
-| S8 recover a hung board | Pre-1 | works today |
-| S10 update or roll back boot files | 0 | works today, by hand and with `make` targets |
-| S1 power up and connect | 0 | radio and SSH work; service and UI planned |
-| S2 configure the radio | 2 | IIO works over SSH; API and UI planned |
-| S3 switch personality with `null-v1` | 1 | next |
-| S9 develop and deploy a change | 2 | build path works; service deploy planned |
-| S4 spectrum | 3 | not started |
-| S5 NBFM, S6 IQ record | 4 | not started |
-| S7 failed switch recovery | 5 | not started |
+| S8 recover a hung board | Pre-1 | works |
+| S10 update or roll back boot files | 0 | works: `make bundle`, `make flash` |
+| S1 power up and connect | 0 | works through the build host: the service and UI start at boot.  The direct laptop run is not made yet |
+| S2 configure the radio | 2 | works: API and UI |
+| S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API.  From the page only "No decoder" is offered until the FM decoder exists |
+| S9 develop and deploy a change | 2 | works: `make deploy`, `make ui-dev` |
+| S4 watch the spectrum | 4 | works: the static spectrum on the page since step A6 |
+| S6 record IQ | 4 | not started: stage B |
+| S5 listen to FM | 4 | not started: stage C |
+| S7 failed switch recovery | 5 | rollback and the failure message work, tested with injected faults on the build host and a damaged partial image on the board; Phase 5 hardens it |
 
 ## Open questions
 

@@ -8,8 +8,8 @@ runtime.
 
 Build a self-contained web SDR served by a PlutoSky (Fishball) Zynq-7020 board.
 A nearby laptop connects over the board's USB RNDIS network link and uses
-a browser to configure the AD9363, select a signal-processing personality, and
-view live results.
+a browser to configure the AD9363, watch an always-on spectrum, choose a
+decoder for the signal in view, record raw IQ, and view live results.
 
 The project has two equally important outcomes:
 
@@ -37,20 +37,28 @@ can grow over time.
 
 ## Version 1 scope
 
-Receive-only operation with one active DFX personality:
+Receive-only operation with an always-on spectrum and one decoder at a time:
 
 - set center frequency, sample rate, RF bandwidth, gain mode and gain, and
   antenna port through the AD9363 IIO interface
-- choose Spectrum, Narrowband FM or IQ recorder from the browser
-- view a live spectrum and waterfall in Spectrum mode
-- view demodulated audio level and optionally play low-rate audio in NBFM mode
-- start and stop bounded IQ captures and download them with metadata in
-  Recorder mode
-- display the loaded personality, its version and hash, FPGA manager state,
-  capture counters, overruns and recoverable errors
+- view a live spectrum and waterfall at all times, on every band, whatever
+  decoder is loaded and through a decoder switch
+- choose a decoder from the browser, with presets: no decoder (`null-v1`)
+  or FM (`fm-v1`).  The decoder is the module in the reconfigurable partition
+- listen to FM: broadcast (200 kHz) first, with the channel width a setting
+  so narrowband widths (12.5 and 25 kHz) can follow; mono audio at 48 kHz,
+  with level and playback in the browser.  Stereo and RDS come in a later
+  version
+- record raw IQ of the whole band as a download streamed to the laptop, with
+  metadata; a buffer on the board absorbs the difference between the radio
+  and the link
+- display the loaded decoder, its version and hash, FPGA manager state,
+  counters, overruns and recoverable errors
 
 Out of scope for version 1: transmit, full duplex, arbitrary protocol decoding,
 multiple users, internet access and desktop SDR plug-in compatibility.
+Decoders planned after version 1, each a module for the same partition:
+ADS-B, GOES HRIT, GPS L1.
 
 ## Architecture outline
 
@@ -58,10 +66,18 @@ multiple users, internet access and desktop SDR plug-in compatibility.
 
 The AD9363 interface, ADI ADC core, clocks and resets, AXI interconnect,
 interrupt controller, DMA engines, memory interfaces and a small stream gate
-stay in the static design.  Only the algorithm between the two stream gates
+stay in the static design.  Only the decoder between the two stream gates
 lives in the single reconfigurable partition (RP).  This confines the
 highest-risk work to a small interface and keeps a bad reconfigurable module
 (RM) from disturbing the known-good radio plumbing.
+
+Two more functions are in the static design, so they run whatever the
+partition holds and through a partial load:
+
+| Function | Where | Reference |
+|---|---|---|
+| Spectrum | a second, fixed slot with its own shell, gates and DMA, fed with RX1 beside the partition | `static-spectrum.md` |
+| Recorder | the existing capture path (ADC core to the IIO DMA), raw IQ of the whole band; the service streams it to the laptop | specified in Phase 4, step B2 |
 
 Every RM implements the same contract:
 
@@ -77,18 +93,20 @@ One RP for the first project.  Several independent RPs multiply floorplanning,
 timing, interface and rollback complexity without improving the first user
 experience.
 
-## Initial personalities
+## Modules and static functions
 
-| Personality | FPGA work | Browser result | Why it is a good DFX step |
-|---|---|---|---|
-| `null-v1` | counters and test pattern only | health and transport test | Mandatory recovery and diagnostic module; proves DFX independently of RF DSP |
-| `spectrum-v1` | window, FFT, magnitude and log scaling, frame decimation | spectrum and waterfall rows | First useful mode; bounded output rate, no audio latency requirement |
-| `iq-record-v1` | selectable decimation, framing, pass-through | bounded IQ file download | Validates data integrity and throughput with little algorithm risk |
-| `nbfm-v1` | channel filter and decimator, FM discriminator, audio decimator | audio frames and level | Exercises a continuous real-time stream and parameter updates |
+| Part | Where | FPGA work | Browser result | Role |
+|---|---|---|---|---|
+| `null-v1` | partition, and in the boot bitstream | counters and test pattern only | listed as "No decoder" | Mandatory recovery and diagnostic module; the rollback target; proves DFX independently of RF DSP |
+| `fm-v1` | partition | channel filter and decimator, FM discriminator, audio decimator; channel width a setting | mono audio frames at 48 kHz and level | First decoder; a continuous real-time stream with parameter updates |
+| `spectrum-v1` | partition | as the static spectrum | none: not offered | Kept as the second module for the switch test until a second decoder exists |
+| Spectrum | static, fixed slot | window, FFT, power, average and peak per bin, log scale; FFTs per row chosen by the service | spectrum line and waterfall, always shown | Always on, so every band and every decoder has a spectrum |
+| Recorder | static capture path and service | none beyond the existing capture path | a raw IQ file, streamed as a download | Data integrity and throughput with little algorithm risk |
 
-Start with `null-v1`, then `spectrum-v1`.  Do not begin with NBFM: it combines
-DFX, filter design, audio timing, browser playback and RF debugging in one
-failure surface.
+Built in this order: `null-v1`, `spectrum-v1` as a module, the spectrum in
+the static design, the recorder, then FM.  FM comes last: it combines filter
+design, audio timing, browser playback and RF debugging in one failure
+surface.
 
 ## Runtime DFX transaction
 
@@ -96,6 +114,7 @@ The API service, not browser JavaScript, owns partial bitstream loading.  A
 mode switch gates the streams, quiesces and unloads the old module, loads an
 allow-listed partial image over PCAP, verifies identity and self-test, then
 reopens the streams.  Any failure rolls back to `null-v1` or the prior module.
+The static spectrum is not part of a switch: it keeps running through it.
 The full sequence and state machine are in `concept-of-operations.md`
 (scenario S3).
 
@@ -103,8 +122,8 @@ The full sequence and state machine are in `concept-of-operations.md`
 
 A small native service in C is the single hardware authority.  It serves the
 bundled UI, sets the AD9363 through the kernel's IIO sysfs files, talks to
-`/dev` interfaces, owns DMA buffers and capture files, runs the DFX
-transaction and streams already-decimated results.
+`/dev` interfaces, owns DMA buffers and the recording buffer, runs the DFX
+transaction and streams results.
 
 The UI is a static bundle with no server-side rendering, so the same files work
 in the deployed, development and offline development setups described in
@@ -114,18 +133,20 @@ synthetic data and doubles as an API contract test.
 | Endpoint | Meaning |
 |---|---|
 | `GET /api/v1/status` | firmware and build IDs, loaded RM, DFX state, radio state, counters, capabilities |
-| `GET /api/v1/profiles` | supported personalities and parameter schemas |
+| `GET /api/v1/profiles` | the modules the partition can load and their parameter schemas, and the static spectrum's schema |
 | `PUT /api/v1/radio` | validate and apply AD9363 receive settings |
-| `POST /api/v1/mode` | request a personality change; returns transition ID and state |
+| `POST /api/v1/mode` | request a decoder change, a partial load; returns transition ID and state |
 | `PUT /api/v1/mode/parameters` | validate and apply parameters for the active RM |
 | `PUT /api/v1/stream` | stop or restart the active RM's stream without a reload |
-| `POST /api/v1/captures`, `DELETE /api/v1/captures/{id}` | start or stop a bounded recording |
-| `GET /api/v1/captures/{id}` | download IQ plus JSON metadata |
-| `GET /ws` | binary result frames plus JSON status and events |
+| `PUT /api/v1/spectrum` | settings of the static spectrum, or stop and start it |
+| capture endpoints | start and stop a recording, and stream it with its metadata as a download; defined in the recorder spec (step B2) |
+| `GET /ws` | binary result frames and spectrum rows plus JSON status and events |
 
 JSON on the control plane, binary WebSocket payloads for sample-derived data.
-The browser receives FFT rows, audio or bounded IQ captures, never raw
+The live page receives spectrum rows and decoder output, never raw
 AD936x-rate samples, which protects DDR, the ARM CPU and network bandwidth.
+Raw samples leave the board only in a recording, a download the operator
+starts, whose rate the link sets.
 The service validates RF settings, RM parameters, capture limits and profile
 names; the browser never supplies a filesystem path to a partial bitstream.
 
@@ -161,7 +182,7 @@ image (see `build.md`).
 | 1. Static shell | Radio path plus stream gates, `axi_sysid` build ID register, fixed RM ABI, `null-v1` | `null-v1` partial load leaves SSH, network and IIO alive; counters and DMA test pass | Done 2026-11-14: `make exit-test` |
 | 2. Control plane | Service, API, static browser page, radio controls, status telemetry, mock backend, deploy script | Laptop configures RX and receives live status both through the build host and directly over USB RNDIS | In progress: the service starts at boot from the source-built root filesystem and `make phase2-test` passes (2026-11-15); the laptop run, through the build host and directly over USB, remains |
 | 3. First DFX UI | `spectrum-v1`, partial image and overlay manifest, waterfall | Switch null and spectrum 100 times with no kernel fault or DMA hang | Exit criterion met 2026-11-16: `make phase3-test`, 100 of 100 switches |
-| 4. Streaming modes | `nbfm-v1`, `iq-record-v1`, bounded storage and downloads | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | Not started |
+| 4. Streaming modes | Always-on spectrum in the static design, streamed IQ recorder, FM decoder | Long-duration tests meet chosen drop and latency limits; clean recovery from a failed switch | In progress: stage A, the static spectrum, its API and its UI, done 2026-11-26 (static build `f2c0d908`, service `85b3b64`); the recorder and FM follow |
 | 5. Hardening | Rollback, compatibility gate, RF safety defaults, regression suite | Power-cycle, invalid-artifact and interrupted-client tests fail safely and recover | Not started |
 
 ## Measurements
@@ -173,7 +194,8 @@ Record per phase, with a baseline before any optimization:
   and load time
 - input samples, output frames, dropped frames, DMA errors, switch failures
 - browser frame rate, waterfall latency, audio underruns, CPU and memory use
-- capture duration and size, free storage, file checksum
+- share of the samples the spectrum uses
+- recording rate, buffer fill, samples lost, file checksum
 - static, RM and overlay manifest hashes and kernel build identifier
 
 Acceptance targets are set after the first stable data path is measured, not
@@ -188,7 +210,9 @@ before.
 | PS hang from an unanswered AXI access | The Zynq PS-PL interface has no bus timeout; always unbind PL drivers before reprogramming (see `hardware-design.md`) |
 | 7020 resource and timing pressure | One small RP, streaming fixed-point DSP, output decimation, utilization budgets before adding modes |
 | Speed grade unverified | Timing closes with 0.29 ns margin on the `-2` assumption; see `hardware-design.md` open items |
-| Browser or network overload | Send derived frames, bound recordings, backpressure and drop counters |
+| Browser or network overload | Send derived frames to the live page, backpressure and drop counters; a recording is a download whose rate the link sets |
+| Link slower than the radio while recording | A buffer on the board absorbs the difference; when it is full the recording ends and is marked, never continues with a gap |
+| Static timing with the spectrum inside | Met: WNS +0.332 ns at static build `f2c0d908`.  Every change to the static design rebuilds every module |
 | Regulatory or RF harm | RX-only default, conservative gain and bandwidth controls, no transmit in version 1 |
 | Bitstream and device tree mismatch | Build bitstream, overlay, manifest and software together; reject unmatched artifacts at runtime |
 | RAM root filesystem loses the deployed service on every reboot | Scripted redeploy over SSH at first; a root filesystem built from source that packages the service before Phase 2 exits |

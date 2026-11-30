@@ -33,7 +33,8 @@ New requirements take the next free number in their group.
 
 ## Scope
 
-Version 1 is receive only, single user, one active DFX personality at a time.
+Version 1 is receive only and single user, with an always-on spectrum in the
+static design and one decoder at a time in the reconfigurable partition.
 
 Out of scope for version 1:
 
@@ -88,6 +89,7 @@ Out of scope for version 1:
 | STA-07 | The AD9363 control GPIO EMIO assignment shall match the contract in `hardware-design.md`, and the device tree shall name the same lines | 0 | I, T | met 2026-09-07 |
 | STA-08 | Every enabled device tree node at a PL address shall correspond to a peripheral in the booted design | 0 | I, T | met 2026-09-07 |
 | STA-09 | A utilization budget for the RP Pblock shall be set before a second processing personality is added | 3 | A | met 2026-11-16: an RM may use at most 70 % of the partition's LUTs, block RAM and DSP blocks, see "Limits".  `spectrum-v1` uses 15.7 %, 38.8 % and 16.7 % |
+| STA-10 | The static design shall hold an always-on spectrum in a second fixed slot, with its own shell, stream gates and output DMA, fed with RX1 beside the partition | 4 | T | met 2026-11-20, static build `f2c0d908`: `spectrum_static_tb` in `make sim`; on the board the service proves it at start (module 3, the static design's build ID, self-test) and `make spectrum-test` reads the loopback tone from it at all five FFT sizes |
 
 ## Reconfigurable module contract (RM)
 
@@ -110,7 +112,7 @@ Scenario S3 in `concept-of-operations.md`.
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
 | DFX-01 | Only the device service shall load partial bitstreams; browser code shall have no path to do so | 1 | I | met 2026-11-15: the API takes a profile name and the service makes the load; the browser has no other path.  `tools/load-rm.py` remains a development tool, run over SSH with the service stopped |
-| DFX-02 | The service shall reject a mode request while a capture or another transition is active | 2 | T | met 2026-11-15 for a transition: a second mode request during a switch is refused with 409 `busy` (contract test, board).  The capture case waits for captures in Phase 4 |
+| DFX-02 | The service shall reject a mode request while another transition is active.  A running recording does not block a switch: IQ-07 | 2 | T | met 2026-11-15: a second mode request during a switch is refused with 409 `busy` (contract test, board) |
 | DFX-03 | A switch shall close the ingress gate and request RM quiesce with an explicit timeout (provisional 1 s) | 1 | T | met 2026-11-15: the service closes the ingress gate and waits up to 1 s for the module to go idle (`sw/service/hw_board_stream.c`).  A module that does not go idle is tested on the build host only |
 | DFX-04 | A switch shall stop the affected DMA stream and remove the old RM's overlay and driver before programming the new partial bitstream | 1 | T | met 2026-11-15: the service stops the stream and the DMA, then removes the old overlay before the load; the stage order is checked over the WebSocket on the board |
 | DFX-05 | The service shall load only allow-listed partial images, through the Linux FPGA manager over PCAP | 1 | I, T | met 2026-11-15: the service loads only profiles in its manifest, through the FPGA manager; an unknown profile and a path as a name are refused (contract test, board) |
@@ -143,11 +145,11 @@ Scenario S2.
 
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
-| SVC-01 | A single native C service shall be the only hardware authority: IIO, `/dev` interfaces, DMA buffers, capture files and DFX transactions | 2 | I | met 2026-11-15: one C service in `sw/service/`; the root filesystem ships no `iiod`.  The smoke test, shell test and `load-rm` remain development tools that reach the hardware over SSH.  No captures yet |
+| SVC-01 | A single native C service shall be the only hardware authority: IIO, `/dev` interfaces, DMA buffers, the recording buffer and DFX transactions | 2 | I | met 2026-11-15: one C service in `sw/service/`; the root filesystem ships no `iiod`.  The smoke test, shell test and `load-rm` remain development tools that reach the hardware over SSH.  No recorder yet |
 | SVC-02 | The service shall serve the UI as a static bundle with no server-side rendering | 2 | I | met 2026-11-15: the service serves the files of `build/ui` as they are |
-| SVC-03 | The service shall implement the `/api/v1` endpoints and `/ws` listed in `project-definition.md` | 2 | T | met 2026-11-15 for status, profiles, radio, stream, mode and `/ws` (contract test, mock and board).  The capture endpoints answer 501 until Phase 4 |
+| SVC-03 | The service shall implement the `/api/v1` endpoints and `/ws` listed in `project-definition.md` | 2 | T | met 2026-11-15 for status, profiles, radio, stream, mode and `/ws`, and 2026-11-16 for spectrum (contract test, mock and board).  The capture endpoints answer 501 until the recorder |
 | SVC-04 | The control plane shall use JSON; sample-derived data shall use binary WebSocket payloads | 2 | I | met 2026-11-15: JSON requests and events, binary WebSocket frames (contract test, board) |
-| SVC-05 | The browser shall receive only derived data (spectrum rows, audio, bounded captures), never raw AD936x-rate samples | 2 | I, T | met 2026-11-15 for `null-v1`: the only sample-derived data is the module's test frames, forwarded at no more than 20 frames/s |
+| SVC-05 | The live page shall receive only derived data (spectrum rows, decoder output), never raw AD936x-rate samples; raw samples shall leave the board only in a recording the operator starts | 2 | I, T | met 2026-11-15 for `null-v1`: the only sample-derived data is the module's test frames, forwarded at no more than 20 frames/s.  Since 2026-11-16 also spectrum rows, paced apart at no more than 20 per second.  No recorder yet |
 | SVC-06 | The service shall validate RF settings, RM parameters, capture limits and personality names, and shall never accept a filesystem path from a client | 2 | T | met 2026-11-15 for radio settings, module parameters and profile names (contract test, board).  Capture limits wait for Phase 4 |
 | SVC-07 | Status shall report firmware and build IDs, loaded RM with version and hash, DFX state, FPGA manager state, radio state, capabilities and counters | 2 | T | met 2026-11-15: contract test on the board; values checked by hand against `devmem` and sysfs on 2026-11-14 |
 | SVC-08 | Counters shall include input samples, output frames, dropped frames, overruns, DMA errors, switch failures and recoverable errors | 2 | T | met 2026-11-15: contract test on the board |
@@ -162,9 +164,13 @@ Scenario S2.
 | UI-01 | The UI shall work in a current browser on Ubuntu Linux with nothing else installed on the laptop | 2 | D | open: all checks pass in headless Chromium on Ubuntu, on the build host (`make ui-board-test`).  The run on the laptop has not been made |
 | UI-02 | The same UI bundle shall run unchanged in the deployed, development and offline development environments | 2 | D | met 2026-11-15: `make phase2-test` runs the browser test with one bundle served by the mock, by the board, and by the dev server |
 | UI-03 | The UI shall show the status fields in SVC-07 and the counters in SVC-08 | 2 | D | met 2026-11-15: `make ui-board-test` compares the page with the status reply |
-| UI-04 | The UI shall offer Spectrum, Narrowband FM and IQ recorder as selectable modes | 3 | D | open: Spectrum is offered and selectable (`make ui-board-test`); Narrowband FM and IQ recorder do not exist yet |
-| UI-05 | During a switch the UI shall show a switching state, and on a new stream epoch shall reset waterfall and audio buffers | 3 | D | open: the switching state and the waterfall reset are tested (`make ui-test`, `make ui-board-test`); there is no audio yet |
+| UI-04 | deleted 2026-11-26: offered Spectrum, Narrowband FM and IQ recorder as modes.  Replaced by UI-07 to UI-10 with the Phase 4 layout | | | deleted |
+| UI-05 | During a switch the UI shall show a switching state.  On a new stream epoch it shall reset the decoder's buffers, such as audio; on a new spectrum epoch, the spectrum line and waterfall | 3 | D | open: the switching state and the waterfall reset on a new spectrum epoch are tested (`make ui-test`, `make ui-board-test`, 2026-11-26); there is no audio yet |
 | UI-06 | In DEGRADED the UI shall show the failing stage and the kernel log reference | 5 | D | open |
+| UI-07 | The UI shall show the spectrum and waterfall at all times, whatever decoder is loaded, and keep them through a decoder switch | 4 | D | met 2026-11-26: `make ui-test` and `make ui-board-test` |
+| UI-08 | The UI shall offer the installed decoders as a choice, with `null-v1` as "No decoder", and shall not offer a module kept for tests | 4 | D | open: done for `null-v1` and `spectrum-v1` (`make ui-board-test`, 2026-11-26); no other decoder exists yet |
+| UI-09 | The UI shall offer presets for the decoders; their contents are set in each decoder's spec | 4 | D | open |
+| UI-10 | The UI shall start and stop a recording and show its progress and whether it ended early | 4 | D | open |
 
 ## Personalities (NULL, SPEC, NBFM, IQ)
 
@@ -172,16 +178,20 @@ Scenario S2.
 |---|---|---|---|---|
 | NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | met 2026-11-12: `null_v1_tb` and `make shell-test` |
 | NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | met 2026-11-14: boot bitstream checked after a reboot with no overlay, partial image by `make exit-test` |
-| SPEC-01 | `spectrum-v1` shall window, FFT, compute magnitude with log scaling, and decimate frames | 3 | T | met 2026-11-15: bit-exact against its model in `make sim`; on the board a loopback tone reads in the right bin within 0.03 dB at every FFT size (`make spectrum-test`), see `spectrum-v1.md` |
-| SPEC-02 | Spectrum mode shall deliver live spectrum and waterfall rows at a bounded rate (provisional 10 rows per second) | 3 | T | met 2026-11-16: the row period is a parameter, 100 ms by default; 10.0 rows per second measured at the module (`make spectrum-test`) and in the browser (`make ui-perf`).  The service sends a client at most 20 frames per second |
-| NBFM-01 | `nbfm-v1` shall apply a channel filter and decimator, an FM discriminator and an audio decimator | 4 | T | open |
-| NBFM-02 | NBFM mode shall show an audio level and optionally play audio in the browser (provisional 16 kHz, mono, 16 bit) | 4 | D | open |
+| SPEC-01 | The spectrum (`spectrum_v1`, as a module and in the static slot) shall window, FFT and compute the power of each bin, and send per row the average and the peak of each bin on a log scale | 3 | T | met 2026-11-20 for version 1.1.0: bit-exact against its model in `make sim`; on the board a loopback tone reads in the right bin at -12.05 to -12.07 dBFS in the average and the peak at every FFT size, from the module and from the static slot (`make spectrum-test`), see `spectrum-v1.md` |
+| SPEC-02 | The spectrum shall deliver live spectrum and waterfall rows at a bounded rate (row time 100 ms by default; at most 20 rows per second to a client) | 3 | T | met 2026-11-26: the row time is a setting; with automatic averaging a row takes up to twice it, 130.6 ms at N = 1024 and 30.72 MSPS.  With fixed averaging 10.0 and 20.0 rows per second arrive in the browser (`make ui-perf`).  The service sends a client at most 20 rows per second |
+| SPEC-03 | The spectrum shall count the samples it uses, and with automatic averaging, the default, use the share its engine allows: 46 to 57 % at 30.72 MSPS, all at 14 MSPS and below.  The UI shall show the share | 4 | T | met 2026-11-26: `make spectrum-test`, the service's choice uses 56.7, 52.3 and 46.1 % at N = 256, 1024 and 4096 at 30.72 MSPS, and 100.00 % at 7.68 MSPS; the page's figure matches the counters (`make ui-test`, `make ui-board-test`) |
+| SPEC-04 | A change of FFT size, row time, sample rate or center frequency shall start a new spectrum epoch, so rows of two settings or tunings never share one | 4 | T | met 2026-11-26: contract test, mock and board |
+| NBFM-01 | The FM decoder shall apply a channel filter and decimator, an FM discriminator and an audio decimator, with the channel width as a setting: broadcast (200 kHz) first, narrowband widths later | 4 | T | open |
+| NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 16 bit; stereo and RDS in a later version) | 4 | D | open |
 | NBFM-03 | Audio underruns shall be counted and shown | 4 | T | open |
-| IQ-01 | `iq-record-v1` shall offer selectable decimation, framing and pass-through | 4 | T | open |
-| IQ-02 | The operator shall be able to start a bounded capture, stop it early, and download it | 4 | D | open |
-| IQ-03 | A capture shall download as an IQ file plus JSON metadata with frequency, rate, gain, module and build hashes, and counters | 4 | I | open |
-| IQ-04 | A capture request exceeding a limit in "Limits" shall be rejected before it starts | 4 | T | open |
-| IQ-05 | Captures shall be staged on the board only until downloaded; permanent storage is the laptop's | 4 | I | open |
+| IQ-01 | deleted 2026-11-26: a recorder module, `iq-record-v1`, with decimation and framing.  Replaced by IQ-06: the recorder takes raw IQ from the static capture path.  Recording a narrow slice through a tuner and decimator is a later step | | | deleted |
+| IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | open |
+| IQ-03 | A recording shall download as an IQ file plus metadata with frequency, rate, gain, module and build hashes, and counters | 4 | I | open |
+| IQ-04 | While the link is slower than the radio, the board shall buffer the difference, up to the recording buffer in "Limits"; when the buffer is full the recording shall end, marked as ended early, and never continue with a gap | 4 | T | open |
+| IQ-05 | The board shall hold a recording only in its buffer while it streams; permanent storage is the laptop's.  One recording at a time | 4 | I | open |
+| IQ-06 | The recorder shall take raw IQ of the whole band from the static capture path, as 16-bit samples at the radio's sample rate, whatever decoder is loaded | 4 | T | open |
+| IQ-07 | A recording shall continue through a decoder switch with no lost samples | 4 | T | open |
 
 ## Network and trust (NET)
 
@@ -194,6 +204,7 @@ Scenario S2.
 | NET-05 | The build host shall serve the UI dev server on its loopback interface only, proxying `/api` and `/ws` to the board; another machine reaches it through an SSH port forward | 2 | D | open: the dev server listens on loopback only and proxies to the board (`make phase2-test`).  Access from another machine through an SSH port forward has not been run |
 | NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | met 2026-11-15: the address is set in `/etc/plutosky.conf` in the root filesystem; the board answered there after a power cycle and after warm reboots |
 | NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; resolves from the build host with the source-built root filesystem 2026-11-15 |
+| NET-08 | No link speed shall be built into the service, the UI or the API, so a faster link (Ethernet, faster USB) needs only a change of configuration and of NET-01 | 4 | I | open: true of the code so far; the recorder is where it matters |
 
 ## Operations and maintenance (OPS)
 
@@ -216,7 +227,7 @@ before.  Until then the values below are TBD and the provisional limits apply.
 |---|---|---|---|---|
 | PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in `verification.md` |
 | PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two NBFM limits are provisional until that module first runs |
-| PRF-03 | Long-duration runs of NBFM and IQ recorder shall meet the PRF-02 limits | 4 | T | open |
+| PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | open |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in `verification.md` |
 | PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md` |
 
@@ -229,11 +240,11 @@ over the long runs below.
 | What | Limit | Basis |
 |---|---|---|
 | Loss on the board, every mode: input overruns, module frames dropped, DMA errors, framing errors | 0 over the whole run | none seen so far; the service uses under 2 % of one core, so a loss is a fault |
-| IQ recorder: samples lost in a capture | 0, and a capture that lost samples is marked as such | a recording must be a true record |
-| Spectrum rows dropped between the service and the browser | at most 0.1 %: 36 of the 36000 rows of an hour | a missing row is not visible |
-| NBFM audio underruns in the browser | at most 1 per 10 minutes, after the first second.  Provisional | not measured: no NBFM module yet |
+| Recorder: samples lost inside a recording | 0; a recording that ends early is marked as such | a recording must be a true record |
+| Spectrum rows dropped between the service and the browser | at most 0.1 % of the rows of a run: 36 of the 36000 of an hour at 10 rows per second | a missing row is not visible |
+| FM audio underruns in the browser | at most 1 per 10 minutes, after the first second.  Provisional | not measured: no FM decoder yet |
 | Spectrum latency, radio to screen, at 10 rows per second | median 100 ms, worst 250 ms | measured: median 70 ms, worst 131 ms |
-| NBFM audio latency, radio to speaker | 300 ms.  Provisional | not measured: no NBFM module yet |
+| FM audio latency, radio to speaker | 300 ms.  Provisional | not measured: no FM decoder yet |
 
 | Long run | Duration | When |
 |---|---|---|
@@ -252,13 +263,13 @@ documents.
 
 | Limit | Value | Requirements |
 |---|---|---|
-| Capture duration | 10 s | IQ-04 |
-| Capture size | 64 MiB | IQ-04 |
-| Staged captures | 1 | IQ-04, IQ-05 |
-| RAM filesystem free-space reserve | 128 MiB | IQ-04 |
-| Spectrum output rate | 10 rows per second | SPEC-02 |
+| Recording buffer | 512 MiB of board memory | IQ-04 |
+| Board memory kept free while recording | 128 MiB | IQ-04 |
+| Recordings at a time | 1 | IQ-05 |
+| Recording sample width | 16 bit | IQ-06 |
+| Spectrum row time | 100 ms by default; up to twice that with automatic averaging; at most 20 rows per second to a client | SPEC-02 |
 | RM share of the partition | 70 % of LUTs (9800), of block RAM tiles (28) and of DSP blocks (42) | STA-09 |
-| Audio format | 16 kHz, mono, 16 bit | NBFM-02 |
+| Audio format | 48 kHz, mono, 16 bit | NBFM-02 |
 | Quiesce timeout | 1 s | DFX-03 |
 | Supported sample rate | 2.083 to 30.72 MSPS | RAD-07 |
 
@@ -266,8 +277,9 @@ documents.
 
 | Item | Blocks | Resolve by |
 |---|---|---|
-| IQ capture file format and sample width | IQ-03 | Phase 4 design |
-| NBFM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of `nbfm-v1` |
+| Recording file format (SigMF recommended) | IQ-03 | recorder spec, Phase 4 step B2 |
+| FM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of the FM decoder |
+| The spectrum latency limit is stated at 10 rows per second; the default since API 1.3 is a row every 130.6 ms at 30.72 MSPS | PRF-02 | before the Phase 4 long runs, step D1 |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
 | TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |
@@ -278,10 +290,10 @@ documents.
 |---|---|
 | S1 power up and connect | PLT-03, PLT-05, NET-01, NET-02, NET-06, NET-07, UI-01, UI-03, SVC-07 |
 | S2 configure the radio | RAD-01 to RAD-07, SVC-06 |
-| S3 switch personality | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05 |
-| S4 watch a spectrum | SPEC-01, SPEC-02, SVC-05, SVC-09 |
-| S5 listen to narrowband FM | NBFM-01 to NBFM-03 |
-| S6 record IQ | IQ-01 to IQ-05, DFX-02 |
+| S3 switch decoder | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05, UI-08 |
+| S4 watch the spectrum | SPEC-01 to SPEC-04, STA-10, UI-07, SVC-05, SVC-09 |
+| S5 listen to FM | NBFM-01 to NBFM-03, UI-09 |
+| S6 record IQ | IQ-02 to IQ-07, UI-10, NET-08 |
 | S7 recover from a failed switch | DFX-09, NULL-02, UI-06, OPS-07 |
 | S8 recover a hung board | OPS-04, PLT-06, DFX-12 |
 | S9 develop and deploy a change | SVC-10, SVC-11, OPS-05, BLD-11, NET-04, NET-05, UI-02 |
@@ -303,5 +315,12 @@ have no automated check yet.
 | On-board check 2: PRBS bit exact | PLT-03, STA-06 |
 | On-board check 3: DDS loopback through DMA | PLT-03 |
 | DFX kernel checks | PLT-02 |
-| `make sim` | RM-01 to RM-04, RM-06, RM-07, NULL-01 and STA-03, in simulation only; each stays open until checked on the board |
+| `make sim` | RM-01 to RM-04, RM-06, RM-07, NULL-01, STA-03, SPEC-01 and STA-10, in simulation only; each stays open until checked on the board |
 | `make smoke` | OPS-06; runs on-board checks 1 to 3 and the DFX kernel checks |
+| `make shell-test` | STA-03, RM-02, RM-03, RM-06, RM-07, NULL-01 |
+| `make exit-test` | DFX-07, DFX-11, DFX-13 |
+| `make svc-test`, `make svc-board-test` | SVC-03 to SVC-10, RAD-01 to RAD-05, RAD-07, DFX-02, DFX-05, DFX-08, DFX-15, SPEC-04 |
+| `make ui-test`, `make ui-board-test` | UI-02, UI-03, UI-05, UI-07, UI-08, SPEC-03 |
+| `make spectrum-test` | SPEC-01 to SPEC-03, STA-10 |
+| `make phase2-test` | PLT-09, UI-02; runs the contract, browser and exit tests |
+| `make phase3-test` | DFX-14, PRF-04, PRF-05 |
