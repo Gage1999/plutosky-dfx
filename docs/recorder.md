@@ -108,6 +108,13 @@ measures how long the allocation takes with the pool's pages lent out, and
 whether it ever fails; if it is slow or unreliable, the ring is allocated
 once at service start instead (L4).
 
+First measurement, 2026-11-30, with the B1 probe rather than the service:
+setting up and tearing down an IIO buffer costs about 2.8 ms per MiB, so
+about 1.4 s for 64 x 8 MiB with the pool idle.  With 250 MB of `/tmp`
+pages lent into the pool, the first setup took 1.3 s longer while the
+kernel moved them out; later ones were back to 1.4 s.  It never failed in
+8 tries.
+
 ## How a recording ends
 
 | End | When | Last sample |
