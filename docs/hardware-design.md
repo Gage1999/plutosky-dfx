@@ -65,6 +65,21 @@ The driver can tune outside that range.  FM broadcast reception at 88 to 108
 MHz has worked on this board, which shows useful operation there but not
 datasheet-grade performance.
 
+The device tree names the chip `adi,ad9361`, so the driver applies the
+AD9361's limits, not the AD9363's: `adi,ad9363a` would clamp the analog
+bandwidth to 20 MHz.  Measured on this board with `make radio-limits`
+(`verification.md`, "Radio limits measurements"):
+
+| Parameter | Measured, this board |
+|---|---|
+| Tuning | 70 MHz to 6 GHz: every point locked, no calibration errors |
+| Sample rate | 61.44 MSPS in 2R2T: PN9 bit exact on the LVDS pins for 15 minutes, one delay step of margin |
+| Analog bandwidth | 56 MHz setting: 39 MHz within 1 dB, 49 MHz within 3 dB |
+| Temperature at 61.44 MSPS | AD9363 about 31 C, Zynq about 56 C, flat after 15 minutes |
+
+Not yet measured: sensitivity, image rejection and spurs across the wide
+band, which need a tone from TX through an attenuator.
+
 ### TX state at boot
 
 Version 1 is receive only, but the TX chain is not off.  State after a cold
@@ -458,9 +473,9 @@ ARM debug port, which cannot accept a bitstream.
 
 - Speed grade `-2` is vendor stated, not verified, and margin is 0.29 ns; the
   current routing fails at `-1` (see "Target part").  Implementing for `-1`
-  would hold on either grade.  The design has run on hardware at 30.72 MSPS
-  with a bit-exact PN check, which is evidence but not a temperature or
-  voltage margin test.
+  would hold on either grade.  The design has run on hardware at 61.44 MSPS
+  with a bit-exact PN check for 15 minutes, which is evidence but not a
+  temperature or voltage margin test.
 - PA variant of this board not confirmed; see "TX power amplifier variant".
 - `Performance_Explore` has no effect: `system_project.tcl` sets it after
   `adi_project_run` has already launched the runs.  Moving the line before

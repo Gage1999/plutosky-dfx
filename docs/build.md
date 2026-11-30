@@ -32,7 +32,7 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test` and `make capture-test` |
+| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test`, `make capture-test` and `make radio-limits` |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 | `ROOTFS_ROOT_PASSWORD` | root password built into the root filesystem, for the serial console; empty locks the account |
 
@@ -73,6 +73,7 @@ lists them.
 | `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see `verification.md`.  `UI_PERF_ARGS` passes options |
 | `make capture-probe` | `build/capture/capture-probe` | the capture path probe for the board, linked against the root filesystem's libiio |
 | `make capture-test` | `build/capture/` | measures the raw IQ capture path stage by stage through the service `make svc-attach` or `make deploy` found, and saves an FM band recording; see `verification.md`.  `CAPTURE_TEST_ARGS` passes options |
+| `make radio-limits` | `build/radio-limits/` | measures the radio beyond the AD9363 datasheet through the service `make svc-attach` or `make deploy` found: LVDS timing and PN9 per sample rate, tuning from 70 MHz to 6 GHz, a 61.44 MSPS heat soak, and the passband with the antenna disconnected; see `verification.md`.  `RADIO_LIMITS_ARGS` passes options, `--antenna-off` enables the passband part |
 | `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see `verification.md` |
 | `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see `verification.md`.  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
 

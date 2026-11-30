@@ -115,7 +115,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf capture-probe capture-test \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf capture-probe capture-test radio-limits \
 	clean distclean help FORCE
 
 all: bundle
@@ -499,6 +499,11 @@ capture-probe: $(CAPTURE_PROBE)
 capture-test: $(CAPTURE_PROBE)
 	@test -f $(SVC_BOARD_URL) || { echo "capture-test: run make svc-attach or make deploy first"; exit 1; }
 	tools/capture-test.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) $(CAPTURE_TEST_ARGS)
+
+# measures the radio beyond the AD9363 datasheet: interface timing, tuning range, heat, passband
+radio-limits: $(CAPTURE_PROBE)
+	@test -f $(SVC_BOARD_URL) || { echo "radio-limits: run make svc-attach or make deploy first"; exit 1; }
+	tools/radio-limits.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) $(RADIO_LIMITS_ARGS)
 
 # deploys what make bitstream and make rm last built, like make load-rm
 deploy: $(SVC_TARGET) $(UI_BUNDLE)

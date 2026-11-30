@@ -798,7 +798,87 @@ What the defaults rest on:
 | Reading DMA memory is slow: it is not cached | copy 54 % of a core at 30.72 MSPS; checking every sample on the board kept up with only 6.7 MSPS |
 | Real-time capture costs the sender CPU when both cores are busy | soak at 30.72 MSPS sent 11.3 MB/s real-time against about 19 MB/s at normal priority |
 
+## Radio limits test
+
+`make radio-limits` (`tools/radio-limits.py`) measures what this board's
+radio does beyond the AD9363 datasheet (`hardware-design.md`), through the
+service `make svc-attach` or `make deploy` found.  Only results inside the
+guaranteed range count toward the exit status; beyond it they are
+measurements, marked `meas*`.
+
+| Part | Method |
+|---|---|
+| `prbs` | at each sample rate: the driver's 16 x 16 scan of the RX clock and data delays (`bist_timing_analysis`), then the AD9363 sends PN9 over the LVDS pins (`bist_prbs` = 2) and the ADI core's checker watches all four lanes for `--pn-seconds` (default 10) |
+| `tuning` | the RX LO through the service at 71 points from 70 MHz to 6 GHz: the answer, the sysfs readback, VCO lock (AD9363 register 0x247 bit 1) and new `ad9361` timeout or failure lines in the kernel log |
+| `soak` | 61.44 MSPS, 56 MHz bandwidth, PN9 on the pins and the capture probe's `dma` stage running for `--soak` seconds (default 900); every 30 s the PN checker and both temperatures (AD9363 `in_temp0_input`, Zynq XADC) |
+| `filter` | antenna disconnected, `--antenna-off`: LO 1 GHz, 61.44 MSPS, manual gain 70 dB, one contiguous capture of 2^20 samples per analog bandwidth setting; the averaged spectrum of the receiver's own noise in 0.5 MHz groups against its level 0.5 to 2 MHz from DC.  A last run at 0 dB gain shows the converter's noise alone |
+
+- The delay window is counted in skew, data delay minus clock delay: the
+  scan passes along diagonals, so the skew is what sets the sampling point
+- Noise from the front end passes through the same filters as a signal,
+  so the shape of the noise is the shape of the passband.  It does not
+  give sensitivity or image rejection: those need a tone, see "Planned"
+- Results go to `build/radio-limits/radio-limits-<UTC time>.json`,
+  including each delay scan and each passband profile
+- Ends with the radio settings and PRBS injection as they were
+
+## Radio limits measurements
+
+`make radio-limits`, 2026-11-30, release `d9b93444`, device tree
+compatible `adi,ad9361`.  Every counted check passed.
+
+Data interface, PN9 bit exact on all four lanes for 10 s at every rate:
+
+| Sample rate | Delay settings passing | Skew window | Driver's setting to the window edges |
+|---|---|---|---|
+| 2.083 to 15.36 MSPS | 165 of 256 | 18 steps | 3 and 14 |
+| 30.72 MSPS | 157 | 14 | 2 and 11 |
+| 40 MSPS | 134 | 10 | 2 and 7 |
+| 50 MSPS | 99 | 6 | 2 and 3 |
+| 56 MSPS | 86 | 5 | 2 and 2 |
+| 61.44 MSPS | 80 | 4 | 2 and 1 |
+
+- The window narrows as the bit time falls: 4.07 ns at 30.72 MSPS, 2.03 ns
+  at 61.44 MSPS (2R2T LVDS, data clock 4 x the sample rate)
+- The driver chose its setting at boot (register 0x006 = 0x01) to pass at
+  25, 40 and 61.44 MSPS; at 61.44 MSPS one step of skew separates it from
+  the failing edge
+
+Tuning: 71 of 71 points locked and read back, no driver errors, each in
+under 0.03 s: 6 of 6 from 70 to 300 MHz, 43 of 43 from 325 MHz to 3.8 GHz,
+22 of 22 from 3.9 to 6 GHz.
+
+Soak, 900 s at 61.44 MSPS and 56 MHz: PN9 clean in 30 of 30 intervals;
+AD9363 28.9 C before, 30.7 to 31.6 C throughout, flat for the last 300 s
+(the sensor reads in steps of about 0.9 C); Zynq 54.6 C before, peak 56.8 C;
+the DMA kept 61.44 MSPS, longest block hold 0.3 ms.
+
+Passband at 61.44 MSPS, level against the band centre in dB:
+
+| Setting | 5 MHz | 10 MHz | 15 MHz | 20 MHz | 25 MHz | 30 MHz | -1 dB width | -3 dB width |
+|---|---|---|---|---|---|---|---|---|
+| 20 MHz | -0.4 | -2.6 | -8.8 | -15.6 | -14.5 | -12.1 | 15 MHz | 21 MHz |
+| 30 MHz | -0.3 | -1.0 | -3.4 | -8.7 | -12.6 | -11.6 | 20.5 MHz | 28.5 MHz |
+| 40 MHz | -0.2 | -0.2 | -0.9 | -2.6 | -6.4 | -9.2 | 32.5 MHz | 41 MHz |
+| 50 MHz | -0.2 | -0.4 | -1.0 | -2.8 | -6.4 | -9.4 | 32 MHz | 40.5 MHz |
+| 56 MHz | -0.2 | -0.3 | -0.6 | -1.3 | -3.2 | -5.8 | 39 MHz | 49 MHz |
+| 56 MHz, 0 dB gain | 0.0 | +0.7 | +2.0 | +7.3 | +13.1 | +15.9 | | |
+
+- The worst of the two sides at each offset; widths are between the -1 dB
+  and -3 dB points, in 0.5 MHz steps; a repeat run agreed within one step
+- At 70 dB the noise near DC is -69.2 dBFS per 15 kHz bin, 27 dB over the
+  converter's own noise, which rises toward the band edges.  Past about
+  25 MHz in the narrow settings the curve flattens on that floor, so the
+  filter itself cuts deeper than the table shows there
+- The analog filter is tuned by a divider of the 983.04 MHz BBPLL (AD9363
+  register 0x1F8): 8, 6, 4, 4 and 3 for 20, 30, 40, 50 and 56 MHz.  40 and
+  50 MHz land on the same divider, so on the same filter; the driver limits
+  the baseband filter to 28 MHz, half of 56 MHz, so 3 is the widest
+
 ## Planned
 
 - on-board checks of the shell's interrupts and of a forced close inside a
   frame
+- a tone swept across the wide band, from TX to RX through a cable and a
+  fixed attenuator of 30 dB or more: flatness, image rejection and spurs
+  out to +-28 MHz, to add to `make radio-limits`
