@@ -21,11 +21,12 @@ static const struct profile_info profile_table[] = {
 		.title = "Spectrum",
 		.payload_format = "SPEC_AVG_PEAK_U16",
 		.test_only = true,
-		.parameter_count = 3,
+		.parameter_count = 4,
 		.parameters = {
 			{"fft_log2", "FFT size, log2", NULL, 8, 12, 10, 0x104},
-			{"avg_log2", "FFTs averaged per row, log2", NULL, 0, 13, 4, 0x108},
+			{"avg_log2", "FFTs averaged per row, log2, used while avg_count is 0", NULL, 0, 13, 4, 0x108},
 			{"row_period_us", "Row period", "us", 1000, 4294967295LL, 100000, 0x10C},
+			{"avg_count", "FFTs averaged per row, 0 for 2^avg_log2", NULL, 0, 65535, 0, 0x118},
 		},
 	},
 };

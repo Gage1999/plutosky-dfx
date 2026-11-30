@@ -108,12 +108,11 @@ Settings, applied as soon as one is chosen:
 | Row time | 50, 100, 200, 500 and 1000 ms, and the value in use when it is another | `row_period_us` |
 
 - Every change sends `avg_auto` true as well: the service chooses the
-  FFTs per row, as many as fill the row time (`api.md`, `PUT
-  /api/v1/spectrum`).  "Averaging" shows the count in use.  Averaging fixed
-  through the API is shown as fixed, and the next change on the page makes
-  it automatic again
-- A row can take up to twice the row time chosen, since the count is a
-  power of two
+  FFTs per row, the most that fit in the row time, so rows come on time
+  (`api.md`, `PUT /api/v1/spectrum`).  "Averaging" shows the count in use:
+  `avg_count`, or 2^`avg_log2` while it is 0.  Averaging fixed through the
+  API is shown as fixed, and the next change on the page makes it automatic
+  again
 - While the request runs both lists are off.  A refused request is
   reported under them and the lists go back to the values in use
 

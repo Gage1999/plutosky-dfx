@@ -2,13 +2,16 @@
 
 Power spectrum module: registers, arithmetic, payload scale and timing.
 
-Status: version 1.1.0, RTL simulated bit-exact against its model, average
-and peak, at paced and at full input rate; implemented in the partition and
-as the static spectrum (release `f2c0d908`), and run on the board, where a
-loopback tone reads correctly at every FFT size and the share of samples
-used matches the cycle count (`make spectrum-test`).  Version 1.0.0 sent
-the average only and used no sample that arrived during an FFT.  The UI draws both values as lines and either
-one as a waterfall; see `ui.md`.
+Status: version 1.2.0, RTL simulated bit-exact against its model, average
+and peak, at paced and at full input rate, with any count of FFTs per row
+from 1 to 65535.  Not yet built into a release or run on the board.
+Version 1.1.0, which took a power-of-two count only, is implemented in the
+partition and as the static spectrum (release `f2c0d908`) and was run on
+the board, where a loopback tone read correctly at every FFT size and the
+share of samples used matched the cycle count (`make spectrum-test`).
+Version 1.0.0 sent the average only and used no sample that arrived during
+an FFT.  The UI draws both values as lines and either one as a waterfall;
+see `ui.md`.
 
 Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
 memories `hw/ip/common/sdp_ram.v`,
@@ -22,10 +25,11 @@ For each output row:
 1. collect N samples of RX1, weighting each with a Hann window
 2. FFT of N points
 3. power of each bin: real squared plus imaginary squared
-4. repeat 1 to 3 for `2^AVG_LOG2` blocks, adding the power per bin and
-   keeping the largest power per bin
-5. divide the sum by the block count, take log2 of it and of the largest,
-   send one frame of N average values and N peak values
+4. repeat 1 to 3 for `AVG_COUNT` blocks, or `2^AVG_LOG2` while `AVG_COUNT`
+   is 0, adding the power per bin and keeping the largest power per bin
+5. take log2 of the sum and subtract log2 of the block count, which divides
+   by the count; take log2 of the largest; send one frame of N average
+   values and N peak values
 
 Two parts run at the same time:
 
@@ -48,10 +52,10 @@ Two parts run at the same time:
 | Item | Value |
 |---|---|
 | `MODULE_ID` | 0x0003 |
-| `MODULE_VERSION` | 0x010100 (1.1.0) |
+| `MODULE_VERSION` | 0x010200 (1.2.0) |
 | `ABI_VERSION` | 0x00000101 (1.1): it sends a payload code added in ABI 1.1 |
 | `CAPABILITIES` | `channels_supported` = 1 (RX1), `TIMER_FLUSH` = 0, `EXTENSION` = 1 |
-| `EXT_VERSION` | 0x0101 (1.1) |
+| `EXT_VERSION` | 0x0102 (1.2): adds `AVG_COUNT` |
 | Payload format | `SPEC_AVG_PEAK_U16`, 0x0005 |
 | Input used | `I0` and `Q0`, low 12 bits; RX2 is ignored |
 
@@ -64,15 +68,20 @@ Two parts run at the same time:
 | 0x10C | `ROW_PERIOD_US` | RW | 100000 | 1000 to 2^32 - 1 | shortest time between row starts, in microseconds |
 | 0x110 | `SAMPLES_USED_LO` | RO | 0 | | bits 31:0 of the count of samples that went into an FFT |
 | 0x114 | `SAMPLES_USED_HI` | RO | 0 | | bits 63:32 |
+| 0x118 | `AVG_COUNT` | RW | 0 | 0 to 65535 | FFTs per row; 0 takes `2^AVG_LOG2`, as in version 1.1 |
 
-- The first three are sampled at `RUN` 0 -> 1.  A value outside its range
-  gives `ERROR_CODE` 0x0001 and the module stays idle
+- `FFT_LOG2`, `AVG_LOG2`, `ROW_PERIOD_US` and `AVG_COUNT` are sampled at
+  `RUN` 0 -> 1.  A value outside its range gives `ERROR_CODE` 0x0001 and the
+  module stays idle; `AVG_LOG2` is checked even while `AVG_COUNT` is not 0
 - `SAMPLES_USED` counts from reset, like the common counters; the self-test
   does not move it
 - `FRAME_BYTES` = 32 + 4 x N, from `FFT_LOG2` as written
 - A row starts at `RUN` 0 -> 1 and then every `ROW_PERIOD_US`.  A row that
   takes longer than the period delays the next one, which then starts as
   soon as the row before it has its last block; no row is skipped for it
+- Rows keep to the period when the row's blocks and the N + 3 cycles of
+  sending it fit in `ROW_PERIOD_US`.  One block takes the longer of
+  collecting N samples and the engine time in "What the FFT size changes"
 
 ## What the FFT size changes
 
@@ -112,11 +121,20 @@ are not used.  With rows back to back, the share used is
 | 2048 | 49.1 % | 15.1 MSPS |
 | 4096 | 46.1 % | 14.2 MSPS |
 
-Rows back to back means `2^AVG_LOG2` blocks take at least the row period.
-With fewer, the collector waits for the next row to start, and the share is
-`2^AVG_LOG2` x N samples out of a row period's worth.  Example: N = 1024,
-16 FFTs per row, 100 ms rows at 30.72 MSPS use 16384 of 3072000 samples,
-0.53 %.  `AVG_LOG2` 11 makes the rows 130 ms long and uses 52.3 %.
+With fewer FFTs than fill the period, the collector waits for the next row
+to start, and the share is the count x N samples out of a row period's
+worth.  Example at N = 1024 and 30.72 MSPS, 100 ms rows:
+
+| FFTs per row | Row every | Share used |
+|---|---|---|
+| 16 | 100 ms | 0.53 % |
+| 1568, the most that fit | 100 ms | 52.3 % |
+| 2048, `AVG_LOG2` 11, the most signal version 1.1 could take | 130.6 ms | 52.3 % |
+
+The most that fit leave less than one block of the period unused, so at
+14 MSPS and below a row uses every sample of its blocks but not quite every
+sample of the period: 99.87 % at 7.68 MSPS for N = 1024, 98.3 % at
+2.083 MSPS for N = 4096, where one block is 2 ms.
 
 Version 1.0.0 needed 2 cycles per butterfly and used no sample that arrived
 during an FFT: at most 23 % at N = 1024 and 30.72 MSPS.
@@ -131,13 +149,27 @@ Every step is integer arithmetic, mirrored exactly by the model.
 | Butterfly | `t = b x twiddle` rounded; `a' = (a + t) / 2`, `b' = (a - t) / 2`, both rounded | 25 bits signed, 18-bit twiddles |
 | Power | `re^2 + im^2` | 50 bits |
 | Sum | over the blocks of a row | 63 bits |
-| Average | sum shifted right by `AVG_LOG2` | 50 bits |
 | Log | 256 x log2: position of the leading one, plus a 1024-entry table on the next 10 bits | 16 bits |
+| Average | log of the sum minus log of the block count, kept between 0 and the peak of the bin | 16 bits |
 | Peak | the largest log of the power of each block | 16 bits |
 
 - The peak is kept as a log value.  log2 never decreases as its input
   grows, so the largest log is the log of the largest power; 16 bits per
   bin need 2 block RAM tiles where 50 would need 6
+- log2(sum / count) = log2(sum) - log2(count), so the divide is a
+  subtraction.  The module takes the log of the count once at each start,
+  through the same table.  The two lookups put the average within 1.6 steps
+  (0.019 dB) of the exact log of the sum over the count, in the model over
+  random signals and counts up to 1568.  A rounding step can put it just
+  above the peak or below 0, so it is kept between them
+- For a power-of-two count this is the 1.1.0 average wherever that average
+  is 2^10 or more; below, 1.1.0 dropped the low bits of the sum before the
+  log, and 1.2.0 keeps them
+- No bin's power reaches 2^46: the Hann window halves the mean input, and a
+  12-bit complex sample has a magnitude under 2^11.5, so with 12 fraction
+  bits the magnitude stays under 2^22.5.  65535 blocks therefore sum to
+  under 2^62, and the 63-bit sum memory of version 1.1 holds them.  The
+  model checks the bound on every block it computes
 
 - The window is `0.5 - 0.5 cos(2 pi n / N)`, taken from the FFT's own cosine
   table through its second read port, so there is no separate window ROM
@@ -215,8 +247,9 @@ LUTs, 17.5 tiles, 10 DSP blocks; timing met, `pr_verify` passed.
   through the whole path at N = 4096 with 2 FFTs per row, so the average and
   the peak differ, and folds the 2048 output words into the same 32-bit
   signature register as `null-v1`
-- Expected `SELFTEST_SIGNATURE` 0x2F31FBDD; it takes about 62000 cycles,
-  0.62 ms
+- Expected `SELFTEST_SIGNATURE` 0x2F31FBDD, the same as 1.1.0: the
+  self-test row is 1.1.0's bit for bit, since its weakest average, 6319, is
+  far above 2^10 (2560); it takes about 62000 cycles, 0.62 ms
 
 ## Verification
 
@@ -224,14 +257,17 @@ LUTs, 17.5 tiles, 10 DSP blocks; timing met, `pr_verify` passed.
 
 | Check | Pass condition |
 |---|---|
-| model against floating point | a full-scale tone reads within 0.06 dB at every N in the average and the peak; strong bins agree within 0.06 dB; bins near the rounding floor within 1.05 dB in the average and 2.26 dB in the peak; no peak below its average |
+| model against floating point | 4 and 3 FFTs per row: a full-scale tone reads within 0.06 dB at every N in the average and the peak; strong bins agree within 0.06 dB; no peak below its average.  4 FFTs, the signals 1.1.0 was checked on: bins near the rounding floor within 1.05 dB in the average and 2.26 dB in the peak |
+| division by the count | 4 and 3 FFTs per row: every average within 0.01 log2 units (0.03 dB) of log2(sum / count) of the model's own integer sums |
+| model against 1.1.0 | 1, 2, 4 and 16 FFTs per row: no bin differs from 1.1.0 where its average is 2^10 or more; the sum bound holds for 65535 blocks |
 | ROM | the committed `spectrum_v1_rom.v` equals what the model generates |
-| paced input | a beat every 8 cycles or more, which the engine always keeps up with: every output word of 12 rows equal to the model, average and peak, over all five sizes, 1 to 16 FFTs per row, random output stalls and random gaps; `SAMPLES_USED` counts every beat sent |
-| full-rate input | a beat every 1, 2 or 3 cycles, faster than the engine: the test bench logs the input offset of every block the module starts and checks each block takes consecutive beats; after the run the model recomputes each logged row from those blocks and every word must match.  Recorded: 53 % of the beats used at N = 1024 and a beat every 3 cycles |
+| paced input | a beat every 8 cycles or more, which the engine always keeps up with: every output word of 17 rows equal to the model, average and peak, over all five sizes, 1 to 16 FFTs per row by `AVG_LOG2` and 3, 5 and 7 by `AVG_COUNT`, one of them with `AVG_LOG2` 3 to show `AVG_COUNT` wins, random output stalls and random gaps; `SAMPLES_USED` counts every beat sent |
+| full-rate input | a beat every 1, 2 or 3 cycles, faster than the engine, with 1, 2, 3 and 16 FFTs per row: the test bench logs the input offset of every block the module starts and checks each block takes consecutive beats; after the run the model recomputes each logged row from those blocks and every word must match.  Recorded: 53 % of the beats used at N = 1024 and a beat every 3 cycles |
+| log of the count | for 1, 2, 3, 784, 1568, 2048, 7841, 8192, 15683 and 65535 FFTs per row, the module's 256 x log2 of the count, read a few cycles after the start, equals the model's |
 | frame header | sequence, first sample index, flags, payload length |
 | quiesce | inside the FFT: idle, no frame, clean next run; inside a frame: frame completed |
 | stalled output | the next frame carries `FRAMES_DROPPED` and the counter moves |
-| invalid configuration | each register out of range gives `ERROR_CODE` 1; `AVG_LOG2` 14 is out of range |
+| invalid configuration | each register out of range gives `ERROR_CODE` 1; `AVG_LOG2` 14 and `AVG_COUNT` 65536 are out of range |
 | self-test | passes with the model's signature in under 10 ms |
 
 On the board, `make spectrum-test` (`tools/spectrum-test.py`) loads the

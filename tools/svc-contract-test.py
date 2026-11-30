@@ -76,14 +76,16 @@ WS_FRAMES_PER_SECOND = 20
 PAYLOAD_FORMAT_TEST_U64 = 1
 NULL_V1_DEFAULTS = {"frame_period_us": 100000, "payload_words": 508}
 PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5
-SPECTRUM_V1_DEFAULTS = {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000}
+SPECTRUM_V1_DEFAULTS = {"fft_log2": 10, "avg_log2": 4, "row_period_us": 100000, "avg_count": 0}
 # what puts the static spectrum back to its service defaults, and a fixed setting giving 10 rows per second
 STATIC_SPECTRUM_DEFAULTS = {"fft_log2": 10, "avg_auto": True, "row_period_us": 100000}
-STATIC_SPECTRUM_FIXED = {"fft_log2": 10, "avg_auto": False, "avg_log2": 4, "row_period_us": 100000}
-STATIC_SPECTRUM_SCHEMA_DEFAULTS = {"fft_log2": 10, "avg_auto": True, "avg_log2": 4, "row_period_us": 100000}
-SPECTRUM_AVG_LOG2_MAX = 13
+STATIC_SPECTRUM_FIXED = {"fft_log2": 10, "avg_auto": False, "avg_log2": 4, "row_period_us": 100000, "avg_count": 0}
+STATIC_SPECTRUM_SCHEMA_DEFAULTS = {"fft_log2": 10, "avg_auto": True, "avg_log2": 4, "row_period_us": 100000,
+                                   "avg_count": 0}
+SPECTRUM_AVG_COUNT_MAX = 65535
 SPECTRUM_CLOCK_NS = 10
 SPECTRUM_DRAIN_CYCLES = 21
+SPECTRUM_EMIT_EXTRA_CYCLES = 3
 SPECTRUM_VALUE_MAX = 12799
 # the fake's spectrum: a tone at a quarter of full scale in bin N/8, half its amplitude in each neighbor
 FAKE_TONE_VALUE = 10239
@@ -1050,21 +1052,24 @@ def check_spectrum(checker, base, synthetic):
         client.close()
 
 
-def automatic_avg_log2(fft_log2, row_period_us, sample_rate_sps):
-    """The FFTs per row, as log2, the service must choose: the fewest whose blocks fill the row period."""
+def automatic_avg_count(fft_log2, row_period_us, sample_rate_sps):
+    """The FFTs per row the service must choose: the most whose blocks and the row's sending fit in the period."""
     size = 1 << fft_log2
     engine_ns = (1 + fft_log2 * (size // 2 + SPECTRUM_DRAIN_CYCLES) + size + SPECTRUM_DRAIN_CYCLES) * SPECTRUM_CLOCK_NS
     block_ns = max(engine_ns, size * 1_000_000_000 // sample_rate_sps)
-    avg_log2 = 0
-    while avg_log2 < SPECTRUM_AVG_LOG2_MAX and block_ns << avg_log2 < row_period_us * 1000:
-        avg_log2 += 1
-    return avg_log2
+    emit_ns = (size + SPECTRUM_EMIT_EXTRA_CYCLES) * SPECTRUM_CLOCK_NS
+    return max(1, min(SPECTRUM_AVG_COUNT_MAX, (row_period_us * 1000 - emit_ns) // block_ns))
 
 
 def automatic_parameters(sample_rate_sps, fft_log2=10, row_period_us=100000):
-    """The static spectrum's parameters with automatic averaging at this sample rate."""
-    return {"fft_log2": fft_log2, "avg_auto": True,
-            "avg_log2": automatic_avg_log2(fft_log2, row_period_us, sample_rate_sps), "row_period_us": row_period_us}
+    """The static spectrum's parameters with automatic averaging at this sample rate, all but avg_log2."""
+    return {"fft_log2": fft_log2, "avg_auto": True, "row_period_us": row_period_us,
+            "avg_count": automatic_avg_count(fft_log2, row_period_us, sample_rate_sps)}
+
+
+def without_log2(parameters):
+    """Parameters less avg_log2, which the module ignores while avg_count is not 0"""
+    return {name: value for name, value in (parameters or {}).items() if name != "avg_log2"}
 
 
 def put_spectrum(base, body):
@@ -1087,6 +1092,9 @@ def check_static_spectrum_errors(checker, base):
              "out_of_range", "row_period_us"),
             ("avg_auto as a number", {"parameters": {"avg_auto": 1}}, "invalid_value", "avg_auto"),
             ("avg_log2 with avg_auto true", {"parameters": {"avg_auto": True, "avg_log2": 4}}, "invalid_value", "avg_log2"),
+            ("avg_count with avg_auto true", {"parameters": {"avg_auto": True, "avg_count": 100}}, "invalid_value",
+             "avg_count"),
+            ("avg_count above the limit", {"parameters": {"avg_count": 65536}}, "out_of_range", "avg_count"),
     ):
         status, _, error = put_spectrum(base, body)
         after = get_status(base).get("spectrum") or {}
@@ -1107,9 +1115,17 @@ def check_static_spectrum(checker, base, synthetic):
     put_json(base, "/api/v1/stream", {"run": True})
     status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_DEFAULTS})
     rate = body.get("radio", {}).get("sample_rate_sps", 0)
-    checker.check("static spectrum: with avg_auto it chooses the fewest FFTs per row that fill the row period",
-                  status == 200 and spectrum.get("parameters") == automatic_parameters(rate),
+    checker.check("static spectrum: with avg_auto it chooses the most FFTs per row that fit the row period",
+                  status == 200 and without_log2(spectrum.get("parameters")) == automatic_parameters(rate),
                   f"at {rate} sps got {status} {spectrum.get('parameters')}, expected {automatic_parameters(rate)}")
+    status, spectrum, _ = put_spectrum(base, {"parameters": {"avg_auto": False, "avg_count": 1568}})
+    checker.check("static spectrum: without avg_auto, avg_count names any number of FFTs per row",
+                  status == 200 and spectrum.get("parameters", {}).get("avg_count") == 1568
+                  and spectrum.get("parameters", {}).get("avg_auto") is False, f"got {status} {spectrum.get('parameters')}")
+    status, spectrum, _ = put_spectrum(base, {"parameters": {"avg_log2": 3}})
+    checker.check("static spectrum: avg_log2 named alone sets 2^avg_log2 FFTs per row, avg_count back to 0",
+                  status == 200 and spectrum.get("parameters", {}).get("avg_log2") == 3
+                  and spectrum.get("parameters", {}).get("avg_count") == 0, f"got {status} {spectrum.get('parameters')}")
     status, spectrum, _ = put_spectrum(base, {"run": True, "parameters": STATIC_SPECTRUM_FIXED})
     size = 1 << STATIC_SPECTRUM_FIXED["fft_log2"]
     if not checker.check("static spectrum: running with fixed averaging, identified as module 3 of the booted static design",
@@ -1192,9 +1208,15 @@ def check_static_spectrum(checker, base, synthetic):
         checker.check("static spectrum: one request sets the parameters and starts it under the next epoch",
                       status == 200 and spectrum.get("state") == "RUNNING" and spectrum.get("spectrum_epoch") == epoch + 1
                       and event.get("spectrum_epoch") == epoch + 1
-                      and event.get("parameters") == automatic_parameters(original_rate),
+                      and without_log2(event.get("parameters")) == automatic_parameters(original_rate),
                       f"got {status} {spectrum}, event {event}")
         epoch += 1
+        client.frames(count=2, epoch=epoch, frame_type=WS_FRAME_TYPE_SPECTRUM)
+        began = time.monotonic()
+        rows = client.frames(seconds=window, epoch=epoch, frame_type=WS_FRAME_TYPE_SPECTRUM)
+        rate = len(rows) / (time.monotonic() - began)
+        checker.check("ws: with avg_auto the rows come on time, about 10 per second for 100 ms rows",
+                      SPECTRUM_ROWS_PER_SECOND[0] <= rate <= SPECTRUM_ROWS_PER_SECOND[1], f"{rate:.1f} rows/s")
 
         other_rate = 4000000 if original_rate != 4000000 else 8000000
         put_json(base, "/api/v1/radio", {"sample_rate_sps": other_rate})
@@ -1203,7 +1225,7 @@ def check_static_spectrum(checker, base, synthetic):
         checker.check("static spectrum: a sample-rate change restarts it under a new epoch, averaging chosen again",
                       end.get("reason") == "radio_change" and end.get("spectrum_epoch") == epoch
                       and event.get("spectrum_epoch") == epoch + 1 and event.get("sample_rate_sps") == other_rate
-                      and event.get("parameters") == automatic_parameters(other_rate)
+                      and without_log2(event.get("parameters")) == automatic_parameters(other_rate)
                       and automatic_parameters(other_rate) != automatic_parameters(original_rate),
                       f"got {end} then {event}")
         put_json(base, "/api/v1/radio", {"sample_rate_sps": original_rate})

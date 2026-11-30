@@ -204,22 +204,23 @@ Every change runs on the hardware thread.
 |---|---|
 | Service start | `hw_spectrum_prepare`; the module ID must be 3 and the build ID the first eight digits of the booted static commit; then start with the default parameters |
 | Proof fails | state `FAILED` with the reason; nothing else is tried until the service restarts, and modules work as before |
-| Start | with `avg_auto` true, `avg_log2` set by the rule below; `hw_spectrum_start` with the stored parameters; spectrum epoch + 1; `spectrum_epoch` event |
+| Start | with `avg_auto` true, `avg_count` set by the rule below; `hw_spectrum_start` with the stored parameters; spectrum epoch + 1; `spectrum_epoch` event |
 | Stop | `hw_spectrum_stop`; `spectrum_end` event with the reason |
-| `PUT /api/v1/spectrum` | check against the schema, and `avg_log2` against `avg_auto`; with `avg_auto` choose `avg_log2`; stop if running and something changes; store the values; start again if it is to run |
+| `PUT /api/v1/spectrum` | check against the schema, and `avg_count` and `avg_log2` against `avg_auto`; `avg_log2` named alone sets `avg_count` to 0; with `avg_auto` choose `avg_count`; stop if running and something changes; store the values; start again if it is to run |
 | Sample-rate or center-frequency change | `radio.c` stops it before the write and starts it after, reason `radio_change` |
 | Module switch | nothing: the spectrum is not stopped.  The switch holds the hardware thread, so rows wait in the two queued DMA transfers and are collected when it ends |
 | Output fault | stopped with reason `fault`; its `dma_errors` counts it |
 
 - The parameter schema is the profile table's entry for module 3, the same
   one `spectrum-v1` uses as a module, with `avg_auto` added before
-  `avg_log2`.  `avg_auto` has no register: the service keeps it and only
-  `avg_log2` reaches the hardware
-- The rule, in `automatic_avg_log2`: one block takes the longer of
+  `avg_log2`.  `avg_auto` has no register: the service keeps it, and
+  `avg_count` and `avg_log2` reach the hardware
+- The rule, in `automatic_avg_count`: one block takes the longer of
   collecting N samples at the radio's sample rate and the engine time of
-  `spectrum_v1` 1.1, 1 + log2(N) x (N/2 + 21) + N + 21 cycles of 10 ns;
-  `avg_log2` is the smallest value, at most 13, whose blocks take at least
-  `row_period_us`.  A core with other timing needs its own rule
+  `spectrum_v1` 1.2, 1 + log2(N) x (N/2 + 21) + N + 21 cycles of 10 ns, and
+  sending the row takes N + 3 cycles.  `avg_count` is the most blocks, from
+  1 to 65535, that fit in `row_period_us` with the sending.  A core with
+  other timing needs its own rule
 - Rows: the hardware thread's poll calls `stream_poll` and then
   `spectrum_poll`, every 2 ms while either stream runs.  A row gets the same
   checks and WebSocket header as a module frame, with frame type 2 and the

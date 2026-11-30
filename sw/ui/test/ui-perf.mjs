@@ -234,10 +234,11 @@ async function run(base) {
       gain_mode: radio.gain_mode,
       ...(radio.gain_mode === 'manual' ? { gain_db: radio.gain_db } : {}),
     });
-    const { avg_log2: avgLog2, ...spectrum } = before.spectrum.parameters;
+    // with avg_auto the service chooses both averaging values, and refuses either one named
+    const { avg_log2: avgLog2, avg_count: avgCount, ...spectrum } = before.spectrum.parameters;
     await request(base, 'PUT', '/api/v1/spectrum', {
       run: before.spectrum.state === 'RUNNING',
-      parameters: spectrum.avg_auto ? spectrum : { ...spectrum, avg_log2: avgLog2 },
+      parameters: spectrum.avg_auto ? spectrum : { ...spectrum, avg_log2: avgLog2, avg_count: avgCount },
     });
     if (before.dfx.state === 'ACTIVE') await request(base, 'PUT', '/api/v1/stream', { run: true });
   }

@@ -179,8 +179,8 @@ Scenario S2.
 | NULL-01 | `null-v1` shall provide counters and a test pattern for a health and transport test, with no RF processing | 1 | T | met 2026-11-12: `null_v1_tb` and `make shell-test` |
 | NULL-02 | `null-v1` shall be available both in the boot bitstream and as a partial image, as the rollback target | 1 | I, T | met 2026-11-14: boot bitstream checked after a reboot with no overlay, partial image by `make exit-test` |
 | SPEC-01 | The spectrum (`spectrum_v1`, as a module and in the static slot) shall window, FFT and compute the power of each bin, and send per row the average and the peak of each bin on a log scale | 3 | T | met 2026-11-20 for version 1.1.0: bit-exact against its model in `make sim`; on the board a loopback tone reads in the right bin at -12.05 to -12.07 dBFS in the average and the peak at every FFT size, from the module and from the static slot (`make spectrum-test`), see `spectrum-v1.md` |
-| SPEC-02 | The spectrum shall deliver live spectrum and waterfall rows at a bounded rate (row time 100 ms by default; at most 20 rows per second to a client) | 3 | T | met 2026-11-26: the row time is a setting; with automatic averaging a row takes up to twice it, 130.6 ms at N = 1024 and 30.72 MSPS.  With fixed averaging 10.0 and 20.0 rows per second arrive in the browser (`make ui-perf`).  The service sends a client at most 20 rows per second |
-| SPEC-03 | The spectrum shall count the samples it uses, and with automatic averaging, the default, use the share its engine allows: 46 to 57 % at 30.72 MSPS, all at 14 MSPS and below.  The UI shall show the share | 4 | T | met 2026-11-26: `make spectrum-test`, the service's choice uses 56.7, 52.3 and 46.1 % at N = 256, 1024 and 4096 at 30.72 MSPS, and 100.00 % at 7.68 MSPS; the page's figure matches the counters (`make ui-test`, `make ui-board-test`) |
+| SPEC-02 | The spectrum shall deliver live spectrum and waterfall rows at a bounded rate (row time 100 ms by default; at most 20 rows per second to a client) | 3 | T | met 2026-11-26: the row time is a setting.  Since API 1.4 and `spectrum-v1` 1.2.0 automatic averaging keeps it: 1568 FFTs per 100 ms row at N = 1024 and 30.72 MSPS.  Rows on time checked with the mock (`make svc-test`, `make ui-test`), not yet on the board.  With fixed averaging 10.0 and 20.0 rows per second arrive in the browser (`make ui-perf`).  The service sends a client at most 20 rows per second |
+| SPEC-03 | The spectrum shall count the samples it uses, and with automatic averaging, the default, use the share its engine allows: 46 to 57 % at 30.72 MSPS, and at 14 MSPS and below every sample of a row's blocks.  The UI shall show the share | 4 | T | met 2026-11-26 with `spectrum-v1` 1.1.0: `make spectrum-test`, the service's choice uses 56.7, 52.3 and 46.1 % at N = 256, 1024 and 4096 at 30.72 MSPS, and 100.00 % at 7.68 MSPS.  Version 1.2.0 not yet run on the board.  The page's figure matches the counters (`make ui-test`, `make ui-board-test`) |
 | SPEC-04 | A change of FFT size, row time, sample rate or center frequency shall start a new spectrum epoch, so rows of two settings or tunings never share one | 4 | T | met 2026-11-26: contract test, mock and board |
 | NBFM-01 | The FM decoder shall apply a channel filter and decimator, an FM discriminator and an audio decimator, with the channel width as a setting: broadcast (200 kHz) first, narrowband widths later | 4 | T | open |
 | NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 16 bit; stereo and RDS in a later version) | 4 | D | open |
@@ -267,7 +267,7 @@ documents.
 | Board memory kept free while recording | 128 MiB | IQ-04 |
 | Recordings at a time | 1 | IQ-05 |
 | Recording sample width | 16 bit | IQ-06 |
-| Spectrum row time | 100 ms by default; up to twice that with automatic averaging; at most 20 rows per second to a client | SPEC-02 |
+| Spectrum row time | 100 ms by default, kept by automatic averaging; at most 20 rows per second to a client | SPEC-02 |
 | RM share of the partition | 70 % of LUTs (9800), of block RAM tiles (28) and of DSP blocks (42) | STA-09 |
 | Audio format | 48 kHz, mono, 16 bit | NBFM-02 |
 | Quiesce timeout | 1 s | DFX-03 |
@@ -279,7 +279,6 @@ documents.
 |---|---|---|
 | Recording file format (SigMF recommended) | IQ-03 | recorder spec, Phase 4 step B2 |
 | FM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of the FM decoder |
-| The spectrum latency limit is stated at 10 rows per second; the default since API 1.3 is a row every 130.6 ms at 30.72 MSPS | PRF-02 | before the Phase 4 long runs, step D1 |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
 | TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |

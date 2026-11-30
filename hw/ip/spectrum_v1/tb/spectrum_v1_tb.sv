@@ -7,7 +7,7 @@
  * registers, the frame header, quiesce, a stalled output and the self-test;
  * prints PASS or stops at the first failure
  * Reads input.hex and expected.hex from the working directory; the model
- * writes them with cases.svh, fullrate.svh and sizes.svh
+ * writes them with cases.svh, fullrate.svh, counts.svh and sizes.svh
  */
 
 `timescale 1ns/100ps
@@ -31,6 +31,7 @@ module spectrum_v1_tb;
   localparam [15:0] AVG_LOG2 = 16'h108;
   localparam [15:0] ROW_PERIOD_US = 16'h10C;
   localparam [15:0] SAMPLES_USED = 16'h110;
+  localparam [15:0] AVG_COUNT = 16'h118;
 
   localparam [31:0] STATUS_IDLE = 32'h01;
   localparam [31:0] STATUS_SELFTEST_BUSY = 32'h02;
@@ -325,11 +326,11 @@ module spectrum_v1_tb;
   endtask
 
   /*
-   * One configuration against the model: rows frames of 2^avg_log2 blocks each, every beat of a row
-   * offered back to back at the paced rate; input beats from input_mem at input_offset, rows expected
-   * at expected_offset
+   * One configuration against the model: rows frames of avg_count blocks each, or 2^avg_log2 when
+   * avg_count is 0, every beat of a row offered back to back at the paced rate; input beats from
+   * input_mem at input_offset, rows expected at expected_offset
    */
-  task run_case(input integer log2n, input integer avg_log2, input integer rows,
+  task run_case(input integer log2n, input integer avg_log2, input integer avg_count, input integer rows,
                 input integer input_offset, input integer expected_offset);
     integer row;
     integer word;
@@ -337,6 +338,7 @@ module spectrum_v1_tb;
     integer row_words;
     integer row_beats;
     integer offset;
+    integer per_row;
     integer frames_before;
     reg [47:0] first_index;
     reg [63:0] counter;
@@ -345,12 +347,14 @@ module spectrum_v1_tb;
     begin
       size = 1 << log2n;
       row_words = size / 2;
-      row_beats = size << avg_log2;
+      per_row = (avg_count != 0) ? avg_count : 1 << avg_log2;
+      row_beats = size * per_row;
       offset = input_offset;
-      sink_mode = (avg_log2 % 2 == 0) ? 0 : 1;
+      sink_mode = ((avg_log2 + avg_count) % 2 == 0) ? 0 : 1;
       beats_refused = 0;
       bus.write(FFT_LOG2, log2n);
       bus.write(AVG_LOG2, avg_log2);
+      bus.write(AVG_COUNT, avg_count);
       bus.write(ROW_PERIOD_US, ROW_PERIOD);
       bus.read(FRAME_BYTES, value);
       check(value, 32 + 4 * size, "FRAME_BYTES");
@@ -369,7 +373,7 @@ module spectrum_v1_tb;
         for (word = 0; word < row_words; word = word + 1) begin
           if (payload[word] !== expected_mem[expected_offset + row * row_words + word]) begin
             $display("FAIL at %0t: N=%0d avg=%0d row %0d word %0d (%0s): got %016x, want %016x", $time, size,
-                     1 << avg_log2, row, word, (word < row_words / 2) ? "average" : "peak", payload[word],
+                     per_row, row, word, (word < row_words / 2) ? "average" : "peak", payload[word],
                      expected_mem[expected_offset + row * row_words + word]);
             $fatal(1);
           end
@@ -385,7 +389,7 @@ module spectrum_v1_tb;
       check(value, counter[31:0] + rows, "FRAMES_OUT");
       read64(SAMPLES_USED, used_after);
       check(used_after - used_before, rows * row_beats, "SAMPLES_USED: every paced beat is used");
-      $display("case N=%0d avg=%0d rows=%0d: ok, every sample used", size, 1 << avg_log2, rows);
+      $display("case N=%0d avg=%0d rows=%0d: ok, every sample used", size, per_row, rows);
     end
   endtask
 
@@ -393,11 +397,13 @@ module spectrum_v1_tb;
    * Input faster than the module can use: beats from input_mem at input_offset, one every spacing
    * cycles, until rows frames have arrived.  Blocks taken and payload words go to the log for the model
    */
-  task run_full_rate(input integer number, input integer log2n, input integer avg_log2, input integer rows,
-                     input integer spacing, input integer input_offset, input integer input_count);
+  task run_full_rate(input integer number, input integer log2n, input integer avg_log2, input integer avg_count,
+                     input integer rows, input integer spacing, input integer input_offset,
+                     input integer input_count);
     integer row;
     integer word;
     integer size;
+    integer per_row;
     integer sent;
     integer frames_before;
     integer blocks_before;
@@ -407,11 +413,13 @@ module spectrum_v1_tb;
     reg [63:0] beats_after;
     begin
       size = 1 << log2n;
+      per_row = (avg_count != 0) ? avg_count : 1 << avg_log2;
       sink_mode = 0;
       beats_refused = 0;
-      $fdisplay(log_file, "case %0d %0d %0d", number, log2n, avg_log2);
+      $fdisplay(log_file, "case %0d %0d %0d", number, log2n, per_row);
       bus.write(FFT_LOG2, log2n);
       bus.write(AVG_LOG2, avg_log2);
+      bus.write(AVG_COUNT, avg_count);
       bus.write(ROW_PERIOD_US, ROW_PERIOD);
       read64(SAMPLES_USED, used_before);
       read64(INPUT_BEATS, beats_before);
@@ -432,14 +440,14 @@ module spectrum_v1_tb;
         end
         begin : receiver
           while (row < rows) begin
-            wait_frame(frames_before + row, 4 * compute_cycles(log2n) * (1 << avg_log2) + 4 * ROW_PERIOD_CYCLES);
+            wait_frame(frames_before + row, 4 * compute_cycles(log2n) * per_row + 4 * ROW_PERIOD_CYCLES);
             check(header[1][63:32], row, "full-rate frame sequence");
             check(header[2], block_index[blocks_before], "full-rate first sample index");
             check(frame_beats, 4 + (1 << (log2n - 1)), "full-rate frame length in beats");
             for (word = 0; word < size / 2; word = word + 1) begin
               $fdisplay(log_file, "word %016x", payload[word]);
             end
-            blocks_before = blocks_before + (1 << avg_log2);
+            blocks_before = blocks_before + per_row;
             row = row + 1;
           end
           disable sender;
@@ -452,9 +460,9 @@ module spectrum_v1_tb;
       check(beats_refused, 0, "input beats refused while running");
       read64(SAMPLES_USED, used_after);
       read64(INPUT_BEATS, beats_after);
-      if (used_after - used_before < rows * (size << avg_log2)) fail("SAMPLES_USED below the rows sent");
+      if (used_after - used_before < rows * size * per_row) fail("SAMPLES_USED below the rows sent");
       $display("full-rate case N=%0d avg=%0d, a beat every %0d cycles: %0d of %0d beats used (%0d %%)", size,
-               1 << avg_log2, spacing, used_after - used_before, beats_after - beats_before,
+               per_row, spacing, used_after - used_before, beats_after - beats_before,
                100 * (used_after - used_before) / (beats_after - beats_before));
     end
   endtask
@@ -475,6 +483,21 @@ module spectrum_v1_tb;
       bus.read(SELFTEST_SIGNATURE, value);
       check(value, signature, "self-test signature");
       $display("self-test: ok, signature %08x in under %0d cycles", value, cycles + 100);
+    end
+  endtask
+
+  /* A run started with avg_count FFTs per row holds 256 x log2 of it, as the model's table gives, a few cycles on */
+  task check_count_log(input integer avg_count, input integer expected);
+    begin
+      bus.write(FFT_LOG2, 32'd8);
+      bus.write(AVG_COUNT, avg_count);
+      bus.write(CONTROL, 32'h1);
+      wait_cycles(8);
+      bus.read(STATUS, value);
+      check(value & STATUS_ERROR, 0, "STATUS.ERROR for a valid AVG_COUNT");
+      check(dut.count_log, expected, "256 x log2 of the FFTs per row");
+      bus.write(CONTROL, 32'h0);
+      wait_idle(200);
     end
   endtask
 
@@ -515,18 +538,20 @@ module spectrum_v1_tb;
     bus.read(CAPABILITIES, value);
     check(value, 32'h9, "CAPABILITIES");
     bus.read(EXT_VERSION, value);
-    check(value, 32'h101, "EXT_VERSION");
+    check(value, 32'h102, "EXT_VERSION");
     bus.read(FFT_LOG2, value);
     check(value, 32'd10, "FFT_LOG2 reset value");
     bus.read(AVG_LOG2, value);
     check(value, 32'd4, "AVG_LOG2 reset value");
+    bus.read(AVG_COUNT, value);
+    check(value, 32'd0, "AVG_COUNT reset value");
     bus.read(ROW_PERIOD_US, value);
     check(value, 32'd100000, "ROW_PERIOD_US reset value");
     bus.read(FRAME_BYTES, value);
     check(value, 32'd4128, "FRAME_BYTES reset value");
     bus.read(SAMPLES_USED, value);
     check(value, 32'd0, "SAMPLES_USED reset value");
-    bus.read(16'h118, value);
+    bus.read(16'h11C, value);
     check(value, 32'd0, "unused extension register");
     bus.read(STATUS, value);
     check(value, STATUS_IDLE, "STATUS after reset");
@@ -551,10 +576,13 @@ module spectrum_v1_tb;
 `include "fullrate.svh"
     $fclose(log_file);
 
+`include "counts.svh"
+
     // quiesce while a frame is leaving: the frame is completed
     sink_mode = 0;
     bus.write(FFT_LOG2, 32'd8);
     bus.write(AVG_LOG2, 32'd0);
+    bus.write(AVG_COUNT, 32'd0);
     bus.write(ROW_PERIOD_US, ROW_PERIOD);
     i = frames_seen;
     mark_discontinuity <= 1'b1;
@@ -599,6 +627,7 @@ module spectrum_v1_tb;
     check_invalid(FFT_LOG2, 32'd7);
     check_invalid(FFT_LOG2, 32'd13);
     check_invalid(AVG_LOG2, 32'd14);
+    check_invalid(AVG_COUNT, 32'd65536);
     check_invalid(ROW_PERIOD_US, 32'd999);
 
     check(irq, 1'b0, "irq with IRQ_ENABLE at 0");

@@ -19,6 +19,11 @@ Version 1.3 (2026-11-26) added `avg_auto` to the static spectrum, so the
 service chooses its FFTs per row, and `offered` to each profile.  `null-v1`
 is titled "No decoder", and a center-frequency change restarts the static
 spectrum under a new spectrum epoch.  Nothing was removed or renamed.
+Version 1.4 (2026-11-30) added `avg_count`, any number of FFTs per row from
+1 to 65535, with `spectrum-v1` 1.2.0.  With `avg_auto` the service now sets
+`avg_count`, so the rows come on time; `avg_log2` is used only while
+`avg_count` is 0.  A client of 1.3 that read `avg_log2` as the count in use
+reads `avg_count` instead.  Nothing was removed or renamed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -78,7 +83,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.3",
+  "api": "1.4",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -154,7 +159,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "build_id": "39920693",
     "payload_format": "SPEC_AVG_PEAK_U16",
     "frame_bytes": 4128,
-    "parameters": {"fft_log2": 10, "avg_auto": true, "avg_log2": 11, "row_period_us": 100000},
+    "parameters": {"fft_log2": 10, "avg_auto": true, "avg_log2": 4, "row_period_us": 100000, "avg_count": 1568},
     "error": null,
     "counters": {
       "input_samples": 0,
@@ -199,7 +204,7 @@ Field notes:
 | `spectrum.spectrum_epoch` | counts up each time the spectrum's stream starts; 0 before the first.  It is separate from `dfx.stream_epoch` |
 | `spectrum.module_id`, `version`, `rm_abi`, `build_id` | read from the spectrum's identity registers; `null` when it did not answer |
 | `spectrum.frame_bytes` | frame size of the running or last stream; 0 before the first |
-| `spectrum.parameters` | the settings in use; `avg_log2` is the value in use, also while `avg_auto` chooses it.  See `PUT /api/v1/spectrum` |
+| `spectrum.parameters` | the settings in use; `avg_count` is the count in use, also while `avg_auto` chooses it.  See `PUT /api/v1/spectrum` |
 | `spectrum.error` | `null`, or why the state is `FAILED`, or why the last start or run ended |
 | `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path, and `samples_used`; the first four and `samples_used` restart at each spectrum epoch |
 | `spectrum.counters.samples_used` | spectrum `SAMPLES_USED`: samples that went into an FFT.  Its difference over a time divided by that of `input_samples` is the share of the signal the spectrum saw (`spectrum-v1.md`) |
@@ -547,28 +552,33 @@ Parameters:
 | Name | Type | Default | Meaning |
 |---|---|---|---|
 | `fft_log2` | integer, 8 to 12 | 10 | log2 of the FFT size |
-| `avg_auto` | boolean | true | the service chooses `avg_log2` |
-| `avg_log2` | integer, 0 to 13 | 4 | log2 of the FFTs per row; set only with `avg_auto` false |
+| `avg_auto` | boolean | true | the service chooses `avg_count` |
+| `avg_log2` | integer, 0 to 13 | 4 | log2 of the FFTs per row, used only while `avg_count` is 0; set only with `avg_auto` false |
 | `row_period_us` | integer, 1000 to 2^32 - 1 | 100000 | shortest time between row starts, in microseconds |
+| `avg_count` | integer, 0 to 65535 | 0 | FFTs per row; 0 for 2^`avg_log2`; set only with `avg_auto` false |
 
 Automatic averaging, `avg_auto` true:
 
-- At every start the service sets `avg_log2` to the smallest value whose
-  FFTs take at least `row_period_us`, at most 13, from the FFT size, the
-  radio's sample rate and the engine time in `spectrum-v1.md`.  Rows then
-  follow each other and the spectrum uses as much of the signal as it can
+- At every start the service sets `avg_count` to the most FFTs whose
+  blocks, and the sending of the row after them, fit in `row_period_us`,
+  from 1 to 65535.  It works from the FFT size, the radio's sample rate and
+  the engine time in `spectrum-v1.md`.  Rows then come on time and the
+  spectrum uses as much of the signal as it can
 - One FFT takes the longer of collecting its N samples and transforming
-  them: at N = 1024 and 30.72 MSPS, 63.8 us.  100 ms needs 1567 of them,
-  so the service takes 2048: rows every 130.6 ms, 52.3 % of the samples
-- A row can therefore take up to twice `row_period_us`
+  them: at N = 1024 and 30.72 MSPS, 63.76 us.  Sending a row takes N + 3
+  cycles, 10.27 us.  So 1568 FFTs fit in 100 ms: a row every 100 ms, 52.3 %
+  of the samples
+- `avg_log2` keeps its value and is not used
 - A sample-rate change starts the spectrum again, and the averaging is
   chosen again for the new rate
-- Naming `avg_log2` needs `avg_auto` false, already or in the same request;
-  otherwise the request is 400 `invalid_value` with field `avg_log2`.
-  With `avg_auto` set false alone, the value in use stays
+- Naming `avg_count` or `avg_log2` needs `avg_auto` false, already or in
+  the same request; otherwise the request is 400 `invalid_value` with the
+  field named.  With `avg_auto` set false alone, the values in use stay
+- `avg_log2` named without `avg_count` sets `avg_count` to 0, so a request
+  written for 1.3 gets 2^`avg_log2` FFTs per row as before
 
 ```json
-{"parameters": {"avg_auto": false, "avg_log2": 4}}
+{"parameters": {"avg_auto": false, "avg_count": 1000}}
 ```
 
 Reply, 200: the `spectrum` object of the status reply, after the change.
@@ -673,7 +683,7 @@ Every event has a `type`.
   "frame_bytes": 16416,
   "sample_rate_sps": 4000000,
   "center_frequency_hz": 1089999998,
-  "parameters": {"fft_log2": 12, "avg_auto": true, "avg_log2": 7, "row_period_us": 100000}
+  "parameters": {"fft_log2": 12, "avg_auto": true, "avg_log2": 4, "row_period_us": 100000, "avg_count": 97}
 }
 ```
 

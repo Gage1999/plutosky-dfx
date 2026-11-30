@@ -271,7 +271,9 @@ async function run(base) {
   // the page's text for a frequency, as src/format.ts writes it
   const hzText = (hz) => (hz >= 1e6 ? `${mega(hz)} MHz` : hz >= 1e3 ? `${(hz / 1e3).toFixed(3).replace(/\.?0+$/, '')} kHz` : `${hz} Hz`);
   const staticDefaults = { fft_log2: 10, avg_auto: true, row_period_us: 100000 };
-  const staticFixed = { fft_log2: 10, avg_auto: false, avg_log2: 4, row_period_us: 100000 };
+  const staticFixed = { fft_log2: 10, avg_auto: false, avg_log2: 4, row_period_us: 100000, avg_count: 0 };
+  // the FFTs per row the module takes: avg_count, or 2^avg_log2 while avg_count is 0
+  const rowCount = (parameters) => parameters.avg_count || 2 ** parameters.avg_log2;
 
   status = await getStatus();
   if (status.spectrum.state !== 'RUNNING') {
@@ -288,7 +290,7 @@ async function run(base) {
     check('the waterfall has one column per bin and gains rows', (await waterfallWidth()) === 1024, `${await waterfallWidth()} columns`);
     check('the averaging is automatic, with the count the service chose',
       status.spectrum.parameters.avg_auto === true
-        && (await averaging.innerText()) === `automatic: ${2 ** status.spectrum.parameters.avg_log2} FFTs per row`,
+        && (await averaging.innerText()) === `automatic: ${rowCount(status.spectrum.parameters)} FFTs per row`,
       await averaging.innerText());
     const sizes = await fftSize.locator('option').allInnerTexts();
     const rate = status.radio.sample_rate_sps;
@@ -307,7 +309,7 @@ async function run(base) {
     status = await statusWhen((latest) => latest.spectrum.parameters.fft_log2 === 12);
     check('an FFT size chosen on the page is applied, the averaging chosen again for it',
       status.spectrum.parameters.fft_log2 === 12 && status.spectrum.parameters.avg_auto === true
-        && (await averaging.innerText()) === `automatic: ${2 ** status.spectrum.parameters.avg_log2} FFTs per row`,
+        && (await averaging.innerText()) === `automatic: ${rowCount(status.spectrum.parameters)} FFTs per row`,
       JSON.stringify(status.spectrum.parameters));
     check('the new spectrum epoch starts the waterfall again with the new size (UI-05)',
       status.spectrum.spectrum_epoch > epochBefore && rowsAfter < rowsBefore, `rows ${rowsBefore} then ${rowsAfter}`);
@@ -327,6 +329,9 @@ async function run(base) {
     check('the share of samples used and the row rate match the spectrum counters',
       shown !== null && Math.abs(Number(shown[1]) - apiShare) <= 2 && Math.abs(Number(shown[2]) - apiRows) <= 1,
       `page "${usageText}", counters ${apiShare.toFixed(1)} % and ${apiRows.toFixed(1)} rows/s`);
+    check('with automatic averaging the rows come on time: 10 per second for 100 ms rows',
+      shown !== null && Math.abs(Number(shown[2]) - 10) <= 0.5 && Math.abs(apiRows - 10) <= 0.5,
+      `page "${usageText}", counters ${apiRows.toFixed(2)} rows/s`);
 
     await rowTime.selectOption('200000');
     status = await statusWhen((latest) => latest.spectrum.parameters.row_period_us === 200000);

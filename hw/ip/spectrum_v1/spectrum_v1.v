@@ -1,8 +1,8 @@
 /*
  * spectrum-v1 reconfigurable module (RM ABI 1.1, module ID 0x0003)
  * Power spectrum of RX1: Hann window, FFT of 256 to 4096 points, power,
- * average and peak over a power-of-two count of FFTs, log2, one
- * SPEC_AVG_PEAK_U16 frame per row
+ * average and peak over 1 to 65535 FFTs, log2, one SPEC_AVG_PEAK_U16 frame
+ * per row
  * Two data memories: a collector fills one with the next block while the
  * engine transforms the other, one butterfly per cycle on two parity banks
  */
@@ -57,20 +57,21 @@ module spectrum_v1 #(
   localparam [ 7:0] ABI_MINOR = 8'd1;
   localparam [ 7:0] HEADER_BYTES = 8'd32;
   localparam [15:0] MODULE_ID = 16'h0003;
-  localparam [23:0] MODULE_VERSION = 24'h010100;
+  localparam [23:0] MODULE_VERSION = 24'h010200;
   localparam [15:0] PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 16'h0005;
   // channels_supported = 1 (RX1), EXTENSION
   localparam [31:0] CAPABILITIES = 32'h00000009;
   localparam [ 1:0] PAYLOAD_CHANNELS = 2'b01;
   localparam [15:0] ERROR_INVALID_CONFIG = 16'h0001;
 
-  localparam [31:0] EXT_VERSION = 32'h00000101;
+  localparam [31:0] EXT_VERSION = 32'h00000102;
   localparam [ 9:0] REG_EXT_VERSION = 10'h040;
   localparam [ 9:0] REG_FFT_LOG2 = 10'h041;
   localparam [ 9:0] REG_AVG_LOG2 = 10'h042;
   localparam [ 9:0] REG_ROW_PERIOD_US = 10'h043;
   localparam [ 9:0] REG_SAMPLES_USED_LO = 10'h044;
   localparam [ 9:0] REG_SAMPLES_USED_HI = 10'h045;
+  localparam [ 9:0] REG_AVG_COUNT = 10'h046;
   localparam [ 3:0] DEFAULT_FFT_LOG2 = 4'd10;
   localparam [ 3:0] DEFAULT_AVG_LOG2 = 4'd4;
   localparam [31:0] DEFAULT_ROW_PERIOD_US = 32'd100000;
@@ -78,6 +79,7 @@ module spectrum_v1 #(
   localparam [ 3:0] MAX_FFT_LOG2 = 4'd12;
   localparam [ 3:0] MAX_AVG_LOG2 = 4'd13;
   localparam [31:0] MIN_ROW_PERIOD_US = 32'd1000;
+  localparam [31:0] MAX_AVG_COUNT = 32'd65535;
 
   localparam integer CYCLES_PER_US = CLK_HZ / 1000000;
   localparam integer PRESCALE_WIDTH = (CYCLES_PER_US > 1) ? $clog2(CYCLES_PER_US) : 1;
@@ -87,7 +89,7 @@ module spectrum_v1 #(
   localparam signed [19:0] WINDOW_ONE = 20'sd131071;
   localparam signed [43:0] TWIDDLE_ROUND = 44'sd65536;
 
-  localparam [ 3:0] SELFTEST_AVG_LOG2 = 4'd1;
+  localparam [15:0] SELFTEST_AVG_COUNT = 16'd2;
   localparam [31:0] SELFTEST_LFSR_SEED = 32'hACE1ACE1;
   localparam [31:0] SELFTEST_LFSR_TAPS = 32'hEDB88320;
   localparam [31:0] SELFTEST_SEED = 32'hFFFFFFFF;
@@ -129,13 +131,18 @@ module spectrum_v1 #(
 
   reg  [ 3:0] reg_fft_log2;
   reg  [ 3:0] reg_avg_log2;
+  reg  [31:0] reg_avg_count;
   reg  [31:0] reg_row_period_us;
 
   reg         running;
   reg         start_armed;
   reg         error_valid;
   reg  [ 3:0] log2n;
-  reg  [ 3:0] avg_log2;
+  // FFTs per row, and 256 x log2 of it
+  reg  [15:0] avg_count;
+  reg  [ 1:0] count_step;
+  reg  [ 3:0] count_exponent;
+  reg  [11:0] count_log;
   reg  [31:0] row_period_us;
   reg  [PRESCALE_WIDTH-1:0] prescale;
   reg  [31:0] period_count;
@@ -146,7 +153,7 @@ module spectrum_v1 #(
   // collector
   reg  [ 1:0] c_state;
   reg         c_mem;
-  reg  [13:0] c_block;
+  reg  [15:0] c_block;
   reg  [12:0] collect_index;
 
   // a data memory is full from the last write of its block until the engine has read it for the last time
@@ -316,14 +323,14 @@ module spectrum_v1 #(
   reg         [49:0] pi2;
   reg         [50:0] power_sum;
   reg         [62:0] acc_new;
-  reg         [49:0] average;
+  reg         [62:0] total8;
   reg         [ 5:0] exponent9;
   reg                zero9;
-  reg         [49:0] average9;
+  reg         [62:0] total9;
   reg         [ 5:0] exponent10;
   reg                zero10;
   reg         [ 9:0] mantissa;
-  reg         [ 5:0] exponent11;
+  reg  signed [16:0] average_base11;
   reg                zero11;
   reg         [15:0] log_value;
   reg         [47:0] lanes;
@@ -344,12 +351,13 @@ module spectrum_v1 #(
   integer n;
 
   wire        unused = &{1'b0, s_axis_tdata[63:28], s_axis_tdata[15:12], s_axis_tuser[63:49], s_axis_tlast,
-                         ext_waddr[1:0], ext_raddr[1:0], power_sum[50]};
+                         ext_waddr[1:0], ext_raddr[1:0], power_sum[50], reg_avg_count[31:16]};
 
   wire [12:0] fft_size = 13'd1 << log2n;
   wire [ 3:0] size_shift = MAX_FFT_LOG2 - log2n;
   wire        config_valid = (reg_fft_log2 >= MIN_FFT_LOG2) && (reg_fft_log2 <= MAX_FFT_LOG2) &&
-                             (reg_avg_log2 <= MAX_AVG_LOG2) && (reg_row_period_us >= MIN_ROW_PERIOD_US);
+                             (reg_avg_log2 <= MAX_AVG_LOG2) && (reg_avg_count <= MAX_AVG_COUNT) &&
+                             (reg_row_period_us >= MIN_ROW_PERIOD_US);
   wire [31:0] frame_bytes = (32'd4 << reg_fft_log2) + 32'd32;
   wire        collect_busy = c1_valid || cx_valid || c2_valid || c3_valid || fill_done;
   wire        idle = !running && !m_axis_tvalid &&
@@ -358,7 +366,7 @@ module spectrum_v1 #(
   wire        frame_out = m_axis_tvalid && m_axis_tready && m_axis_tlast;
   wire        us_tick = (prescale == PRESCALE_LAST);
   wire        row_tick = us_tick && (period_count == row_period_us - 32'd1);
-  wire [13:0] last_block = (14'd1 << avg_log2) - 14'd1;
+  wire [15:0] last_block = avg_count - 16'd1;
   wire [11:0] row_words = fft_size[12:1];
   wire [10:0] last_word = row_words[10:0] - 11'd1;
   wire [10:0] quarter_words = fft_size[12:2];
@@ -404,10 +412,12 @@ module spectrum_v1 #(
   wire signed [19:0] cos_wide = {{2{window_cos[17]}}, window_cos};
   wire signed [31:0] c3_i_round = c3_i + 32'sd32;
   wire signed [31:0] c3_q_round = c3_q + 32'sd32;
-  wire [62:0] acc_shifted = acc_new >> avg_log2;
-  wire [49:0] normalized = average9 << (6'd49 - exponent9);
+  wire [62:0] normalized = total9 << (6'd62 - exponent9);
   wire [49:0] peak_normalized = peak_power7 << (6'd49 - peak_exponent7);
-  wire        unused_pipeline = &{1'b0, acc_shifted[62:50], normalized[49], normalized[38:0],
+  wire [ 3:0] count_leading = leading_one_16(avg_count);
+  wire [15:0] count_normalized = avg_count << (4'd15 - count_leading);
+  wire signed [16:0] average_raw = average_base11 + $signed({9'd0, log_data});
+  wire        unused_pipeline = &{1'b0, normalized[62], normalized[51:0], count_normalized[15], count_normalized[4:0],
                                   peak_normalized[49], peak_normalized[38:0],
                                   sum_real[27:26], sum_real[0], sum_imag[27:26], sum_imag[0],
                                   diff_real[27:26], diff_real[0], diff_imag[27:26], diff_imag[0],
@@ -429,14 +439,27 @@ module spectrum_v1 #(
     end
   endfunction
 
-  /* Position of the highest set bit of a 50-bit value; 0 when none is set */
-  function [5:0] leading_one(input [49:0] value);
+  /* Position of the highest set bit of a value of up to 63 bits; 0 when none is set */
+  function [5:0] leading_one(input [62:0] value);
     integer i;
     begin
       leading_one = 6'd0;
-      for (i = 0; i < 50; i = i + 1) begin
+      for (i = 0; i < 63; i = i + 1) begin
         if (value[i]) begin
           leading_one = i[5:0];
+        end
+      end
+    end
+  endfunction
+
+  /* Position of the highest set bit of a 16-bit value; 0 when none is set */
+  function [3:0] leading_one_16(input [15:0] value);
+    integer i;
+    begin
+      leading_one_16 = 4'd0;
+      for (i = 0; i < 16; i = i + 1) begin
+        if (value[i]) begin
+          leading_one_16 = i[3:0];
         end
       end
     end
@@ -510,6 +533,7 @@ module spectrum_v1 #(
       REG_ROW_PERIOD_US: ext_rdata = reg_row_period_us;
       REG_SAMPLES_USED_LO: ext_rdata = samples_used[31:0];
       REG_SAMPLES_USED_HI: ext_rdata = samples_used[63:32];
+      REG_AVG_COUNT: ext_rdata = reg_avg_count;
       default: ext_rdata = 32'd0;
     endcase
   end
@@ -518,11 +542,13 @@ module spectrum_v1 #(
     if (!rm_resetn) begin
       reg_fft_log2 <= DEFAULT_FFT_LOG2;
       reg_avg_log2 <= DEFAULT_AVG_LOG2;
+      reg_avg_count <= 32'd0;
       reg_row_period_us <= DEFAULT_ROW_PERIOD_US;
     end else if (ext_wen) begin
       case (ext_waddr[11:2])
         REG_FFT_LOG2: reg_fft_log2 <= ext_wdata[3:0];
         REG_AVG_LOG2: reg_avg_log2 <= ext_wdata[3:0];
+        REG_AVG_COUNT: reg_avg_count <= ext_wdata;
         REG_ROW_PERIOD_US: reg_row_period_us <= ext_wdata;
         default: ;
       endcase
@@ -652,21 +678,25 @@ module spectrum_v1 #(
     pi2 <= pi1;
     power_sum <= {1'b0, pr2} + {1'b0, pi2};
     acc_new <= old6 + {12'd0, power_sum};
-    average <= acc_shifted[49:0];
-    exponent9 <= leading_one(average);
-    zero9 <= (average == 50'd0);
-    average9 <= average;
+    total8 <= acc_new;
+    exponent9 <= leading_one(total8);
+    zero9 <= (total8 == 63'd0);
+    total9 <= total8;
     exponent10 <= exponent9;
     zero10 <= zero9;
-    mantissa <= normalized[48:39];
-    exponent11 <= exponent10;
+    // the log ROM port is lent to the count for the three cycles after a start: the first power pass is
+    // at least a block later, so the two never meet
+    mantissa <= (count_step == 2'd1) ? count_normalized[14:5] : normalized[61:52];
+    average_base11 <= $signed({3'd0, exponent10, 8'd0}) - $signed({5'd0, count_log});
     zero11 <= zero10;
-    log_value <= zero11 ? 16'd0 : {2'd0, exponent11, 8'd0} + {8'd0, log_data};
+    // kept between 0 and the peak: rounding in the two logs may otherwise put an average a step past either
+    log_value <= (zero11 || average_raw[16]) ? 16'd0 :
+                 (average_raw[15:0] > peak_max11) ? peak_max11 : average_raw[15:0];
     lanes <= {log_value, lanes[47:16]};
 
     // the peak is kept as 256 x log2: the log is monotonic, so the largest log is the log of the largest power
     peak_power7 <= power_sum[49:0];
-    peak_exponent7 <= leading_one(power_sum[49:0]);
+    peak_exponent7 <= leading_one({13'd0, power_sum[49:0]});
     peak_zero7 <= (power_sum[49:0] == 50'd0);
     peak_mantissa <= peak_normalized[48:39];
     peak_exponent8 <= peak_exponent7;
@@ -686,7 +716,10 @@ module spectrum_v1 #(
       start_armed <= 1'b1;
       error_valid <= 1'b0;
       log2n <= DEFAULT_FFT_LOG2;
-      avg_log2 <= DEFAULT_AVG_LOG2;
+      avg_count <= 16'd1 << DEFAULT_AVG_LOG2;
+      count_step <= 2'd0;
+      count_exponent <= 4'd0;
+      count_log <= 12'd0;
       row_period_us <= DEFAULT_ROW_PERIOD_US;
       prescale <= {PRESCALE_WIDTH{1'b0}};
       period_count <= 32'd0;
@@ -695,7 +728,7 @@ module spectrum_v1 #(
       samples_used <= 64'd0;
       c_state <= C_IDLE;
       c_mem <= 1'b0;
-      c_block <= 14'd0;
+      c_block <= 16'd0;
       collect_index <= 13'd0;
       mem_full <= 2'b00;
       mem_first <= 2'b00;
@@ -828,24 +861,41 @@ module spectrum_v1 #(
         samples_used <= samples_used + 64'd1;
       end
 
+      // 256 x log2(avg_count) through the log ROM: address in step 1, data in step 2, sum in step 3
+      case (count_step)
+        2'd1: begin
+          count_exponent <= count_leading;
+          count_step <= 2'd2;
+        end
+        2'd2: count_step <= 2'd3;
+        2'd3: begin
+          count_log <= {count_exponent, 8'd0} + {4'd0, log_data};
+          count_step <= 2'd0;
+        end
+        default: ;
+      endcase
+
       if ((e_state == E_IDLE) && (c_state == C_IDLE) && !running && !collect_busy) begin
         if (selftest_start) begin
           selftest_active <= 1'b1;
           selftest_lfsr <= SELFTEST_LFSR_SEED;
           selftest_signature <= SELFTEST_SEED;
           log2n <= MAX_FFT_LOG2;
-          avg_log2 <= SELFTEST_AVG_LOG2;
+          avg_count <= SELFTEST_AVG_COUNT;
+          count_step <= 2'd1;
           mem_full <= 2'b00;
           c_mem <= 1'b0;
           e_mem <= 1'b0;
-          c_block <= 14'd0;
+          c_block <= 16'd0;
           c_state <= C_WAIT_MEMORY;
         end else if (run && start_armed && !selftest_active) begin
           start_armed <= 1'b0;
           if (config_valid) begin
             running <= 1'b1;
             log2n <= reg_fft_log2;
-            avg_log2 <= reg_avg_log2;
+            // AVG_COUNT 0 must keep the 1.1 meaning, 2^AVG_LOG2: drivers written for 1.1 never write it
+            avg_count <= (reg_avg_count != 32'd0) ? reg_avg_count[15:0] : (16'd1 << reg_avg_log2);
+            count_step <= 2'd1;
             row_period_us <= reg_row_period_us;
             prescale <= {PRESCALE_WIDTH{1'b0}};
             period_count <= 32'd0;
@@ -856,7 +906,7 @@ module spectrum_v1 #(
             mem_full <= 2'b00;
             c_mem <= 1'b0;
             e_mem <= 1'b0;
-            c_block <= 14'd0;
+            c_block <= 16'd0;
             c_state <= C_WAIT_ROW;
           end else begin
             error_valid <= 1'b1;
@@ -868,7 +918,7 @@ module spectrum_v1 #(
         C_WAIT_ROW: begin
           if (row_due) begin
             row_due <= 1'b0;
-            c_block <= 14'd0;
+            c_block <= 16'd0;
             c_state <= C_WAIT_MEMORY;
           end
         end
@@ -876,7 +926,7 @@ module spectrum_v1 #(
         C_WAIT_MEMORY: begin
           if (!mem_full[c_mem]) begin
             collect_index <= 13'd0;
-            mem_first[c_mem] <= (c_block == 14'd0);
+            mem_first[c_mem] <= (c_block == 16'd0);
             mem_final[c_mem] <= row_complete;
             c_state <= C_COLLECT;
           end
@@ -885,7 +935,7 @@ module spectrum_v1 #(
         C_COLLECT: begin
           window_index <= window_position[10:0];
           if (sample_valid) begin
-            if ((collect_index == 13'd0) && (c_block == 14'd0)) begin
+            if ((collect_index == 13'd0) && (c_block == 16'd0)) begin
               if (c_mem) begin
                 mem_row_index1 <= s_axis_tuser[47:0];
               end else begin
@@ -897,7 +947,7 @@ module spectrum_v1 #(
             if (block_complete) begin
               c_mem <= !c_mem;
               if (row_complete) begin
-                c_block <= 14'd0;
+                c_block <= 16'd0;
                 if (selftest_active) begin
                   c_state <= C_IDLE;
                 end else if (row_due) begin
@@ -907,12 +957,12 @@ module spectrum_v1 #(
                   c_state <= C_WAIT_ROW;
                 end
               end else begin
-                c_block <= c_block + 14'd1;
+                c_block <= c_block + 16'd1;
                 // the next block goes straight into the other memory if the engine has released it
                 if (!mem_full[!c_mem]) begin
                   collect_index <= 13'd0;
                   mem_first[!c_mem] <= 1'b0;
-                  mem_final[!c_mem] <= (c_block + 14'd1 == last_block);
+                  mem_final[!c_mem] <= (c_block + 16'd1 == last_block);
                 end else begin
                   c_state <= C_WAIT_MEMORY;
                 end

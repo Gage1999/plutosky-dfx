@@ -675,7 +675,8 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
       rowTime.select.value = String(spectrum.parameters.row_period_us);
     }
     fftSize.select.disabled = rowTime.select.disabled = busy;
-    const count = 2 ** Number(spectrum.parameters.avg_log2);
+    // avg_count 0 means the module takes 2^avg_log2 FFTs per row
+    const count = Number(spectrum.parameters.avg_count ?? 0) || 2 ** Number(spectrum.parameters.avg_log2);
     setText(
       averaging,
       spectrum.parameters.avg_auto === false

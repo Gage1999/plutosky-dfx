@@ -21,15 +21,21 @@ from pathlib import Path
 MAX_LOG2 = 12
 MIN_LOG2 = 8
 MAX_AVG_LOG2 = 13
+MAX_AVG_COUNT = 65535
 ROM_DEPTH = 1 << (MAX_LOG2 - 1)
 TWIDDLE_BITS = 18
 TWIDDLE_ONE = (1 << (TWIDDLE_BITS - 1)) - 1
 LOG_INDEX_BITS = 10
 LOG_FRACTION_BITS = 8
 POWER_BITS = 50
+# the 63-bit sum holds 65535 blocks only while every power stays under 2^46
+POWER_BOUND_BITS = 46
+SUM_BITS = 63
+# log2 units
+DIVISION_LIMIT = 0.01
 SAMPLE_BITS = 12
 SELFTEST_LOG2 = 12
-SELFTEST_AVG_LOG2 = 1
+SELFTEST_AVG_COUNT = 2
 SELFTEST_LFSR_SEED = 0xACE1ACE1
 SELFTEST_LFSR_TAPS = 0xEDB88320
 MISR_SEED = 0xFFFFFFFF
@@ -91,17 +97,23 @@ def fft_in_place(real, imag, log2n):
 
 
 def log2_fixed(value):
-    """256 * log2(value) from the leading one and a 10-bit mantissa lookup; 0 for 0."""
+    """256 * log2(value) from the leading one and the 10 bits below it, looked up; 0 for 0."""
     if value == 0:
         return 0
     exponent = value.bit_length() - 1
-    normalized = value << (POWER_BITS - 1 - exponent)
-    mantissa = (normalized >> (POWER_BITS - 1 - LOG_INDEX_BITS)) & ((1 << LOG_INDEX_BITS) - 1)
+    mantissa = ((value << LOG_INDEX_BITS) >> exponent) & ((1 << LOG_INDEX_BITS) - 1)
     return (exponent << LOG_FRACTION_BITS) + LOG_ROM[mantissa]
 
 
-def spectrum_row(blocks, log2n):
-    """One output row from 2^avg blocks of (i, q) samples: N average values, then N peak values, bin 0 first."""
+def average_value(total, count, peak_value):
+    """The average as the module forms it: log2(sum) - log2(count), kept between 0 and the bin's peak."""
+    if total == 0:
+        return 0
+    return max(0, min(log2_fixed(total) - log2_fixed(count), peak_value))
+
+
+def block_powers(blocks, log2n):
+    """Sum and largest power per bin over the blocks."""
     size = 1 << log2n
     total, peak = [0] * size, [0] * size
     for block in blocks:
@@ -109,11 +121,25 @@ def spectrum_row(blocks, log2n):
         fft_in_place(real, imag, log2n)
         for k in range(size):
             power = real[k] * real[k] + imag[k] * imag[k]
-            assert power < (1 << POWER_BITS), "power outside 50 bits"
+            assert power < (1 << POWER_BOUND_BITS), "power at or above the bound the sum width relies on"
             total[k] += power
             peak[k] = max(peak[k], power)
+    return total, peak
+
+
+def spectrum_row(blocks, log2n):
+    """One output row from 1 to 65535 blocks of (i, q) samples: N average values, then N peak values, bin 0 first."""
+    assert 1 <= len(blocks) <= MAX_AVG_COUNT, "block count outside 1 to 65535"
+    total, peak = block_powers(blocks, log2n)
+    peaks = [log2_fixed(value) for value in peak]
+    return [average_value(value, len(blocks), peaks[k]) for k, value in enumerate(total)] + peaks
+
+
+def spectrum_row_1_1(blocks, log2n):
+    """The row of version 1.1.0, for a power-of-two block count: the sum shifted right, then its log."""
     shift = (len(blocks) - 1).bit_length()
     assert len(blocks) == 1 << shift, "block count is not a power of two"
+    total, peak = block_powers(blocks, log2n)
     return [log2_fixed(value >> shift) for value in total] + [log2_fixed(value) for value in peak]
 
 
@@ -125,7 +151,7 @@ def row_words(row):
 def selftest_samples():
     """The self-test input: one (i, q) pair from the module's LFSR per sample of every block."""
     state, samples = SELFTEST_LFSR_SEED, []
-    for _ in range(1 << (SELFTEST_LOG2 + SELFTEST_AVG_LOG2)):
+    for _ in range(SELFTEST_AVG_COUNT << SELFTEST_LOG2):
         samples.append((signed(state, SAMPLE_BITS), signed(state >> 16, SAMPLE_BITS)))
         state = (state >> 1) ^ (SELFTEST_LFSR_TAPS if state & 1 else 0)
     return samples
@@ -185,12 +211,14 @@ def split_blocks(samples, log2n):
 
 def check_against_float():
     """Compare model rows with floating point; return the problems found."""
-    rng = random.Random(1)
+    # one generator per count: a shared one changes the 4-block signals the weak-bin limit was set on
+    generators = {4: random.Random(1), 3: random.Random(4)}
     problems = []
-    for log2n in range(MIN_LOG2, MAX_LOG2 + 1):
+    for log2n, count in [(log2n, count) for log2n in range(MIN_LOG2, MAX_LOG2 + 1) for count in (4, 3)]:
         size = 1 << log2n
         bin_tone = 37
-        blocks = split_blocks(test_signal(rng, 4 * size, [(bin_tone / size, 2047), (0.31, 20)], 3), log2n)
+        signal = test_signal(generators[count], count * size, [(bin_tone / size, 2047), (0.31, 20)], 3)
+        blocks = split_blocks(signal, log2n)
         row, reference = spectrum_row(blocks, log2n), float_row(blocks, log2n)
         # a peak near the rounding floor picks out the largest rounding error, so it gets a wider limit there
         for name, part, weak_limit in (("average", slice(0, size), 0.35), ("peak", slice(size, 2 * size), 0.75)):
@@ -200,54 +228,88 @@ def check_against_float():
                 problems.append(f"N={size} {name}: full-scale tone reads {tone:.3f}, expected {FULL_SCALE_LOG2:.3f}")
             if values.index(max(values)) != bin_tone:
                 problems.append(f"N={size} {name}: strongest bin {values.index(max(values))}, expected {bin_tone}")
-            # weak bins sit near the rounding noise of the integer FFT, so they get the wider limit
+            # weak bins sit near the rounding noise of the integer FFT, so they get the wider limit; that noise
+            # is the FFT's, so it is measured on the 1.1.0 signals only
             worst = max((abs(values[k] / 256 - wanted[k]) for k in range(size) if wanted[k] > 12), default=0)
             strong = max((abs(values[k] / 256 - wanted[k]) for k in range(size) if wanted[k] > 24), default=0)
-            if worst > weak_limit or strong > 0.02:
+            if (count == 4 and worst > weak_limit) or strong > 0.02:
                 problems.append(f"N={size} {name}: difference from floating point {worst:.3f} log2 units, "
                                 f"{strong:.3f} in strong bins")
             floor = sorted(values)[size // 2] / 256
-            print(f"N={size:5} {name:7}: tone {tone:.3f} log2 ({(tone - FULL_SCALE_LOG2) * 3.0103:+.2f} dBFS), "
+            print(f"N={size:5} x{count} {name:7}: tone {tone:.3f} log2 ({(tone - FULL_SCALE_LOG2) * 3.0103:+.2f} dBFS), "
                   f"median bin {(floor - FULL_SCALE_LOG2) * 3.0103:.1f} dBFS, "
                   f"worst difference {worst * 3.0103:.2f} dB")
         if any(row[size + k] < row[k] for k in range(size)):
             problems.append(f"N={size}: a peak value below its average")
+        # the division by the count, alone: against the exact log of the module's own integer sums
+        total, _ = block_powers(blocks, log2n)
+        division = max((abs(row[k] / 256 - math.log2(total[k] / count)) for k in range(size) if row[k] > 0),
+                       default=0)
+        if division > DIVISION_LIMIT:
+            problems.append(f"N={size} x{count}: average {division:.4f} log2 units from log2(sum / count)")
     return problems
 
 
-# (log2n, avg_log2, rows) for each paced case: input slow enough that every sample is used
-CASES = [(8, 0, 2), (8, 2, 2), (9, 1, 1), (10, 0, 1), (10, 2, 2), (11, 1, 1), (12, 0, 2), (12, 1, 1)]
-# (log2n, avg_log2, rows, cycles per input beat, input beats) for each full-rate case: faster than
+def check_against_1_1():
+    """Rows at power-of-two counts against version 1.1.0: equal wherever its average is 2^10 or more."""
+    rng = random.Random(3)
+    problems, weak = [], 0
+    for log2n, count in ((8, 1), (8, 16), (10, 2), (10, 4), (12, 2)):
+        size = 1 << log2n
+        tones = [(rng.randrange(size) / size, 1500), (rng.random(), 40)]
+        blocks = split_blocks(test_signal(rng, count * size, tones, rng.choice([0, 2, 30])), log2n)
+        new, old = spectrum_row(blocks, log2n), spectrum_row_1_1(blocks, log2n)
+        for k in range(2 * size):
+            if new[k] != old[k]:
+                if k < size and old[k] < 10 << LOG_FRACTION_BITS:
+                    weak += 1
+                else:
+                    problems.append(f"N={size} x{count} bin {k}: {new[k]} against 1.1.0's {old[k]}")
+    print(f"against 1.1.0 at power-of-two counts: {len(problems)} strong bins differ, {weak} weak bins differ")
+    if MAX_AVG_COUNT * ((1 << POWER_BOUND_BITS) - 1) >= 1 << SUM_BITS:
+        problems.append("65535 blocks at the power bound do not fit the sum memory")
+    return problems
+
+
+# (log2n, avg_log2, avg_count, rows) for each paced case: input slow enough that every sample is used.
+# avg_count 0 takes 2^avg_log2 FFTs per row; otherwise avg_count does, whatever avg_log2 holds
+CASES = [(8, 0, 0, 2), (8, 2, 0, 2), (8, 0, 3, 2), (9, 1, 0, 1), (9, 3, 5, 1), (10, 0, 0, 1), (10, 2, 0, 2),
+         (10, 0, 7, 1), (11, 1, 0, 1), (11, 0, 3, 1), (12, 0, 0, 2), (12, 1, 0, 1), (12, 2, 3, 1)]
+# (log2n, avg_log2, avg_count, rows, cycles per input beat, input beats) for each full-rate case: faster than
 # the module can use, so which samples it takes depends on timing and the run is checked afterwards
-FULL_RATE_CASES = [(8, 2, 3, 1, 32768), (10, 1, 2, 3, 12288), (12, 0, 2, 2, 32768)]
+FULL_RATE_CASES = [(8, 2, 0, 3, 1, 32768), (10, 1, 0, 2, 3, 12288), (10, 0, 3, 2, 3, 16384), (12, 0, 0, 2, 2, 32768)]
 FULL_RATE_LOG = "fullrate.txt"
+# FFTs per row whose 256 x log2 the test bench reads back from the module, up to the largest allowed
+COUNT_LOG_CASES = [1, 2, 3, 784, 1568, 2048, 7841, 8192, 15683, 65535]
 
 
 def write_vectors(directory):
-    """Write input.hex, expected.hex, cases.svh, fullrate.svh and sizes.svh for the test benches."""
+    """Write input.hex, expected.hex, cases.svh, fullrate.svh, counts.svh and sizes.svh for the test benches."""
     rng = random.Random(2)
     directory.mkdir(parents=True, exist_ok=True)
     inputs, expected, calls, full_rate_calls = [], [], [], []
-    for log2n, avg_log2, rows in CASES:
-        size, per_row = 1 << log2n, 1 << avg_log2
+    for log2n, avg_log2, avg_count, rows in CASES:
+        size, per_row = 1 << log2n, avg_count or 1 << avg_log2
         tones = [(rng.randrange(size) / size, rng.choice([2047, 600, 40])), (rng.random(), rng.choice([300, 5]))]
         samples = test_signal(rng, rows * per_row * size, tones, rng.choice([0, 2, 30]))
-        calls.append(f"run_case({log2n}, {avg_log2}, {rows}, {len(inputs)}, {len(expected)});")
+        calls.append(f"run_case({log2n}, {avg_log2}, {avg_count}, {rows}, {len(inputs)}, {len(expected)});")
         inputs.extend(samples)
         blocks = split_blocks(samples, log2n)
         for row in range(rows):
             expected.extend(row_words(spectrum_row(blocks[row * per_row:(row + 1) * per_row], log2n)))
-    for number, (log2n, avg_log2, rows, spacing, count) in enumerate(FULL_RATE_CASES):
+    for number, (log2n, avg_log2, avg_count, rows, spacing, count) in enumerate(FULL_RATE_CASES):
         size = 1 << log2n
         tones = [(rng.randrange(size) / size, 1500), (rng.random(), 200)]
-        full_rate_calls.append(f"run_full_rate({number}, {log2n}, {avg_log2}, {rows}, {spacing}, "
+        full_rate_calls.append(f"run_full_rate({number}, {log2n}, {avg_log2}, {avg_count}, {rows}, {spacing}, "
                                f"{len(inputs)}, {count});")
         inputs.extend(test_signal(rng, count, tones, 20))
     calls.append(f"check_selftest(32'h{selftest_signature():08X});")
+    count_calls = [f"check_count_log({count}, {log2_fixed(count)});" for count in COUNT_LOG_CASES]
     (directory / "input.hex").write_text("".join(f"{(q & 0xFFF) << 12 | (i & 0xFFF):06x}\n" for i, q in inputs))
     (directory / "expected.hex").write_text("".join(f"{word:016x}\n" for word in expected))
     (directory / "cases.svh").write_text("// generated by spectrum_model.py\n" + "\n".join(calls) + "\n")
     (directory / "fullrate.svh").write_text("// generated by spectrum_model.py\n" + "\n".join(full_rate_calls) + "\n")
+    (directory / "counts.svh").write_text("// generated by spectrum_model.py\n" + "\n".join(count_calls) + "\n")
     (directory / "sizes.svh").write_text(
         f"// generated by spectrum_model.py\n"
         f"localparam integer INPUT_BEATS_TOTAL = {len(inputs)};\n"
@@ -268,14 +330,14 @@ def read_input(directory):
 def check_run(directory):
     """
     Check every full-rate row the test bench logged against the model; return the problems found.
-    The log has, per case, "case <number> <log2n> <avg_log2>", then "block <input offset>" for every
+    The log has, per case, "case <number> <log2n> <FFTs per row>", then "block <input offset>" for every
     block the module took and "word <hex>" for every payload word it sent, in order
     """
     samples, cases, problems = read_input(directory), {}, []
     for line in (directory / FULL_RATE_LOG).read_text().splitlines():
         kind, *fields = line.split()
         if kind == "case":
-            current = cases.setdefault(int(fields[0]), {"log2n": int(fields[1]), "avg_log2": int(fields[2]),
+            current = cases.setdefault(int(fields[0]), {"log2n": int(fields[1]), "per_row": int(fields[2]),
                                                         "blocks": [], "words": []})
         elif kind == "block":
             current["blocks"].append(int(fields[0]))
@@ -284,7 +346,7 @@ def check_run(directory):
     if len(cases) != len(FULL_RATE_CASES):
         problems.append(f"{len(cases)} full-rate cases logged, expected {len(FULL_RATE_CASES)}")
     for number, case in sorted(cases.items()):
-        size, per_row = 1 << case["log2n"], 1 << case["avg_log2"]
+        size, per_row = 1 << case["log2n"], case["per_row"]
         words_per_row = size // 2
         rows = len(case["words"]) // words_per_row
         if rows == 0 or len(case["words"]) != rows * words_per_row:
@@ -392,7 +454,7 @@ def main():
         if problems:
             return 1
     if args.check:
-        problems = check_against_float()
+        problems = check_against_float() + check_against_1_1()
         for problem in problems:
             print(f"FAIL  {problem}")
         print(f"selftest signature {selftest_signature():08X}")

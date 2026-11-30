@@ -388,7 +388,7 @@ after the first stable data path is measured.
 | Board memory kept free while recording | 128 MiB | S6 |
 | Recordings at a time | 1 | S6 |
 | Recording sample width | 16 bit | S6 |
-| Spectrum row time | 100 ms by default; up to twice that with automatic averaging; at most 20 rows per second to a client | S4 |
+| Spectrum row time | 100 ms by default, kept by automatic averaging; at most 20 rows per second to a client | S4 |
 | Audio format | 48 kHz, mono, 16 bit | S5 |
 | Quiesce timeout | 1 s | S3 |
 | Supported sample rate | 2.083 to 30.72 MSPS; higher rates up to 61.44 MSPS are accepted but flagged | S2 |

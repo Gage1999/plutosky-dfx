@@ -106,10 +106,10 @@ The service drives the static spectrum with the register sequences of
 3. on a parameter, sample-rate or center-frequency change: clear `RUN`,
    wait for `IDLE`, close the gates, then step 2 again
 
-- With `avg_auto` true, the default, the service chooses `AVG_LOG2` before
-  every start: the fewest FFTs per row whose blocks fill the row period, so
-  rows follow each other (`api.md`, `PUT /api/v1/spectrum`).  The rule uses
-  the engine time of `spectrum_v1` 1.1, in `spectrum-v1.md`
+- With `avg_auto` true, the default, the service chooses `AVG_COUNT` before
+  every start: the most FFTs per row that fit in the row period, so rows
+  come on time (`api.md`, `PUT /api/v1/spectrum`).  The rule uses the engine
+  time of `spectrum_v1` 1.2, in `spectrum-v1.md`
 
 - The spectrum is not part of a mode switch: no stage of a switch stops it
 - The hardware thread is busy for about 90 ms during a partial load.  Two
@@ -128,9 +128,11 @@ status reply, `PUT /api/v1/spectrum`, binary frame type 2 and the
 ## How much of the signal it sees
 
 The collector fills one data memory while the engine transforms the other,
-so the share of samples used is set by the engine's cycle count once the
-rows follow each other: 52.3 % at N = 1024 and 30.72 MSPS, and every sample
-at 14 MSPS and below for every N.  The table and the formula are in
+so the share of samples used is set by the engine's cycle count once a row
+holds as many FFTs as fit: 52.3 % at N = 1024 and 30.72 MSPS.  At 14 MSPS
+and below a row uses every sample of its blocks, and less than one block
+of each period goes unused: 99.87 % at 7.68 MSPS for N = 1024.  The table
+and the formula are in
 `spectrum-v1.md`, "How much of the signal a row sees".  The service reports
 the count as `spectrum.counters.samples_used`, so the share is measured:
 
@@ -140,10 +142,12 @@ the count as `spectrum.counters.samples_used`, so the share is measured:
 
 | Check | Pass condition |
 |---|---|
-| `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with the FFTs per row the service chooses for 100 ms rows: it chose what the rule gives, and the share used is within 2 percentage points of the formula |
-| `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, with the FFTs per row the service chooses: it chose what the rule gives, and at least 99.9 % is used |
+| `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with the FFTs per row the service chooses for 100 ms rows: it chose what the rule gives, the share used is within 2 percentage points of the formula, and the rows come at 10 per second within 2 %, counted against the input sample count |
+| `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, with the FFTs per row the service chooses: it chose what the rule gives, every sample of the row's blocks is used (within 0.2 percentage points of the count x N samples per period), and the rows come at 10 per second within 2 % |
 
-Run on 2026-11-20, static build `f2c0d908`, over 3 s each:
+Run on 2026-11-20, static build `f2c0d908`, `spectrum_v1` 1.1.0 with the
+power-of-two rule of API 1.3, over 3 s each.  Version 1.2.0 with the rule
+of API 1.4 has not been run on the board yet:
 
 | N | FFTs per row | Sample rate | Used | Predicted |
 |---|---|---|---|---|
@@ -155,9 +159,10 @@ Run on 2026-11-20, static build `f2c0d908`, over 3 s each:
 
 At the defaults before API 1.3 (N = 1024, 16 FFTs, 100 ms rows) the
 counters read 1039 rows and 17022976 samples used, exactly 1039 x 16384:
-0.53 % of the input.  Since API 1.3 the default is automatic averaging, so
-the spectrum uses the share in the table from the start: 52.3 % at N = 1024
-and 30.72 MSPS, with a row every 130.6 ms.
+0.53 % of the input.  API 1.3 made automatic averaging the default, with a
+power of two FFTs per row: 52.3 % at N = 1024 and 30.72 MSPS, but a row
+every 130.6 ms.  API 1.4, with `spectrum_v1` 1.2.0, takes 1568 FFTs for the
+same share and a row every 100 ms.
 
 ## Size and timing
 
@@ -265,5 +270,7 @@ service of the working tree deployed by `make deploy` on static build
 | Output path | its own DMA on HP3 | rows merged into the decoder's DMA: no second DMA, but a busy decoder delays rows |
 | Share of the signal used | two data memories and one butterfly per cycle in the same core: about half at 30.72 MSPS, all at 14 MSPS and below | a streaming FFT taking a sample every cycle: all at every rate, a new core |
 | Average and peak | both in every row | one chosen by a setting: half the row size, no peak memory |
-| FFTs per row | chosen by the service, the fewest that fill the row period: rows follow each other and may take up to twice the period | fixed by default, 16: 0.53 % used at 30.72 MSPS; or the most that fit in the period: rows on time, 34.1 % used |
+| FFTs per row | any count from 1 to 65535, chosen by the service: the most that fit in the row period, so rows come on time with the most signal | a power of two (version 1.1): the next one up gives the most signal but rows up to twice the period, the one below gives rows on time but 34.1 % used at 30.72 MSPS; or fixed, 16: 0.53 % used |
+| Divide by the count | subtract log2 of the count from log2 of the sum, through the existing log table | a divider, or a multiply by the reciprocal: more logic for the same result |
+| Largest count | 65535, in the existing 63-bit sum, since no bin's power reaches 2^46 | 8192 as before: 1 s rows at N = 1024 would use 27.3 % |
 | `spectrum-v1` as a module | kept for tests | removed |

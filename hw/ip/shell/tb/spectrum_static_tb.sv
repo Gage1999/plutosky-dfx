@@ -40,6 +40,7 @@ module spectrum_static_tb;
   localparam [15:0] FRAMES_OUT = 16'h048;
   localparam [15:0] FFT_LOG2 = 16'h104;
   localparam [15:0] AVG_LOG2 = 16'h108;
+  localparam [15:0] AVG_COUNT = 16'h118;
   localparam [15:0] ROW_PERIOD_US = 16'h10C;
   localparam [15:0] SAMPLES_USED = 16'h110;
 
@@ -622,10 +623,11 @@ module spectrum_static_tb;
 
   /*
    * One configuration against the model, driven as the service drives the static spectrum:
-   * rows frames of 2^avg_log2 blocks each, every sample instant of a row offered back to back at
-   * the paced rate from input_mem at input_offset, rows expected at expected_offset
+   * rows frames of avg_count blocks each, or 2^avg_log2 when avg_count is 0, every sample instant of
+   * a row offered back to back at the paced rate from input_mem at input_offset, rows expected at
+   * expected_offset
    */
-  task run_case(input integer log2n, input integer avg_log2, input integer rows,
+  task run_case(input integer log2n, input integer avg_log2, input integer avg_count, input integer rows,
                 input integer input_offset, input integer expected_offset);
     integer row;
     integer word;
@@ -633,6 +635,7 @@ module spectrum_static_tb;
     integer row_words;
     integer row_beats;
     integer offset;
+    integer per_row;
     integer frames_before;
     reg [47:0] first_index;
     reg [63:0] used_before;
@@ -644,11 +647,13 @@ module spectrum_static_tb;
     begin
       size = 1 << log2n;
       row_words = size / 2;
-      row_beats = size << avg_log2;
+      per_row = (avg_count != 0) ? avg_count : 1 << avg_log2;
+      row_beats = size * per_row;
       offset = input_offset;
-      sink_mode = (avg_log2 % 2 == 0) ? 0 : 1;
+      sink_mode = ((avg_log2 + avg_count) % 2 == 0) ? 0 : 1;
       window.write(FFT_LOG2, log2n);
       window.write(AVG_LOG2, avg_log2);
+      window.write(AVG_COUNT, avg_count);
       window.write(ROW_PERIOD_US, ROW_PERIOD);
       window.read(FRAME_BYTES, value);
       check(value, 32 + 4 * size, "FRAME_BYTES");
@@ -675,7 +680,7 @@ module spectrum_static_tb;
         for (word = 0; word < row_words; word = word + 1) begin
           if (payload[word] !== expected_mem[expected_offset + row * row_words + word]) begin
             $display("FAIL at %0t: N=%0d avg=%0d row %0d word %0d: got %016x, want %016x", $time, size,
-                     1 << avg_log2, row, word, payload[word],
+                     per_row, row, word, payload[word],
                      expected_mem[expected_offset + row * row_words + word]);
             $fatal(1);
           end
@@ -700,7 +705,7 @@ module spectrum_static_tb;
       check(wide - used_before, rows * row_beats, "SAMPLES_USED: every paced sample instant is used");
       spec_shell.read(SH_EGRESS_FRAMING_ERRORS, value);
       check(value, 0, "framing errors");
-      $display("case N=%0d avg=%0d rows=%0d: ok", size, 1 << avg_log2, rows);
+      $display("case N=%0d avg=%0d rows=%0d: ok", size, per_row, rows);
     end
   endtask
 
@@ -773,6 +778,7 @@ module spectrum_static_tb;
     sink_mode = 0;
     window.write(FFT_LOG2, 32'd8);
     window.write(AVG_LOG2, 32'd0);
+    window.write(AVG_COUNT, 32'd0);
     window.write(ROW_PERIOD_US, ROW_PERIOD);
     spec_shell.write(SH_EGRESS_FRAME_BYTES, 32'd1056);
     spec_shell.write(SH_CONTROL, CTL_RX1 | CTL_EGRESS_OPEN);
@@ -796,7 +802,7 @@ module spectrum_static_tb;
     check(value, 32'd10, "FFT_LOG2 after a reset");
 
     // and the spectrum works again
-    run_case(8, 0, 2, 0, 0);
+    run_case(8, 0, 0, 2, 0, 0);
 
     wait_cycles(4);
     part_checking <= 1'b0;

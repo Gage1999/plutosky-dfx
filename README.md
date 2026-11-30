@@ -22,7 +22,7 @@ sources and hash-checked vendor binaries.
 | Static shell with stream gates and `null-v1` partial module | done: `null-v1` partial loads on the board in 0.05 to 0.06 s with SSH, network and IIO alive (`make exit-test`) |
 | Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; `make phase2-test` passes; the laptop run of the exit criterion remains |
 | First DFX UI: `spectrum-v1` as a module, waterfall | done: 100 of 100 switches between `null-v1` and `spectrum-v1` with no kernel fault or DMA hang (`make phase3-test`) |
-| Always-on spectrum in the static design | done: on the page whatever decoder is loaded, with average and peak per bin and about half of the signal used at 30.72 MSPS, all of it at 14 MSPS and below |
+| Always-on spectrum in the static design | done: on the page whatever decoder is loaded, with average and peak per bin and about half of the signal used at 30.72 MSPS, all of each row's FFTs at 14 MSPS and below.  Any number of FFTs per row, so rows keep the row time chosen: in simulation and the mock, not yet on the board |
 | Streamed IQ recorder, FM decoder | planned |
 
 The full plan and exit criteria are in `docs/project-definition.md`.

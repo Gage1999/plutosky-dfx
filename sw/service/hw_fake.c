@@ -24,6 +24,7 @@
 #define SPECTRUM_V1_FFT_LOG2 0x104u
 #define SPECTRUM_V1_AVG_LOG2 0x108u
 #define SPECTRUM_V1_ROW_PERIOD_US 0x10Cu
+#define SPECTRUM_V1_AVG_COUNT 0x118u
 #define FRAME_HEADER_BYTES 32u
 #define MANUAL_GAIN_MODE "manual"
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
@@ -62,7 +63,8 @@ static struct {
 	unsigned frame_bytes;
 	uint64_t period_ns, started_ns, next_frame_ns;
 	uint32_t sequence;
-	unsigned fft_log2, avg_log2;
+	// avg_count: the FFTs per row in use
+	unsigned fft_log2, avg_count;
 	uint32_t noise_state;
 	uint64_t frames_out, frames_dropped, samples_at_stop;
 	uint8_t frame[HW_FRAME_BYTES_MAX];
@@ -76,7 +78,7 @@ static struct {
 	unsigned frame_bytes;
 	uint64_t period_ns, started_ns, next_frame_ns;
 	uint32_t sequence;
-	unsigned fft_log2, avg_log2;
+	unsigned fft_log2, avg_count;
 	uint64_t frames_out, frames_dropped, samples_at_stop;
 	uint8_t frame[32 + (4u << SPECTRUM_FFT_LOG2_MAX)];
 } static_spectrum;
@@ -86,6 +88,7 @@ static struct {
 #define PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 5u
 #define SPECTRUM_ABI_MINOR 1u
 #define SPECTRUM_AVG_LOG2_MAX 13u
+#define SPECTRUM_AVG_COUNT_MAX 65535u
 #define PAYLOAD_WORDS_MAX 8188u
 // frames the fake lets pile up before it skips them, as the module does when its output is not taken
 #define FRAMES_BEHIND_MAX 2u
@@ -112,10 +115,13 @@ static struct {
 // module clock cycle, for the time one FFT block takes
 #define SPEC_CLOCK_NS 10u
 #define SPEC_DRAIN_CYCLES 21u
+// cycles the engine spends sending a row after its last block, beyond the N it needs
+#define SPEC_EMIT_EXTRA_CYCLES 3u
 
 // how far the peak of noise stands above its average: 256 log2 of the harmonic number of the block count
-static const int spec_peak_offset[SPECTRUM_AVG_LOG2_MAX + 1] = {0, 150, 271, 369, 450, 517, 575, 625, 669, 709, 745,
-								  777, 807, 835};
+// indexed by log2 of the FFTs per row, rounded down
+static const int spec_peak_offset[17] = {0, 150, 271, 369, 450, 517, 575, 625, 669, 709, 745, 777, 807, 835, 861, 885,
+					 908};
 
 static uint64_t now_ns(void)
 {
@@ -184,14 +190,27 @@ static void put_spectrum_value(uint8_t *at, int value)
 	put_le(at, (uint64_t)(value < 0 ? 0 : value > SPEC_VALUE_MAX ? SPEC_VALUE_MAX : value), 2);
 }
 
+/* log2 of a count rounded down */
+static unsigned floor_log2(unsigned count)
+{
+	unsigned k = 0;
+
+	while (count >> (k + 1))
+		k++;
+	return k;
+}
+
 /*
  * Fill one SPEC_AVG_PEAK_U16 row, N average values then N peak values: a noise floor, a fixed tone above the
  * center, a slowly moving hump below it and a burst that only the peak shows at its full level
  */
-static void fill_spectrum(uint8_t *payload, uint64_t frame_ns, unsigned fft_log2, unsigned avg_log2)
+static void fill_spectrum(uint8_t *payload, uint64_t frame_ns, unsigned fft_log2, unsigned avg_count)
 {
 	int size = 1 << fft_log2;
 	int floor = SPEC_FLOOR_AT_1024 - 256 * ((int)fft_log2 - 10);
+	unsigned avg_log2 = floor_log2(avg_count);
+	// 256 x log2 of the count, the fraction taken as linear: close enough for a stand-in
+	int count_steps = (int)(256 * avg_log2 + 256 * (avg_count - (1u << avg_log2)) / (1u << avg_log2));
 	double spread = (double)(SPEC_NOISE_SPREAD >> (avg_log2 / 2)) * (avg_log2 % 2 ? 0.7071 : 1.0);
 	double peak_spread = avg_log2 == 0 ? spread : SPEC_NOISE_SPREAD / 3.0;
 	double phase = (double)(frame_ns % SPEC_HUMP_PERIOD_NS) / (double)SPEC_HUMP_PERIOD_NS;
@@ -203,7 +222,7 @@ static void fill_spectrum(uint8_t *payload, uint64_t frame_ns, unsigned fft_log2
 		int average = floor + (int)(noise() * spread / SPEC_NOISE_UNIT);
 		int peak = floor + spec_peak_offset[avg_log2] + (int)(noise() * peak_spread / SPEC_NOISE_UNIT);
 		int hump = SPEC_HUMP_VALUE - (int)(SPEC_HUMP_SLOPE * offset * offset);
-		int burst = SPEC_BURST_VALUE - 256 * (int)avg_log2;
+		int burst = SPEC_BURST_VALUE - count_steps;
 
 		if (hump > average)
 			average = hump;
@@ -455,21 +474,30 @@ int hw_write_module_extension(uint32_t offset, uint32_t value)
 	return 0;
 }
 
-/* Row period of a spectrum with these register values, or 0 when the spectrum refuses them */
-static uint64_t spectrum_period_ns(unsigned fft_log2, unsigned avg_log2, uint32_t period_us)
+/* FFTs per row for these register values, as the module takes them, or 0 when it refuses them */
+static unsigned spectrum_count(uint32_t avg_log2, uint32_t avg_count)
 {
-	uint64_t size, block_ns, period_ns;
+	if (avg_log2 > SPECTRUM_AVG_LOG2_MAX || avg_count > SPECTRUM_AVG_COUNT_MAX)
+		return 0;
+	return avg_count ? avg_count : 1u << avg_log2;
+}
 
-	if (fft_log2 < 8 || fft_log2 > SPECTRUM_FFT_LOG2_MAX || avg_log2 > SPECTRUM_AVG_LOG2_MAX || period_us < 1000)
+/* Row period of a spectrum with these values, or 0 when the spectrum refuses them */
+static uint64_t spectrum_period_ns(unsigned fft_log2, unsigned avg_count, uint32_t period_us)
+{
+	uint64_t size, block_ns, work_ns, period_ns;
+
+	if (fft_log2 < 8 || fft_log2 > SPECTRUM_FFT_LOG2_MAX || avg_count == 0 || period_us < 1000)
 		return 0;
 	// one block collects while the one before it is transformed: log2(N) stages of N/2 cycles and N of power,
-	// each pass followed by a drain of SPEC_DRAIN_CYCLES
+	// each pass followed by a drain of SPEC_DRAIN_CYCLES; the row is sent after its last block
 	size = 1u << fft_log2;
 	block_ns = size * 1000000000u / (uint64_t)fake.radio.sample_rate_sps;
 	if (block_ns < (1 + fft_log2 * (size / 2 + SPEC_DRAIN_CYCLES) + size + SPEC_DRAIN_CYCLES) * SPEC_CLOCK_NS)
 		block_ns = (1 + fft_log2 * (size / 2 + SPEC_DRAIN_CYCLES) + size + SPEC_DRAIN_CYCLES) * SPEC_CLOCK_NS;
+	work_ns = block_ns * avg_count + (size + SPEC_EMIT_EXTRA_CYCLES) * SPEC_CLOCK_NS;
 	period_ns = (uint64_t)period_us * 1000u;
-	return period_ns < block_ns << avg_log2 ? block_ns << avg_log2 : period_ns;
+	return period_ns < work_ns ? work_ns : period_ns;
 }
 
 static void put_frame_header(uint8_t *frame, unsigned module_id, unsigned payload_format, uint32_t sequence,
@@ -504,8 +532,8 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 		hw_write_module_extension(setup->offsets[i], setup->values[i]);
 	if (is_spectrum()) {
 		fake.fft_log2 = *extension(SPECTRUM_V1_FFT_LOG2) & 0xF;
-		fake.avg_log2 = *extension(SPECTRUM_V1_AVG_LOG2) & 0xF;
-		fake.period_ns = spectrum_period_ns(fake.fft_log2, fake.avg_log2, *extension(SPECTRUM_V1_ROW_PERIOD_US));
+		fake.avg_count = spectrum_count(*extension(SPECTRUM_V1_AVG_LOG2) & 0xF, *extension(SPECTRUM_V1_AVG_COUNT));
+		fake.period_ns = spectrum_period_ns(fake.fft_log2, fake.avg_count, *extension(SPECTRUM_V1_ROW_PERIOD_US));
 		if (fake.period_ns == 0)
 			return -EINVAL;
 	} else {
@@ -615,7 +643,7 @@ int hw_stream_next_frame(const uint8_t **frame)
 	put_frame_header(fake.frame, fake.module->module_id, is_spectrum() ? PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 : PAYLOAD_FORMAT_TEST_U64,
 			 fake.sequence, samples_since(fake.started_ns, fake.next_frame_ns), payload_bytes);
 	if (is_spectrum()) {
-		fill_spectrum(fake.frame + FRAME_HEADER_BYTES, fake.next_frame_ns, fake.fft_log2, fake.avg_log2);
+		fill_spectrum(fake.frame + FRAME_HEADER_BYTES, fake.next_frame_ns, fake.fft_log2, fake.avg_count);
 	} else {
 		for (unsigned word = 0; word < payload_bytes / 8; word++)
 			put_le(fake.frame + FRAME_HEADER_BYTES + 8 * word, (uint64_t)fake.sequence << 32 | word, 8);
@@ -636,7 +664,7 @@ int hw_spectrum_prepare(struct hw_module_id *id)
 	memset(id, 0, sizeof(*id));
 	id->module_id = SPECTRUM_V1_MODULE_ID;
 	id->version_major = 1;
-	id->version_minor = 1;
+	id->version_minor = 2;
 	id->abi_major = 1;
 	id->abi_minor = SPECTRUM_ABI_MINOR;
 	// the static spectrum's build ID is the first eight digits of the static design's commit
@@ -648,7 +676,8 @@ int hw_spectrum_prepare(struct hw_module_id *id)
 
 int hw_spectrum_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 {
-	uint32_t fft_log2 = 10, avg_log2 = 4, period_us = 100000;
+	uint32_t fft_log2 = 10, avg_log2 = 4, avg_count = 0, period_us = 100000;
+	unsigned count;
 
 	if (static_spectrum.running)
 		return -EBUSY;
@@ -659,12 +688,15 @@ int hw_spectrum_start(const struct hw_stream_setup *setup, unsigned *frame_bytes
 			avg_log2 = setup->values[i] & 0xF;
 		else if (setup->offsets[i] == SPECTRUM_V1_ROW_PERIOD_US)
 			period_us = setup->values[i];
+		else if (setup->offsets[i] == SPECTRUM_V1_AVG_COUNT)
+			avg_count = setup->values[i];
 	}
-	static_spectrum.period_ns = spectrum_period_ns(fft_log2, avg_log2, period_us);
+	count = spectrum_count(avg_log2, avg_count);
+	static_spectrum.period_ns = spectrum_period_ns(fft_log2, count, period_us);
 	if (static_spectrum.period_ns == 0)
 		return -EINVAL;
 	static_spectrum.fft_log2 = fft_log2;
-	static_spectrum.avg_log2 = avg_log2;
+	static_spectrum.avg_count = count;
 	static_spectrum.frame_bytes = FRAME_HEADER_BYTES + (4u << fft_log2);
 	static_spectrum.started_ns = now_ns();
 	static_spectrum.next_frame_ns = static_spectrum.started_ns;
@@ -699,7 +731,7 @@ int hw_spectrum_next_frame(const uint8_t **frame)
 			 samples_since(static_spectrum.started_ns, static_spectrum.next_frame_ns),
 			 static_spectrum.frame_bytes - FRAME_HEADER_BYTES);
 	fill_spectrum(static_spectrum.frame + FRAME_HEADER_BYTES, static_spectrum.next_frame_ns, static_spectrum.fft_log2,
-		      static_spectrum.avg_log2);
+		      static_spectrum.avg_count);
 	static_spectrum.sequence++;
 	static_spectrum.frames_out++;
 	static_spectrum.next_frame_ns += static_spectrum.period_ns;
@@ -714,6 +746,6 @@ int hw_spectrum_read_counters(struct hw_counters *counters)
 							  : static_spectrum.samples_at_stop;
 	counters->output_frames = static_spectrum.frames_out;
 	counters->dropped_frames = static_spectrum.frames_dropped;
-	counters->samples_used = static_spectrum.frames_out << (static_spectrum.fft_log2 + static_spectrum.avg_log2);
+	counters->samples_used = (static_spectrum.frames_out * static_spectrum.avg_count) << static_spectrum.fft_log2;
 	return 0;
 }

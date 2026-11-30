@@ -18,9 +18,11 @@
 
 #define SPECTRUM_MODULE_ID 3u
 #define AVG_AUTO_NAME "avg_auto"
-// engine timing of spectrum_v1 1.1 on its 100 MHz clock: a core with other timing needs its own averaging rule
+// engine timing of spectrum_v1 1.2 on its 100 MHz clock: a core with other timing needs its own averaging rule
 #define ENGINE_CLOCK_NS 10u
 #define ENGINE_DRAIN_CYCLES 21u
+// cycles the engine spends sending a row after its last block, beyond the N it needs
+#define ENGINE_EMIT_EXTRA_CYCLES 3u
 // rows taken per poll, so a burst cannot keep queued jobs waiting
 #define FRAMES_PER_POLL 8
 
@@ -32,7 +34,7 @@ struct spectrum_view {
 	bool identified;
 	struct hw_module_id id;
 	uint32_t parameters[PROFILE_PARAMETER_MAX];
-	// true while the service chooses avg_log2 at each start
+	// true while the service chooses avg_count at each start
 	bool avg_auto;
 	// why the state is FAILED, or why the last start or run ended; empty when nothing went wrong
 	char error[120];
@@ -46,8 +48,8 @@ struct job {
 };
 
 static const struct profile_info *info;
-// where fft_log2, avg_log2 and row_period_us sit in the parameter list
-static int fft_index, avg_index, period_index;
+// where fft_log2, avg_log2, row_period_us and avg_count sit in the parameter list
+static int fft_index, avg_index, period_index, count_index;
 static pthread_mutex_t view_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct spectrum_view view = {.error = "not started"};
 
@@ -78,33 +80,33 @@ static cJSON *parameters_json(const uint32_t *parameters, bool avg_auto)
 }
 
 /*
- * FFTs per row, as log2, that keep the engine busy for at least the row period, so rows follow each other
- * and use the most signal: the smallest power of two whose blocks take that long, at most avg_log2_max
+ * FFTs per row that fill the row period without passing it, so rows come on time and use the most signal:
+ * the most whose blocks and the row's sending fit in the period, from 1 to avg_count_max
  */
-static uint32_t automatic_avg_log2(uint32_t fft_log2, uint32_t row_period_us, int64_t sample_rate_sps,
-				   uint32_t avg_log2_max)
+static uint32_t automatic_avg_count(uint32_t fft_log2, uint32_t row_period_us, int64_t sample_rate_sps,
+				    uint32_t avg_count_max)
 {
 	uint64_t size = 1ull << fft_log2;
 	uint64_t engine_ns = (1 + fft_log2 * (size / 2 + ENGINE_DRAIN_CYCLES) + size + ENGINE_DRAIN_CYCLES) * ENGINE_CLOCK_NS;
 	uint64_t collect_ns = size * 1000000000ull / (uint64_t)sample_rate_sps;
 	uint64_t block_ns = engine_ns > collect_ns ? engine_ns : collect_ns;
+	uint64_t emit_ns = (size + ENGINE_EMIT_EXTRA_CYCLES) * ENGINE_CLOCK_NS;
 	uint64_t period_ns = (uint64_t)row_period_us * 1000;
-	uint32_t avg_log2 = 0;
+	uint64_t count = period_ns > emit_ns ? (period_ns - emit_ns) / block_ns : 0;
 
-	while (avg_log2 < avg_log2_max && block_ns << avg_log2 < period_ns)
-		avg_log2++;
-	return avg_log2;
+	return count < 1 ? 1 : count > avg_count_max ? avg_count_max : (uint32_t)count;
 }
 
-/* With avg_auto, set avg_log2 for the radio's sample rate; the value given stays when the rate cannot be read */
+/* With avg_auto, set avg_count for the radio's sample rate; the value given stays when the rate cannot be read */
 static void choose_averaging(uint32_t *parameters, bool avg_auto)
 {
 	struct hw_radio radio = {0};
 
 	if (!avg_auto || hw_read_radio(&radio) != 0 || radio.sample_rate_sps <= 0)
 		return;
-	parameters[avg_index] = automatic_avg_log2(parameters[fft_index], parameters[period_index], radio.sample_rate_sps,
-						   (uint32_t)info->parameters[avg_index].max);
+	parameters[count_index] = automatic_avg_count(parameters[fft_index], parameters[period_index],
+						      radio.sample_rate_sps,
+						      (uint32_t)info->parameters[count_index].max);
 }
 
 /* Release the spectrum and check that it is the one built with the booted static design; the reason in the view on failure */
@@ -238,6 +240,7 @@ void spectrum_init(void)
 	fft_index = parameter_index("fft_log2");
 	avg_index = parameter_index("avg_log2");
 	period_index = parameter_index("row_period_us");
+	count_index = parameter_index("avg_count");
 	hwthread_call(init_job, NULL);
 }
 
@@ -376,7 +379,7 @@ static void update_job(void *argument)
 	uint32_t updated[PROFILE_PARAMETER_MAX];
 	struct spectrum_view current;
 	struct hw_counters counters;
-	bool want_run, changed, avg_auto;
+	bool want_run, changed, avg_auto, names_log2, names_count;
 
 	get_view(&current);
 	if (current.state == SPECTRUM_FAILED) {
@@ -404,11 +407,16 @@ static void update_job(void *argument)
 		if (!parsed)
 			return;
 	}
-	if (avg_auto && values && cJSON_GetObjectItemCaseSensitive(values, "avg_log2")) {
-		api_error_set(job->error, 400, "invalid_value", "avg_log2",
-			      "avg_log2 is chosen by the service while avg_auto is true");
+	names_log2 = values && cJSON_GetObjectItemCaseSensitive(values, info->parameters[avg_index].name);
+	names_count = values && cJSON_GetObjectItemCaseSensitive(values, info->parameters[count_index].name);
+	if (avg_auto && (names_log2 || names_count)) {
+		api_error_set(job->error, 400, "invalid_value", info->parameters[names_count ? count_index : avg_index].name,
+			      "the FFTs per row are chosen by the service while avg_auto is true");
 		return;
 	}
+	// avg_log2 named alone sets the FFTs per row, as before avg_count: the module uses it while avg_count is 0
+	if (names_log2 && !names_count)
+		updated[count_index] = 0;
 	choose_averaging(updated, avg_auto);
 	changed = memcmp(updated, current.parameters, sizeof(updated)) != 0;
 	want_run = run ? cJSON_IsTrue(run) : current.state == SPECTRUM_RUNNING;
