@@ -629,8 +629,9 @@ A switch takes on the order of a second.  What a request does in that time:
 
 ## Captures
 
-`POST /api/v1/captures`, `DELETE /api/v1/captures/{id}` and
-`GET /api/v1/captures/{id}` belong to Phase 4.  Until then they return 501
+Specified in `recorder.md` for version 1.5: `POST /api/v1/captures`,
+`GET` and `DELETE /api/v1/captures/{id}`, and the `/data` and `/meta`
+downloads.  Until they are built (Phase 4, step B3) they return 501
 `not_implemented`, and `capabilities.captures` is false.
 
 ## GET /ws

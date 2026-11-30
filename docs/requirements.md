@@ -192,6 +192,7 @@ Scenario S2.
 | IQ-05 | The board shall hold a recording only in its buffer while it streams; permanent storage is the laptop's.  One recording at a time | 4 | I | open |
 | IQ-06 | The recorder shall take raw IQ of the whole band from the static capture path, as 16-bit samples at the radio's sample rate, whatever decoder is loaded | 4 | T | open |
 | IQ-07 | A recording shall continue through a decoder switch with no lost samples | 4 | T | open |
+| IQ-08 | A recording that loses samples shall end at the last sample before the loss, and report where the loss began, how many samples were lost and the cause | 4 | T | open |
 
 ## Network and trust (NET)
 
@@ -277,7 +278,6 @@ documents.
 
 | Item | Blocks | Resolve by |
 |---|---|---|
-| Recording file format (SigMF recommended) | IQ-03 | recorder spec, Phase 4 step B2 |
 | FM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of the FM decoder |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
@@ -292,7 +292,7 @@ documents.
 | S3 switch decoder | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05, UI-08 |
 | S4 watch the spectrum | SPEC-01 to SPEC-04, STA-10, UI-07, SVC-05, SVC-09 |
 | S5 listen to FM | NBFM-01 to NBFM-03, UI-09 |
-| S6 record IQ | IQ-02 to IQ-07, UI-10, NET-08 |
+| S6 record IQ | IQ-02 to IQ-08, UI-10, NET-08 |
 | S7 recover from a failed switch | DFX-09, NULL-02, UI-06, OPS-07 |
 | S8 recover a hung board | OPS-04, PLT-06, DFX-12 |
 | S9 develop and deploy a change | SVC-10, SVC-11, OPS-05, BLD-11, NET-04, NET-05, UI-02 |

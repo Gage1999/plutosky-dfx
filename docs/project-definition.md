@@ -77,7 +77,7 @@ partition holds and through a partial load:
 | Function | Where | Reference |
 |---|---|---|
 | Spectrum | a second, fixed slot with its own shell, gates and DMA, fed with RX1 beside the partition | `static-spectrum.md` |
-| Recorder | the existing capture path (ADC core to the IIO DMA), raw IQ of the whole band; the service streams it to the laptop | specified in Phase 4, step B2 |
+| Recorder | the existing capture path (ADC core to the IIO DMA), raw IQ of the whole band; the service streams it to the laptop | specified in `recorder.md` |
 
 Every RM implements the same contract:
 
@@ -139,7 +139,7 @@ synthetic data and doubles as an API contract test.
 | `PUT /api/v1/mode/parameters` | validate and apply parameters for the active RM |
 | `PUT /api/v1/stream` | stop or restart the active RM's stream without a reload |
 | `PUT /api/v1/spectrum` | settings of the static spectrum, or stop and start it |
-| capture endpoints | start and stop a recording, and stream it with its metadata as a download; defined in the recorder spec (step B2) |
+| capture endpoints | start and stop a recording, and stream it with its metadata as a download; defined in `recorder.md` |
 | `GET /ws` | binary result frames and spectrum rows plus JSON status and events |
 
 JSON on the control plane, binary WebSocket payloads for sample-derived data.

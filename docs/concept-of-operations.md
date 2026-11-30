@@ -287,8 +287,8 @@ The live page never receives raw AD936x-rate samples; a recording is the
 only way they leave the board, as a download the operator starts.  The board
 holds a recording only in its buffer while it streams; permanent storage is
 the laptop's.  The recorder is in the static design, so a decoder switch
-during a recording does not interrupt it.  The API, the file format and the
-controls are set in the recorder spec (Phase 4, step B2).
+during a recording does not interrupt it.  The API and the file format
+(SigMF) are in `recorder.md`; the controls come with the UI, step B4.
 
 ### S7: recover from a failed switch
 
