@@ -712,6 +712,92 @@ the xsim run.
 
 `ingress_cdc.v` is not linted: Verilator cannot read the XPM sources.
 
+## Capture path test
+
+`make capture-test` (`tools/capture-test.py`) measures the raw IQ capture
+path, the one a recording uses, stage by stage at each sample rate.  It runs
+the probe `tools/capture-probe.c` on the board, built by
+`make capture-probe` against the root filesystem's libiio, through the
+service `make svc-attach` or `make deploy` found.
+
+Path: `axi_ad9361` -> `util_wfifo` -> `util_cpack2` -> `axi_dmac` on HP1
+-> the kernel's IIO DMA buffer -> libiio, which maps the blocks (no copy)
+-> the probe.  RX1 only, 4 bytes per sample.
+
+| Stage | What the probe does with each block |
+|---|---|
+| `dma` | gives it back |
+| `copy` | copies it into a 512 MiB RAM ring that wraps |
+| `send` | copies it into the ring, which a second thread sends over TCP to the build host; the capture ends when the ring is full, as a recording would |
+| `soak` | copy and send without end: the ring wraps and the sender skips ahead to the newest data when it falls behind |
+
+Signals:
+
+- Counting pattern: the ADI core's loopback (each ADC channel's register
+  0x18, bits 3:0 = 1) takes the RX data from the TX channel of the same
+  number inside the FPGA, after the LVDS interface, so the timing and every
+  stage after it are the real ones.  The TX DMA loops a count in hardware:
+  I in the low 12 bits, Q in the next 12, period 1048574 samples.  The
+  probe checks the first and last sample of every block; in the send stage
+  the host checks every sample.  The probe refuses the pattern unless the
+  TX LO is powered down and both TX channels are at -89 dB or less, and it
+  reports the TX underflow flag (DDS core 0x88 bit 0)
+- Real radio input: the same stages.  Loss shows only as a rate off its
+  setting or a block held longer than the queue lasts, a weaker check: the
+  ADC overflow flag cannot be used (below)
+
+Defaults: blocks of 1048576 samples (4 MiB), 8 queued, the capture loop
+real-time (`SCHED_FIFO` 50, memory locked); 20 s per dma and copy run; 100
+switches; a 60 s soak at 30.72 MSPS.  `CAPTURE_TEST_ARGS` passes `--rates`,
+`--seconds`, `--stages`, `--switches`, `--soak`, `--soak-rates`, `--skip`
+and `--probe-args`.
+
+| Check | Pass condition |
+|---|---|
+| `<rate> pattern dma`, `copy` | no pattern error, at every rate up to 30.72 MSPS; 61.44 MSPS is measured, not required |
+| `<rate> real dma`, `copy` | the measured rate within 0.05 % of the setting, plus twice the queue time over the run; no block held longer than the queue lasts |
+| `<rate> pattern send` | no pattern error on the board or in the host's check of every sample; every byte captured arrives |
+| `<rate> soak` | no pattern error |
+| `switches` | the copy stage at 30.72 MSPS through decoder switches between `null-v1` and `spectrum-v1`: no pattern error |
+| `fm band` | 2 s of the FM band at 98 MHz and 7.68 MSPS, saved in `build/capture` with SigMF metadata: the strongest 200 kHz channel is 99.9 MHz, above the center, and 95.1 MHz stands 5 dB clear of the quietest tenth of the channels |
+| `restore` | radio settings, loopback select and `null-v1` as before |
+
+## Capture path measurements
+
+`make capture-test` with 300 switches and 5-minute soaks at 30.72 and
+23.04 MSPS, 2026-11-30, release `d9b93444`, defaults as above.  Every check
+passed.  Copy CPU is the probe's share of one core.
+
+| Sample rate | Into RAM | Copy CPU | Copy and send to the build host |
+|---|---|---|---|
+| 2.083 MSPS | 8.3 MB/s, lossless | 4 % | sends 8.0 MB/s, keeps up |
+| 4 MSPS | 16.0 MB/s, lossless | 7 % | sends 15.4 MB/s, keeps up |
+| 7.68 MSPS | 30.7 MB/s, lossless | 14 % | sends 22.8 MB/s; the ring grows, 154 MiB after 20 s |
+| 15.36 MSPS | 61.4 MB/s, lossless | 26 % | sends 23.3 MB/s; 512 MiB ring full after 13.7 s |
+| 23.04 MSPS | 92.2 MB/s, lossless | 40 % | sends 22.9 MB/s; full after 7.5 s |
+| 30.72 MSPS | 122.9 MB/s, lossless | 54 % | sends 25.5 MB/s; full after 5.1 s |
+| 61.44 MSPS | 245.8 MB/s, DMA alone lossless | 95 % | the copy loses samples: it tops out near 210 MB/s |
+
+- Every sample sent was checked on the host and matched the count: up to
+  839 MB in one run
+- Soaks of 300 s, 0 pattern errors: 30.72 MSPS sending 11.3 MB/s, 23.04
+  MSPS sending 20.2 MB/s, the board's two cores 51 % and 83 % busy
+- 300 of 300 decoder switches in 78 s during a 30.72 MSPS copy: 0 pattern
+  errors, longest block hold 33.6 ms
+- The FM band: 99.9 MHz 36.6 dB over the quietest tenth of the channels,
+  95.1 MHz 8.2 dB; the slow-attack AGC lets the strongest moments reach
+  full scale
+
+What the defaults rest on:
+
+| Finding | Evidence |
+|---|---|
+| The ADC overflow flag cannot show loss in a capture: `cf_axi_adc_core.c` clears it on every block submit | a capture frozen for 1 s lost samples, and the flag read clear before and after |
+| The DMA engine holds only a few transfers: this kernel feeds `axi_dmac` through its register queue, not scatter-gather, so its slack is a few blocks | 1 MiB blocks lost samples in 4 to 5 of 100 switches and in 3 of 3 sends at 23.04 MSPS; 4 MiB blocks did not |
+| At normal priority network load starves the capture loop: CPU0 runs all network softirqs and tasklets beside the DMA interrupt | 2-minute soaks with 4 MiB x 8 blocks: 7 and 1 errors, longest hold 240 ms; real-time: 0 and 0, longest hold 36 ms; 4 MiB x 32 blocks: 398 errors at 30.72 MSPS |
+| Reading DMA memory is slow: it is not cached | copy 54 % of a core at 30.72 MSPS; checking every sample on the board kept up with only 6.7 MSPS |
+| Real-time capture costs the sender CPU when both cores are busy | soak at 30.72 MSPS sent 11.3 MB/s real-time against about 19 MB/s at normal priority |
+
 ## Planned
 
 - on-board checks of the shell's interrupts and of a forced close inside a

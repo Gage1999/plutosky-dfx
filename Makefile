@@ -76,6 +76,7 @@ SVC_COMMON_SOURCES := $(filter-out $(SVC_BOARD_SOURCES) $(SVC_SRC)/hw_fake.c,$(w
 SVC_HEADERS := $(wildcard $(SVC_SRC)/*.h)
 SVC_HOST := $(SVC_OUT)/host/plutosky-service
 SVC_TARGET := $(SVC_OUT)/target/plutosky-service
+CAPTURE_PROBE := $(BUILD)/capture/capture-probe
 SVC_TARGET_CFLAGS := -std=gnu11 -O2 -g -pthread
 SVC_PORT ?= 8080
 SVC_BOARD_URL := $(SVC_OUT)/board-url
@@ -114,7 +115,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf capture-probe capture-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -486,6 +487,18 @@ $(SVC_OUT)/target/third_party.o: $(SVC_LIB_HEADS) $(BUILD)/toolchain-linaro/.ext
 $(SVC_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/target/third_party.o $(SVC_OUT)/build_id.h
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
 		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
+
+# the capture probe runs on the board and links the root filesystem's libiio
+$(CAPTURE_PROBE): tools/capture-probe.c
+	mkdir -p $(@D)
+	$(SVC_CROSS)gcc --sysroot=$(ROOTFS_OUT)/staging $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $< -liio -o $@
+
+capture-probe: $(CAPTURE_PROBE)
+
+# measures the raw IQ capture path stage by stage, through the service svc-attach or deploy found
+capture-test: $(CAPTURE_PROBE)
+	@test -f $(SVC_BOARD_URL) || { echo "capture-test: run make svc-attach or make deploy first"; exit 1; }
+	tools/capture-test.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) $(CAPTURE_TEST_ARGS)
 
 # deploys what make bitstream and make rm last built, like make load-rm
 deploy: $(SVC_TARGET) $(UI_BUNDLE)

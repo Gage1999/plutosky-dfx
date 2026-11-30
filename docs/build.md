@@ -32,7 +32,7 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm` and `make exit-test` |
+| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test` and `make capture-test` |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 | `ROOTFS_ROOT_PASSWORD` | root password built into the root filesystem, for the serial console; empty locks the account |
 
@@ -71,6 +71,8 @@ lists them.
 | `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size, then the same tone from the static spectrum; see `spectrum-v1.md` and `static-spectrum.md` |
 | `make phase3-test` | none | the Phase 3 exit test (DFX-14): 100 switches between `null-v1` and `spectrum-v1` through the deployed service, with switch times and the service's CPU and memory use; see `verification.md`.  `PHASE3_TEST_ARGS="--switches N"` changes the count |
 | `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see `verification.md`.  `UI_PERF_ARGS` passes options |
+| `make capture-probe` | `build/capture/capture-probe` | the capture path probe for the board, linked against the root filesystem's libiio |
+| `make capture-test` | `build/capture/` | measures the raw IQ capture path stage by stage through the service `make svc-attach` or `make deploy` found, and saves an FM band recording; see `verification.md`.  `CAPTURE_TEST_ARGS` passes options |
 | `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see `verification.md` |
 | `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see `verification.md`.  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
 

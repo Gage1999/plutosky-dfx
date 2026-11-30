@@ -42,7 +42,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
 | `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum and module control |
 | `sw/ui/` | the browser UI the service serves |
-| `tools/` | fetch, boot packaging, manifest, SD backup and flash, smoke test and shell test scripts |
+| `tools/` | fetch, boot packaging, manifest, SD backup and flash, the board test scripts and the capture probe |
 | `third_party/` | ADI HDL, ADI Linux, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
 
