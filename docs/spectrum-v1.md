@@ -4,11 +4,11 @@ Power spectrum module: registers, arithmetic, payload scale and timing.
 
 Status: version 1.2.0, RTL simulated bit-exact against its model, average
 and peak, at paced and at full input rate, with any count of FFTs per row
-from 1 to 65535.  Not yet built into a release or run on the board.
-Version 1.1.0, which took a power-of-two count only, is implemented in the
-partition and as the static spectrum (release `f2c0d908`) and was run on
-the board, where a loopback tone read correctly at every FFT size and the
-share of samples used matched the cycle count (`make spectrum-test`).
+from 1 to 65535; implemented in the partition and as the static spectrum
+(release `d9b93444`), and run on the board, where a loopback tone reads
+correctly at every FFT size, the share of samples used matches the cycle
+count and the rows come on time (`make spectrum-test`).  Version 1.1.0
+took a power-of-two count only.
 Version 1.0.0 sent the average only and used no sample that arrived during
 an FFT.  The UI draws both values as lines and either one as a waterfall;
 see `ui.md`.
@@ -209,6 +209,13 @@ Frame header fields:
 
 ## Size
 
+Version 1.2.0 implemented in the partition against release `d9b93444`:
+2134 LUTs (15.2 %), 27.5 block RAM tiles (68.8 %) and 10 DSP blocks (16.7 %).
+45 LUTs more than 1.1.0 for the count, the wider leading-one search and the
+subtraction; no more block RAM.  Timing met at 100 MHz, worst setup slack
++0.458 ns in the static part; `pr_verify` passes.  Partial bitstream
+1080160 bytes.
+
 Version 1.1.0 implemented in the partition against static build
 `f2c0d908`, module build `f2c0d908`:
 
@@ -281,6 +288,20 @@ through the AD9363 digital loopback.  Nothing is transmitted.
 | `tone off` | no bin above -60 dBFS |
 | `static <size>`, `coverage <size>`, `gap-free <size>` | the static spectrum, see `static-spectrum.md` |
 | `restore` | `null-v1` is loaded again and `ACTIVE` |
+
+Version 1.2.0, run on 2026-11-30 at 30.72 MSPS, the same tone, 16 FFTs per
+row:
+
+| N | Strongest bin | Average | Peak | Median bin | Rows/s | Switch |
+|---|---|---|---|---|---|---|
+| 256 | 32 | -12.05 dBFS | -12.05 dBFS | -96.3 dBFS | 10.0 | 0.31 s |
+| 512 | 64 | -12.05 dBFS | -12.05 dBFS | -99.8 dBFS | 10.0 | 0.31 s |
+| 1024 | 128 | -12.05 dBFS | -12.05 dBFS | -102.8 dBFS | 10.0 | 0.31 s |
+| 2048 | 256 | -12.06 dBFS | -12.06 dBFS | -106.3 dBFS | 10.0 | 0.26 s |
+| 4096 | 512 | -12.07 dBFS | -12.07 dBFS | -109.1 dBFS | 10.0 | 0.31 s |
+
+- Negative tone at -6.144 MHz, N = 1024: bin 819, -12.28 dBFS in both; tone
+  off: highest bin -132.4 dBFS
 
 Version 1.1.0, run on 2026-11-20 at 30.72 MSPS, tone at 3.84 MHz and 0.25
 of full scale (-12.04 dBFS):

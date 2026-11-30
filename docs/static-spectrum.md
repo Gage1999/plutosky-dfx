@@ -145,9 +145,21 @@ the count as `spectrum.counters.samples_used`, so the share is measured:
 | `coverage <size>` | at the radio's sample rate, N = 256, 1024 and 4096 with the FFTs per row the service chooses for 100 ms rows: it chose what the rule gives, the share used is within 2 percentage points of the formula, and the rows come at 10 per second within 2 %, counted against the input sample count |
 | `gap-free <size>` | at 7.68 MSPS, N = 1024 and 4096, with the FFTs per row the service chooses: it chose what the rule gives, every sample of the row's blocks is used (within 0.2 percentage points of the count x N samples per period), and the rows come at 10 per second within 2 % |
 
+Run on 2026-11-30, release `d9b93444`, `spectrum_v1` 1.2.0 with the rule
+of API 1.4, over 3 s each.  Rows per second are counted against the input
+sample count; 9.98 is a whole number of rows over a span a few
+milliseconds longer than 3 s:
+
+| N | FFTs per row | Sample rate | Used | Predicted | Rows/s |
+|---|---|---|---|---|---|
+| 256 | 6802 | 30.72 MSPS | 56.7 % | 56.7 % | 9.98 |
+| 1024 | 1568 | 30.72 MSPS | 52.3 % | 52.3 % | 9.98 |
+| 4096 | 345 | 30.72 MSPS | 46.0 % | 46.0 % | 9.98 |
+| 1024 | 749 | 7.68 MSPS | 99.87 % | 99.87 % | 9.98 |
+| 4096 | 187 | 7.68 MSPS | 99.73 % | 99.73 % | 9.98 |
+
 Run on 2026-11-20, static build `f2c0d908`, `spectrum_v1` 1.1.0 with the
-power-of-two rule of API 1.3, over 3 s each.  Version 1.2.0 with the rule
-of API 1.4 has not been run on the board yet:
+power-of-two rule of API 1.3, over 3 s each:
 
 | N | FFTs per row | Sample rate | Used | Predicted |
 |---|---|---|---|---|
@@ -165,6 +177,11 @@ every 130.6 ms.  API 1.4, with `spectrum_v1` 1.2.0, takes 1568 FFTs for the
 same share and a row every 100 ms.
 
 ## Size and timing
+
+Whole design with `null-v1` in the partition, release `d9b93444`,
+`spectrum_v1` 1.2.0: 16722 LUTs, 38 block RAM tiles, 38 DSP blocks; worst
+setup slack +0.458 ns, worst hold slack +0.036 ns: 43 LUTs more than with
+1.1.0 and no more block RAM.
 
 Whole design with `null-v1` in the partition, static build `f2c0d908`,
 `spectrum_v1` 1.1.0: 16679 LUTs, 38 block RAM tiles, 38 DSP blocks; worst
@@ -260,6 +277,22 @@ service of the working tree deployed by `make deploy` on static build
 | `make spectrum-test`, static part | the tone at -12.05 to -12.07 dBFS at all five FFT sizes; the service chose 8192, 2048 and 512 FFTs for N = 256, 1024 and 4096 at 30.72 MSPS, using 56.7 %, 52.3 % and 46.1 %, and 1024 and 256 for N = 1024 and 4096 at 7.68 MSPS, using 100.00 % |
 | `make phase3-test` | passes; 100 of 100 switches, ping 228 of 228 |
 | `make ui-board-test` | passes: the spectrum card shows the static spectrum with `null-v1` loaded, and it keeps its epoch and waterfall through a decoder switch |
+
+Step A8, 2026-11-30: `spectrum_v1` 1.2.0 and API 1.4, release `d9b93444`
+flashed and booted, boot service `d9b9344`:
+
+| Check | Result |
+|---|---|
+| service start | the spectrum is proven and streams: `RUNNING`, version 1.2.0, build ID `d9b93444`, 1568 FFTs per row chosen |
+| `make smoke` | passes |
+| `make spectrum-test` | passes; the tone at -12.05 to -12.07 dBFS at all five FFT sizes, as module and as static spectrum; coverage and rows per second in the table above |
+| `make svc-board-test` | passes, 155 checks, with the `avg_count` and on-time checks |
+| rows through one module switch (contract test) | 30 rows in 3.0 s, none lost, largest sequence step 1 |
+| `make phase2-test` | 7 of 7 steps, with the exit test |
+| `make phase3-test` | passes; 100 of 100 switches, ping 227 of 227, service memory flat at 2832 kB |
+| `make ui-board-test` | passes: the page shows the count the service chose and 10 rows per second |
+| `make ui-perf` | 60 frames per second; 10.0 and 20.0 rows per second arrive; every gain step seen; at 10 rows per second, gain step to animation frame median 60 ms, worst 115 ms |
+| `make shell-test`, service stopped | passes; rebooted after to restore the boot service |
 
 ## Decisions
 
