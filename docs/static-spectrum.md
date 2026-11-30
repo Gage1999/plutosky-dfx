@@ -87,7 +87,8 @@ Additions to the maps in `static-shell.md`, in
 - Memory port: HP3, which nothing uses today.  HP0 stays the decoder's
   alone, HP1 and HP2 the IIO paths'
 - Frame memory: a second reserved region of 1 MiB below the existing one,
-  at 0x2FE00000: 16 frames of 65536 bytes.  The largest spectrum frame is
+  at 0x17E00000 since 2026-11-30 (0x2FE00000 before; `boot-chain.md`,
+  "Memory layout"): 16 frames of 65536 bytes.  The largest spectrum frame is
   16416 bytes
 - Device tree: the nodes are in the base tree, not in an overlay, since
   the logic is always present

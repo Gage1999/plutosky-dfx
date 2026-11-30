@@ -64,6 +64,9 @@ RAMDISK_IMAGE ?= uramdisk-plutosky.image.gz
 STOCK_RAMDISK := uramdisk.image.gz
 # U-Boot's built-in bootargs plus the of_id that binds generic-uio nodes to uio_pdrv_genirq
 KERNEL_BOOTARGS := console=ttyPS0,115200n8 root=/dev/ram rw earlyprintk uio_pdrv_genirq.of_id=generic-uio
+# U-Boot relocates the ramdisk and device tree below this: it must stay under the
+# lowest reserved-memory region in plutosky.dts, or the kernel's DMA pool cannot be placed
+UBOOT_LOAD_LIMIT := 0x17E00000
 SD_DIR := $(BUILD)/sd
 
 SVC_SRC := sw/service
@@ -296,6 +299,8 @@ $(UENV): $(BUILD)/.fetched FORCE
 	sed -e 's/^kernel_image=.*/kernel_image=$(KERNEL_IMAGE)/' \
 		-e 's/^devicetree_image=.*/devicetree_image=$(DTB_IMAGE)/' \
 		-e 's/^ramdisk_image=.*/ramdisk_image=$(RAMDISK_IMAGE)/' \
+		-e 's/^initrd_high=.*/initrd_high=$(UBOOT_LOAD_LIMIT)/' \
+		-e 's/^fdt_high=.*/fdt_high=$(UBOOT_LOAD_LIMIT)/' \
 		$(DOWNLOADS)/vendor/uEnv.txt > $@.new
 	echo 'bootargs=$(KERNEL_BOOTARGS)' >> $@.new
 	echo 'stockboot=setenv ramdisk_image $(STOCK_RAMDISK); load mmc 0 $${fit_load_address} $${kernel_image} && load mmc 0 $${devicetree_load_address} $${devicetree_image} && load mmc 0 $${ramdisk_load_address} $${ramdisk_image} && bootm $${fit_load_address} $${ramdisk_load_address} $${devicetree_load_address}' >> $@.new

@@ -14,7 +14,7 @@ and the rules that keep kernel, device tree and bitstream consistent.
 | Root filesystem | `uramdisk-plutosky.image.gz` | `ramdisk_image` | ADI Buildroot + `sw/rootfs/`, holding the device service and the UI |
 | Fallback root filesystem | `uramdisk.image.gz` | `run stockboot` at the U-Boot prompt | vendor binary, unmodified |
 | Module files | `dfx-manifest.json`, `<name>_partial.bit.bin`, `<name>.dtbo` | read by the root filesystem at boot | the DFX build, see `build.md` |
-| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the three selectors above rewritten, and a `bootargs` and a `stockboot` line added |
+| U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the three selectors above and the load limits `initrd_high` and `fdt_high` rewritten, and a `bootargs` and a `stockboot` line added |
 
 `make bundle` produces this whole set in `build/sd/`.  Only the FSBL and U-Boot
 are still vendor code on the normal boot path.
@@ -118,6 +118,30 @@ DFX options:
 The FPGA manager itself was already in the platform configuration; the DFX
 options add about 14 KB.
 
+Memory options, for the recorder's ring (`recorder.md`):
+
+| Option | Why |
+|---|---|
+| `CONFIG_VMSPLIT_2G` | 2 GB of addresses for the kernel, so all 1 GiB of RAM is low memory.  With the default 3 GB / 1 GB split the top 256 MiB is high memory, and a DMA pool may not span the two |
+| `CONFIG_CMA_SIZE_MBYTES=640` | the DMA pool: the recorder's 512 MiB ring and 128 MiB for the pool's other users.  Was 256 |
+
+### Memory layout
+
+Since 2026-11-30.  The kernel places the pool at the top of memory; the
+rest of the layout keeps that space free for it.
+
+| Physical range | Size | Use | Set by |
+|---|---|---|---|
+| 0x00000000 to 0x17DFFFFF | 382 MiB | the kernel and its own memory; U-Boot leaves the ramdisk and device tree below 0x17E00000 | `UBOOT_LOAD_LIMIT` in the `Makefile`, written to `initrd_high` and `fdt_high` |
+| 0x17E00000 to 0x17EFFFFF | 1 MiB | static spectrum rows, `no-map` | `plutosky.dts` |
+| 0x17F00000 to 0x17FFFFFF | 1 MiB | module test frames for `make shell-test`, `no-map` | `plutosky.dts` |
+| 0x18000000 to 0x3FFFFFFF | 640 MiB | DMA pool, lent to programs while no DMA buffer holds it | kernel config |
+
+Before: the two regions at 0x2FE00000 and 0x2FF00000, a 256 MiB pool at
+0x30000000, and U-Boot's limit at 0x20000000.  The service and
+`make shell-test` read the regions' addresses from the running system, so
+moving them changed only the device tree.
+
 ## Device tree
 
 `sw/devicetree/plutosky.dts` is the vendor `devicetree.dtb` decompiled, plus
@@ -140,7 +164,8 @@ the edits alone.  The edits:
 | `mwipcore@43c00000` disabled | not implemented in this design |
 | `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
 | `usb-phy` removed from `usb@e0002000`, `phy0` disabled | the ChipIdea driver then creates the ULPI PHY itself and first pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46); through `phy0` the PHY was never reset, and one cold boot came up with it misreporting ID and VBUS.  Needs `CONFIG_USB_ULPI`.  `dr_mode` stays `otg` |
-| `reserved-memory/rm-egress-test@2ff00000` added | 1 MiB at 0x2FF00000 kept out of the kernel with `no-map`: the egress DMA writes frames there for `make shell-test`, before a driver owns that DMA.  Just below the 256 MiB CMA block at 0x30000000 and above the 0x20000000 limit U-Boot uses for the ramdisk and device tree |
+| `reserved-memory/rm-egress-test@17f00000` added | 1 MiB at 0x17F00000 kept out of the kernel with `no-map`: the egress DMA writes frames there for `make shell-test`, before a driver owns that DMA.  See "Memory layout" |
+| `reserved-memory/spectrum-frames@17e00000` added | 1 MiB at 0x17E00000, `no-map`: the static spectrum's DMA writes its rows there (`static-spectrum.md`); the `spectrum-dma` node's second `reg` region |
 | `fpga-full/rm-region` added | child FPGA region for the reconfigurable partition; `fpga-bridges` names the RM bridge.  RM overlays target it by path |
 | `rm-bridge@44a10000` added, phandle 0x41 | the shell's bridge register for the `xlnx,pr-decoupler` driver, which decouples the RM around every load.  Clock `aclk` is FCLK0; `fclk-enable` keeps it running whatever the driver does |
 | `shell-ctrl@44a00000`, `sysid@45000000`, `rm-egress-dma@7c440000` added | `generic-uio` devices for the service; the DMA node's second `reg` region is the frame memory above.  Interrupts SPI 54 and 55 (ps-10, ps-11) |
