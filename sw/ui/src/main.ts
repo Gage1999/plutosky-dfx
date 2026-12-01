@@ -9,6 +9,7 @@ import { formatHz } from './format';
 import { countFrame, resetFrames } from './frames';
 import { modeView } from './mode';
 import { radioView } from './radio';
+import { recorderView } from './recorder';
 import { connectSocket, FRAME_TYPE_SPECTRUM_ROW } from './socket';
 import { addSpectrumRow, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
@@ -66,7 +67,14 @@ function handleEvent(event: ServerEvent): void {
           counters: event.counters,
           fpga_manager: event.fpga_manager,
           spectrum: event.spectrum,
+          capture: event.capture,
         });
+        changed();
+      }
+      break;
+    case 'capture':
+      if (state.status) {
+        state.status.capture = event.capture;
         changed();
       }
       break;
@@ -125,12 +133,13 @@ function buildPage(root: HTMLElement): void {
   spectrumFailure.hidden = true;
   const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
   const mode = modeView();
+  const recorder = recorderView();
   const spectrum = spectrumView();
   const radio = radioView();
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, failure, spectrumFailure, el('main', '', spectrum.panel, mode.panel, radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(header, mock, failure, spectrumFailure, el('main', '', spectrum.panel, mode.panel, recorder.panel, radio.panel, stream.panel, counters.panel, system.panel));
 
   subscribe(() => {
     const status = state.status;
@@ -159,6 +168,7 @@ function buildPage(root: HTMLElement): void {
       }
     }
     mode.update();
+    recorder.update();
     spectrum.update();
     radio.update();
     stream.update();

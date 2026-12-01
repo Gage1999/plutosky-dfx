@@ -3,7 +3,7 @@
  * Every path is relative, so the same bundle works behind the board,
  * the development proxy and the mock
  */
-import type { ParameterValues, ProfileList, Radio, RadioRequest, SpectrumStatus, Status, StreamReply } from './types';
+import type { Capture, CaptureRequest, ParameterValues, ProfileList, Radio, RadioRequest, SpectrumStatus, Status, StreamReply } from './types';
 
 /* A failed request: the service's error body, or code "network" when nothing answered */
 export class ApiError extends Error {
@@ -64,3 +64,11 @@ export const putParameters = async (parameters: ParameterValues) =>
 /* Sets parameters of the static spectrum; it restarts under a new spectrum epoch when they change */
 export const putSpectrum = async (parameters: ParameterValues) =>
   (await request<{ spectrum: SpectrumStatus }>('PUT', '/spectrum', { parameters })).spectrum;
+
+/* Creates a recording and its buffer on the board; it starts when its data download starts */
+export const postCapture = async (body: CaptureRequest) =>
+  (await request<{ capture: Capture }>('POST', '/captures', body)).capture;
+
+/* Stops a recording; what the buffer holds is still sent */
+export const stopCapture = async (id: number) =>
+  (await request<{ capture: Capture }>('DELETE', `/captures/${id}`)).capture;

@@ -361,6 +361,12 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-04 |
 | Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
+| the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
+| mock only: a 1 s recording meets the fault before the third block; the card names the samples lost, the cause and where the file ends, in red; the saved file ends there and the metadata places the gap | UI-10, IQ-08 |
+| a recording of 0.25 s: the browser saves the data under the capture's file name; it ends at its length and the card says so; the file holds every sample | UI-10, IQ-02 |
+| the metadata is saved by itself under its file name, with the note, the rate and the sample count; a Save metadata link stays on the card | IQ-03 |
+| a recording with no length: while it runs the radio card shows the hold and Apply stays off, even with a field edited; the card shows the signal captured, bytes sent and the buffer | UI-10 |
+| Stop ends it and the card says so; the file holds every captured sample; afterwards the radio card is free and Record is on | UI-10, IQ-02 |
 
 - The script puts back the frequency, the parameter, the module and the
   stream state it found, and leaves the static spectrum at its service
@@ -369,7 +375,12 @@ board, and `make ui-test URL=<base-url>` against a dev server.
   running; where it failed, the banner naming the reason is checked instead
 - The mock the script starts takes 0.8 s per module load, so the switching
   state can be read from the page; a switch on the board is too short for
-  that
+  that.  It also refuses samples before its third capture block, which
+  the first recording meets, and records in 256 KiB blocks
+- The recorder checks set the radio to 4 MSPS, which the link keeps up
+  with, so each recording ends where the test says, and put the rate back
+- Run on 2026-12-01, step B4, against the mock and the board (service
+  `0946c24`, static `5d97d075`): all checks passed
 - Run on 2026-11-26, step A6, against the mock (three runs) and the board,
   service of the working tree on static build `f2c0d908`: all checks passed
 - Run on 2026-11-16 with the mode and spectrum checks against the mock and
@@ -378,7 +389,10 @@ board, and `make ui-test URL=<base-url>` against a dev server.
   to each: all checks passed with the same bundle (UI-02)
 - Not covered: the look of the page, the polling fallback when the WebSocket
   is refused, and access from another machine through an SSH port
-  forward (NET-04, NET-05)
+  forward (NET-04, NET-05).  A recording the link cannot keep up with was
+  checked on the board by hand, 2026-12-01: at 30.72 MSPS the card showed
+  the buffer filling and when it would be full, then `buffer_full` in
+  amber with no sample missing
 
 ## Phase 2 exit test
 

@@ -39,3 +39,18 @@ export function shortHash(hash: string): string {
 export function yesNo(value: boolean): string {
   return value ? 'yes' : 'no';
 }
+
+/* Bytes in decimal megabytes, the unit of the link's rate */
+export function formatMB(bytes: number): string {
+  return `${trimmed(bytes / 1e6, 1)} MB`;
+}
+
+/* Bytes in binary mebibytes, the unit of the board's buffer */
+export function formatMiB(bytes: number): string {
+  return `${trimmed(bytes / 1048576, 1)} MiB`;
+}
+
+/* A duration to a tenth of a second below a minute, then in minutes and seconds */
+export function formatSeconds(seconds: number): string {
+  return seconds < 60 ? `${seconds.toFixed(1)} s` : formatDuration(Math.round(seconds));
+}

@@ -170,7 +170,7 @@ Scenario S2.
 | UI-07 | The UI shall show the spectrum and waterfall at all times, whatever decoder is loaded, and keep them through a decoder switch | 4 | D | met 2026-11-26: `make ui-test` and `make ui-board-test` |
 | UI-08 | The UI shall offer the installed decoders as a choice, with `null-v1` as "No decoder", and shall not offer a module kept for tests | 4 | D | open: done for `null-v1` and `spectrum-v1` (`make ui-board-test`, 2026-11-26); no other decoder exists yet |
 | UI-09 | The UI shall offer presets for the decoders; their contents are set in each decoder's spec | 4 | D | open |
-| UI-10 | The UI shall start and stop a recording and show its progress and whether it ended early | 4 | D | open |
+| UI-10 | The UI shall start and stop a recording and show its progress and whether it ended early | 4 | D | met 2026-12-01: Record, Stop, progress and how the recording ended, lost samples included (`make ui-test`, `make ui-board-test`, headless Chromium on the build host) |
 
 ## Personalities (NULL, SPEC, NBFM, IQ)
 
@@ -186,10 +186,10 @@ Scenario S2.
 | NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 16 bit; stereo and RDS in a later version) | 4 | D | open |
 | NBFM-03 | Audio underruns shall be counted and shown | 4 | T | open |
 | IQ-01 | deleted 2026-11-26: a recorder module, `iq-record-v1`, with decimation and framing.  Replaced by IQ-06: the recorder takes raw IQ from the static capture path.  Recording a narrow slice through a tuner and decimator is a later step | | | deleted |
-| IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | open |
-| IQ-03 | A recording shall download as an IQ file plus metadata with frequency, rate, gain, module and build hashes, and counters | 4 | I | open |
+| IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | met 2026-12-01: from the recorder card, the browser saves the data as it arrives (`make ui-board-test`, headless Chromium on the build host; the laptop run is UI-01's) |
+| IQ-03 | A recording shall download as an IQ file plus metadata with frequency, rate, gain, the static design and service builds, the modules running by name, and the loss counters.  Reworded 2026-12-01: raw IQ never passes through a module, so a module's build does not describe it (`recorder.md`, "Metadata") | 4 | I | met 2026-12-01: `plutosky:static_commit`, `core:recorder`, the radio fields, `plutosky:module_start`, `module_end` and `module_switches`, and the loss fields, saved by the recorder card (`make ui-test`, `make ui-board-test`) |
 | IQ-04 | While the link is slower than the radio, the board shall buffer the difference, up to the recording buffer in "Limits"; when the buffer is full the recording shall end, marked as ended early, and never continue with a gap | 4 | T | met 2026-12-01: recordings at 23.04, 30.72 and 61.44 MSPS fill the ring and end `buffer_full`, ended early, with every sample sent following the loopback count and none lost (`make recorder-test`) |
-| IQ-05 | The board shall hold a recording only in its buffer while it streams; permanent storage is the laptop's.  One recording at a time | 4 | I | open |
+| IQ-05 | The board shall hold a recording only in its buffer while it streams; permanent storage is the laptop's.  One recording at a time | 4 | I | met 2026-12-01: the ring is board memory allocated per recording and freed after it is sent; a second `POST` while one is held is refused, 409 `busy` (contract test) |
 | IQ-06 | The recorder shall take raw IQ of the whole band from the static capture path, as 16-bit samples at the radio's sample rate, whatever decoder is loaded | 4 | T | met 2026-12-01: the loopback count recorded from the static capture path at every rate from 2.083 to 61.44 MSPS, 16-bit, every sample exact, with `null-v1` and through switches to `spectrum-v1` (`make recorder-test`) |
 | IQ-07 | A recording shall continue through a decoder switch with no lost samples | 4 | T | met 2026-12-01: 100 switches during a 4 MSPS recording and 16 during a 30.72 MSPS one, no sample lost or out of order (`make recorder-test`) |
 | IQ-08 | A recording that loses samples shall end at the last sample before the loss, and report where the loss began, how many samples were lost and the cause | 4 | T | met 2026-12-01: a forced gap on the board ends the file at the sample the counters place it, with the lost count matching the loopback count's jump and the cause `ring_exhausted` (`make recorder-gap-test`); `refill_late` in the mock only, `memory_slow` in simulation |
@@ -205,7 +205,7 @@ Scenario S2.
 | NET-05 | The build host shall serve the UI dev server on its loopback interface only, proxying `/api` and `/ws` to the board; another machine reaches it through an SSH port forward | 2 | D | open: the dev server listens on loopback only and proxies to the board (`make phase2-test`).  Access from another machine through an SSH port forward has not been run |
 | NET-06 | The board shall stay reachable at a fixed address on the RNDIS link | 2 | T | met 2026-11-15: the address is set in `/etc/plutosky.conf` in the root filesystem; the board answered there after a power cycle and after warm reboots |
 | NET-07 | The board should be reachable as `<board-name>.local` over mDNS with no laptop configuration | 5 | D | met 2026-10-05 as `pluto.local` with the vendor ramdisk; resolves from the build host with the source-built root filesystem 2026-11-15 |
-| NET-08 | No link speed shall be built into the service, the UI or the API, so a faster link (Ethernet, faster USB) needs only a change of configuration and of NET-01 | 4 | I | open: true of the code so far; the recorder is where it matters |
+| NET-08 | No link speed shall be built into the service, the UI or the API, so a faster link (Ethernet, faster USB) needs only a change of configuration and of NET-01 | 4 | I | met 2026-12-01: the service and API carry no link speed; the recorder card uses only send rates it measured (`ui.md`, "Recorder card") |
 
 ## Operations and maintenance (OPS)
 

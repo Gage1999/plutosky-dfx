@@ -4,9 +4,9 @@ Structure, build and test of the single-page UI the device service serves.
 
 ## Status
 
-Phase 4, step A6: a status page, the radio form, the static spectrum with
-its settings, the decoder card, stream start and stop and the loaded
-module's parameters.  Audio and capture views arrive with their modules.
+Phase 4, step B4: a status page, the radio form, the static spectrum with
+its settings, the decoder card, the recorder, stream start and stop and
+the loaded module's parameters.  Audio arrives with the FM decoder.
 
 ## What the page shows
 
@@ -15,6 +15,7 @@ module's parameters.  Audio and capture views arrive with their modules.
 | Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
 | Spectrum | the static spectrum, whatever module is loaded: its settings, the share of the signal it uses, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
 | Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
+| Recorder | Record and Stop, an optional length and note, the progress of the latest recording, how it ended and what was lost | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
 | Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
 | Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
 | Counters | the twelve counters of the status reply (SVC-08), and the eight of the static spectrum | `status` events |
@@ -92,6 +93,44 @@ module until another entry is chosen.
   same state.  The spectrum keeps running through it
 - A request the service refuses is reported in the card.  A switch that
   fails later is reported by the red banner
+
+## Recorder card
+
+The recorder is in `src/recorder.ts`; the API and the file format are in
+`recorder.md`.
+
+- Record sends `POST /api/v1/captures` with the laptop's clock as
+  `client_time`, the length in seconds times the radio's sample rate as
+  `max_samples` when one is typed, and the note as `description`.  It then
+  starts the data download as a link click, so the browser's own download
+  manager saves the file as it arrives.  Starting that download starts the
+  recording
+- When a recording this page started is done, the page saves its metadata
+  by itself.  The "Save metadata" link stays on the card for the latest
+  recording, for a reload or a browser that blocked the second download:
+  Chrome asks once per site before a download no click started
+- Stop sends `DELETE`.  The capture ends with the block being filled, and
+  the rest of the buffer is still sent
+- Record is off while a recording is armed, recording or draining, from
+  this page or another.  The radio card's Apply is off then too, with a
+  note: the service refuses radio changes while a recording holds the radio
+- Progress, from the `capture` object of the status and `capture` events,
+  once a second: file name, tuning, elapsed time on this page, signal
+  captured in seconds and samples, bytes sent and the send rate, the
+  buffer in use as a bar and in MiB, when the buffer will fill, and samples
+  lost
+- The send rate is measured over the last 3 s of updates.  "Buffer full
+  in" is the free buffer over the difference between the radio's data rate
+  and that send rate; "not filling" when the radio is no more than 5 %
+  faster than the link
+- When the recording is done the card says how it ended, in words: green
+  for a stop or its length, amber for a full buffer, red for lost samples,
+  a cancelled download, no download, or a fault.  For lost samples it
+  gives the count, the time, the cause and where the file ends
+- Before a recording the card states the radio's data rate, 4 bytes per
+  sample.  It compares that with the highest send rate the last finished
+  recording reached, which the browser keeps in local storage: no link
+  speed is built in (NET-08)
 
 ## Spectrum view
 
@@ -197,6 +236,7 @@ internet.
 | `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the form and status cards |
 | `src/spectrum.ts` | the spectrum card: settings, share used, the line and the waterfall |
 | `src/mode.ts` | the decoder card |
+| `src/recorder.ts` | the recorder card |
 | `src/dom.ts`, `src/format.ts`, `src/style.css` | element helpers, text formatting, styles |
 | `test/ui-test.mjs` | the browser test |
 | `vite.config.ts` | bundle output and the development proxy |

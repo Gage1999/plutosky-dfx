@@ -8,7 +8,8 @@ recommendation, L1 to L7.  Built in step B3: the memory layout and the
 capture counters (on the board since 2026-12-01, release `5d97d075`), and
 the service and mock (2026-12-01, `sw/service/capture.c`,
 `hw_board_capture.c`, `hw_fake.c`; API 1.5), checked on the board
-2026-12-01 ("Verification, step B3").  The UI is step B4.  The capture
+2026-12-01 ("Verification, step B3"); the recorder card in the UI, step B4
+(`ui.md`, "Recorder card").  The capture
 path it stands on was measured in step B1 (`verification.md`, "Capture
 path measurements"), and the radio's range in "Radio limits measurements".
 
@@ -477,6 +478,10 @@ in `core:extensions`.
   recorded per sample: only the values at the start and end.  B1's FM
   recording clipped at its strongest moments under `slow_attack`; manual
   gain gives a faithful level
+- The modules are named for context only: raw IQ comes from the static
+  capture path and never passes through a module, so a module's build
+  does not describe it.  A recording of a module's output, such as a
+  narrow slice, would carry that module's profile, version and build ID
 - No checksum of the data in v1: the board would read every sample a
   second time to compute one
 

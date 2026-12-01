@@ -371,6 +371,35 @@ table.values td {
   pointer-events: none;
 }
 
+.outlook {
+  margin: 8px 0 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.card.recorder .progress {
+  margin-top: 10px;
+}
+
+.card.recorder table.values td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.card.recorder progress {
+  width: 100%;
+  height: 10px;
+  margin-bottom: 6px;
+  accent-color: var(--accent);
+}
+
+.meta-link {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 0.9rem;
+  color: var(--accent);
+}
+
 .card.mode.switching .summary {
   color: var(--warn);
   font-weight: 600;

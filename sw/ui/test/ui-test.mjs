@@ -2,12 +2,13 @@
  * Browser test of the built UI against a running service
  * Loads the page in headless Chromium, compares what it shows with the API,
  * and drives the radio form, the stream button, the parameter form,
- * the spectrum view and its settings, and the decoder card
+ * the spectrum view and its settings, the decoder card and the recorder
  * Usage: ui-test.mjs --url <base-url>
  *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
  * Settings it changes are put back before it ends
  */
 import { spawn } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 
@@ -38,7 +39,16 @@ async function spawnService() {
     ['--dfx-manifest', options['dfx-manifest'], '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${options.port}`],
     // the second module load of this run fails: the first is the default profile, the second the test's mode request
     // a load is slowed so that the switching state stays on the page long enough to be read
-    { stdio: 'ignore', env: { ...process.env, PLUTOSKY_FAKE_FAULTS: 'load:2', PLUTOSKY_FAKE_LOAD_MS: '800' } },
+    // the third capture block has a gap before it, which the first recording meets; small blocks keep the ring small
+    {
+      stdio: 'ignore',
+      env: {
+        ...process.env,
+        PLUTOSKY_FAKE_FAULTS: 'load:2,capture_gap:3',
+        PLUTOSKY_FAKE_LOAD_MS: '800',
+        PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES: '262144',
+      },
+    },
   );
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
@@ -507,6 +517,116 @@ async function run(base) {
     status = await getStatus();
     check('the module and the stream state are as before', status.module?.profile === before.module.profile
       && status.dfx.state === before.dfx.state, `${status.module?.profile}, ${status.dfx.state}`);
+  }
+
+  // recorder card (UI-10, IQ-02, IQ-03)
+  status = await getStatus();
+  if (!status.capabilities.captures) {
+    check('the recorder card says the board cannot record', (await page.locator('.card.recorder .summary').innerText()).includes('cannot record'));
+  } else {
+    const recorder = (selector) => page.locator(`.card.recorder ${selector}`);
+    const recordButton = page.locator('.card.recorder button', { hasText: 'Record' });
+    const stopButton = page.locator('.card.recorder button', { hasText: 'Stop' });
+    const downloads = [];
+    page.on('download', (download) => downloads.push(download));
+    const nextDownload = async (suffix, timeoutMs = 30000) => {
+      const ends = Date.now() + timeoutMs;
+      while (Date.now() < ends) {
+        const found = downloads.find((download) => download.suggestedFilename().endsWith(suffix));
+        if (found) {
+          downloads.splice(downloads.indexOf(found), 1);
+          return found;
+        }
+        await sleep(100);
+      }
+      return null;
+    };
+    const captureWhen = async (test, timeoutMs = 60000) => statusWhen((latest) => latest.capture !== null && test(latest.capture), timeoutMs);
+    const rateBefore = status.radio.sample_rate_sps;
+    const putRate = (rate) => fetch(`${base}/api/v1/radio`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sample_rate_sps: rate }),
+    });
+    // the link keeps up at 4 MSPS, so a recording ends where the test says; the mock, which writes every sample, keeps pace
+    await putRate(4000000);
+    status = await getStatus();
+
+    check('the recorder offers Record and describes what the radio rate means for the link',
+      !(await recordButton.isDisabled()) && (await stopButton.isDisabled()) && (await recorder('.outlook').innerText()).includes('the radio makes'),
+      await recorder('.outlook').innerText());
+
+    /* Records with the given length and note; returns the finished capture and its two downloads */
+    const recordOnce = async (seconds, note, during) => {
+      const idBefore = (await getStatus()).capture?.capture_id ?? 0;
+      await page.locator('#field-length').fill(seconds);
+      await page.locator('#field-note').fill(note);
+      await recordButton.click();
+      const data = await nextDownload('.sigmf-data');
+      if (during) await during();
+      const capture = (await captureWhen((latest) => latest.capture_id > idBefore && latest.state === 'done')).capture;
+      const meta = await nextDownload('.sigmf-meta');
+      return { capture, data, meta };
+    };
+    const fileSize = async (download) => (download ? (await stat(await download.path())).size : -1);
+    const metaOf = async (download) => (download ? JSON.parse(await readFile(await download.path(), 'utf8')) : {});
+
+    if (options.spawn) {
+      const { capture, data, meta } = await recordOnce('1', 'ui-test gap');
+      const text = await recorder('.result').innerText();
+      check('a recording that loses samples says how many, why, and where the file ends (UI-10)',
+        capture.end_reason === 'samples_lost' && text.startsWith('Ended early') && text.includes(capture.lost_samples.toLocaleString('en-US'))
+          && text.includes('free blocks were waiting') && (await recorder('.result.error').count()) === 1, text);
+      check('the saved file ends at the sample before the gap',
+        (await fileSize(data)) === capture.samples * 4, `${await fileSize(data)} bytes, ${capture.samples} samples`);
+      check('the metadata places the gap', (await metaOf(meta)).global?.['plutosky:lost_at_sample'] === capture.samples);
+    }
+
+    {
+      const { capture, data, meta } = await recordOnce('0.25', 'ui-test limit');
+      const expectedSamples = Math.round(0.25 * capture.sample_rate_sps);
+      check('Record starts a recording whose data the browser saves under its file name (IQ-02)',
+        data !== null && data.suggestedFilename() === `${capture.file_name}.sigmf-data`, data?.suggestedFilename());
+      check('a recording with a length ends there, and the page says so',
+        capture.end_reason === 'limit' && capture.samples === expectedSamples
+          && (await recorder('.result').innerText()).startsWith('Reached its length'), `${capture.end_reason}, ${capture.samples}`);
+      check('the saved data holds every sample', (await fileSize(data)) === expectedSamples * 4, `${await fileSize(data)} bytes`);
+      const metadata = await metaOf(meta);
+      check('the metadata is saved by itself, with the note, the rate and the sample count (IQ-03)',
+        meta !== null && meta.suggestedFilename() === `${capture.file_name}.sigmf-meta`
+          && metadata.global?.['core:description'] === 'ui-test limit' && metadata.global?.['core:sample_rate'] === capture.sample_rate_sps
+          && metadata.global?.['plutosky:samples'] === expectedSamples, JSON.stringify(metadata.global ?? {}));
+      check('a Save metadata link stays on the card', (await recorder('.meta-link').getAttribute('href')) === capture.meta_url);
+    }
+
+    {
+      const radioHeld = page.locator('.card.radio .result.note', { hasText: 'Held by recording' });
+      let heldShown = false;
+      let applyOff = false;
+      let progressShown = '';
+      const { capture, data } = await recordOnce('', 'ui-test stop', async () => {
+        await captureWhen((latest) => latest.state === 'recording', 15000);
+        await frequency.fill(mega(status.radio.center_frequency_hz + 1e6));
+        await sleep(1500);
+        heldShown = await radioHeld.isVisible();
+        applyOff = await radioApply.isDisabled();
+        progressShown = await recorder('table.values').innerText();
+        await page.locator('.card.radio button', { hasText: 'Revert' }).click();
+        await stopButton.click();
+      });
+      check('while recording the radio card is held and Apply is off, even with an edit',
+        heldShown && applyOff, `note ${heldShown}, Apply off ${applyOff}`);
+      check('the card shows the recording\'s progress: signal captured, sent, buffer',
+        progressShown.includes('Signal captured') && progressShown.includes('samples') && /Buffer\s+[\d.]+ MiB of [\d.]+ MiB/.test(progressShown),
+        progressShown.replace(/\s+/g, ' '));
+      check('Stop ends the recording, and the page says so (UI-10)',
+        capture.end_reason === 'stopped' && (await recorder('.result').innerText()).startsWith('Stopped'), capture.end_reason);
+      check('the saved data holds every captured sample', (await fileSize(data)) === capture.samples * 4,
+        `${await fileSize(data)} bytes, ${capture.samples} samples`);
+      check('after the recording the radio card is free again and Record is offered',
+        !(await radioHeld.isVisible()) && !(await recordButton.isDisabled()));
+    }
+    await page.locator('#field-length').fill('');
+    await page.locator('#field-note').fill('');
+    await putRate(rateBefore);
   }
 
   check('the page logged no errors', pageErrors.length === 0, pageErrors.join(' | '));

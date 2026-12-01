@@ -280,7 +280,7 @@ never share one.
 | Actor | operator |
 | Precondition | S2 done; any decoder, or none |
 | Steps | start a recording; the browser saves it as it arrives; stop |
-| Outcome | a raw IQ file of the whole band plus metadata (frequency, rate, gain, module and build hashes, counters) on the laptop |
+| Outcome | a raw IQ file of the whole band plus metadata (frequency, rate, gain, the static design and service builds, the modules running by name, counters) on the laptop |
 | Failure | link slower than the radio: the board buffers the difference; when the buffer is full the recording ends, marked as ended early, never with a gap |
 
 The live page never receives raw AD936x-rate samples; a recording is the
@@ -397,7 +397,7 @@ The recording buffer is in the board's RAM, so a reboot ends a recording.
 
 ## Availability of scenarios by phase
 
-Updated 2026-11-26.
+Updated 2026-12-01.
 
 | Scenario | Phase | Status |
 |---|---|---|
@@ -408,7 +408,7 @@ Updated 2026-11-26.
 | S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API.  From the page only "No decoder" is offered until the FM decoder exists |
 | S9 develop and deploy a change | 2 | works: `make deploy`, `make ui-dev` |
 | S4 watch the spectrum | 4 | works: the static spectrum on the page since step A6 |
-| S6 record IQ | 4 | not started: stage B |
+| S6 record IQ | 4 | works through the build host: the recorder card saves the raw IQ and its metadata as it arrives, at every rate to 61.44 MSPS (`recorder.md`).  The direct laptop run is not made yet |
 | S5 listen to FM | 4 | not started: stage C |
 | S7 failed switch recovery | 5 | rollback and the failure message work, tested with injected faults on the build host and a damaged partial image on the board; Phase 5 hardens it |
 

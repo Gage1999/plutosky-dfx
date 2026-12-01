@@ -115,6 +115,33 @@ export interface SpectrumStatus {
   error: string | null;
   counters: SpectrumCounters;
 }
+export type CaptureState = 'armed' | 'recording' | 'draining' | 'done';
+export type CaptureEnd = 'stopped' | 'limit' | 'buffer_full' | 'samples_lost' | 'client_closed' | 'not_downloaded' | 'fault';
+/* A recording; samples counts what was captured into the board's buffer, sent_bytes what left it */
+export interface Capture {
+  capture_id: number;
+  state: CaptureState;
+  file_name: string;
+  data_url: string;
+  meta_url: string;
+  center_frequency_hz: number;
+  sample_rate_sps: number;
+  max_samples: number;
+  samples: number;
+  sent_bytes: number;
+  ring_bytes: number;
+  ring_used_bytes: number;
+  ring_setup_ms: number;
+  lost_samples: number;
+  loss_cause: 'ring_exhausted' | 'refill_late' | 'memory_slow' | null;
+  ended_early: boolean;
+  end_reason: CaptureEnd | null;
+}
+export interface CaptureRequest {
+  client_time?: string;
+  max_samples?: number;
+  description?: string;
+}
 export interface Status {
   api: string;
   service: {
@@ -139,6 +166,8 @@ export interface Status {
   capabilities: Capabilities;
   counters: Counters;
   spectrum: SpectrumStatus;
+  /* the latest recording, or null before the first */
+  capture: Capture | null;
 }
 
 export interface ParameterSchema {
@@ -218,7 +247,8 @@ export interface SpectrumEndEvent {
 }
 export type ServerEvent =
   | { type: 'hello'; status: Status }
-  | ({ type: 'status' } & Pick<Status, 'dfx' | 'radio' | 'counters' | 'fpga_manager' | 'spectrum'>)
+  | ({ type: 'status' } & Pick<Status, 'dfx' | 'radio' | 'counters' | 'fpga_manager' | 'spectrum' | 'capture'>)
+  | { type: 'capture'; capture: Capture | null }
   | { type: 'transition'; transition_id: number; state: DfxState; stage: string | null; outcome?: string }
   | EpochEvent
   | StreamEndEvent

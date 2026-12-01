@@ -59,11 +59,18 @@ export function radioView(): { panel: HTMLElement; update(): void } {
   revert.type = 'button';
   const result = el('p', 'result');
   const warnings = el('ul', 'warnings');
+  const held = el('p', 'result note');
   let busy = false;
+
+  // the service refuses radio changes while a recording is armed, recording or draining
+  const holdingCapture = () => {
+    const capture = state.status?.capture;
+    return capture && capture.state !== 'done' ? capture : null;
+  };
 
   const refreshControls = () => {
     const anyDirty = fields().some((field) => field.dirty);
-    apply.disabled = busy || !anyDirty || state.status === null;
+    apply.disabled = busy || !anyDirty || state.status === null || holdingCapture() !== null;
     revert.disabled = busy || !anyDirty;
     gain.control.disabled = gainMode.value !== 'manual';
   };
@@ -89,7 +96,7 @@ export function radioView(): { panel: HTMLElement; update(): void } {
     rfPort.row,
     el('div', 'actions', apply, revert),
   );
-  content.append(form, result, warnings);
+  content.append(form, held, result, warnings);
 
   const showRadio = (radio: Radio) => {
     for (const setting of NUMERIC_SETTINGS) {
@@ -116,6 +123,9 @@ export function radioView(): { panel: HTMLElement; update(): void } {
       numericFields.get(setting.key)!.setHint(rangeHint(setting, capabilities[setting.key]));
     }
     showRadio(status.radio);
+    const capture = holdingCapture();
+    held.hidden = capture === null;
+    if (capture) setText(held, `Held by recording ${capture.capture_id}: the radio cannot change until it ends, so the file has one setting.`);
     refreshControls();
   };
 
