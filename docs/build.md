@@ -246,8 +246,8 @@ itself, but anything that does (`make bitstream` after a shell change, or
 | `modules.<name>.overlay`, `overlay_sha256` | the `.dtbo` file |
 
 `RMS="null_v1 <name>..."` selects the modules listed, on the command line
-or in the environment; the default is
-`null_v1` alone.
+or in the environment.  The default is `null_v1` alone, except for
+`make release`, which takes every module in `hw/dfx/rms.mk`.
 
 Adding a module: put its RTL under `hw/ip/<name>/` with a top module named
 `<name>` that has exactly the ports of `rm_slot.v`, a `BUILD_ID` parameter
@@ -267,13 +267,15 @@ uncommitted changes carries the "not clean" flag.
 
 1. stops if the working tree has uncommitted changes
 2. if the DFX manifest does not already name `HEAD` with every clean flag
-   set, removes the Vivado project output and the module netlists, which
-   forces synthesis of the static design and of every module in `RMS`
+   set and list every module in `RMS`, removes the Vivado project output
+   and the module netlists, which forces synthesis of the static design
+   and of every module in `RMS`
 3. runs `make bitstream`, `make dfx-check` and `make bundle`
 4. stops with an error unless the manifest now names `HEAD`
 
 It does not flash.  Because step 2 gives a new static build, partial
-bitstreams from before it no longer fit.
+bitstreams from before it no longer fit.  That is why `RMS` defaults to
+every module here: a module left out would be missing from the card.
 
 ## Adding sources and IP
 

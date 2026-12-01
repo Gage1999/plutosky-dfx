@@ -43,6 +43,10 @@ STATIC_RM_PARTIAL := $(DFX)/rm/$(STATIC_RM)/$(STATIC_RM)_partial.bit
 VIVADO_BATCH := vivado -mode batch -nojournal -notrace
 BOOTGEN ?= bootgen
 # modules listed in the DFX manifest
+# a release must take every module: a new static build leaves no older partial usable
+ifneq ($(filter release,$(MAKECMDGOALS)),)
+RMS ?= $(ALL_RMS)
+endif
 RMS ?= $(STATIC_RM)
 
 # a submodule's HEAD file is rewritten on checkout, so it keys rebuilds to the pinned commit
@@ -349,11 +353,12 @@ check-defconfig: $(BUILD)/toolchain/.extracted
 	cmp $(KERNEL_OUT)/defconfig sw/linux/plutosky_dfx_defconfig
 	@echo "check-defconfig: committed defconfig is stable under olddefconfig"
 
-# true when the DFX manifest was built from HEAD with a clean tree
+# true when the DFX manifest was built from HEAD with a clean tree and lists every module in RMS
 RELEASE_IDS_MATCH = head=$$(git rev-parse HEAD); manifest=$(DFX)/manifest.json; \
 	[ -f $$manifest ] && grep -q "\"commit\": \"$$head\"" $$manifest \
 	&& ! grep -q '"clean": false' $$manifest \
-	&& ! grep '"build_id"' $$manifest | grep -qv "\"$${head:0:8}\""
+	&& ! grep '"build_id"' $$manifest | grep -qv "\"$${head:0:8}\"" \
+	$(foreach rm,$(RMS),&& grep -q '"$(rm)": {' $$manifest)
 
 # make rebuilds on file changes, not on commits, so after a commit the build
 # IDs would stay at the older commit: this forces synthesis when they differ
@@ -365,9 +370,9 @@ release:
 		$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT) clean; \
 		rm -f $(foreach rm,$(RMS),$(DFX)/rm/$(rm)/synth.dcp); \
 	fi
-	$(MAKE) bitstream
+	$(MAKE) bitstream RMS="$(RMS)"
 	$(MAKE) dfx-check
-	$(MAKE) bundle
+	$(MAKE) bundle RMS="$(RMS)"
 	@$(RELEASE_IDS_MATCH) || { echo "release: build IDs do not match HEAD"; exit 1; }
 	@echo "release: bundle and DFX manifest built from $$(git rev-parse --short=8 HEAD)"
 
