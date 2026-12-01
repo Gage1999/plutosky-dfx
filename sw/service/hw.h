@@ -182,4 +182,62 @@ int hw_spectrum_next_frame(const uint8_t **frame);
 /* Counters of the spectrum and its shell; all zero when the static design has no spectrum */
 int hw_spectrum_read_counters(struct hw_counters *counters);
 
+/*
+ * The recorder's capture path: RX1 written by the radio's DMA into a ring of blocks, and the capture
+ * counters beside that DMA. These calls use no device the calls above use, so they are made outside
+ * the hardware thread: hw_capture_release_block from the thread that sends the blocks, the others
+ * from one thread at a time
+ */
+
+#define HW_CAPTURE_BLOCKS_MAX 64
+#define HW_CAPTURE_BYTES_PER_SAMPLE 4u
+
+/* A ring of mapped blocks; block_bytes may be smaller than asked for, and is a whole number of samples */
+struct hw_capture_ring {
+	unsigned block_count;
+	uint32_t block_bytes;
+	const uint8_t *blocks[HW_CAPTURE_BLOCKS_MAX];
+};
+
+/*
+ * A snapshot of the capture counters' window, in samples. The window opens at hw_capture_start and
+ * starts counting at the first sample the DMA takes; gap_at is how many it took before its first refusal
+ */
+struct hw_capture_counters {
+	bool started, gap_seen, gap_memory;
+	uint64_t accepted, refused_no_block, refused_memory;
+	uint64_t gap_at;
+};
+
+/* Whether the static design has the capture counters and the radio's capture device */
+bool hw_capture_available(void);
+
+/*
+ * Set the capture device to RX1 and allocate and map a ring of block_count blocks of block_bytes
+ * -ENOMEM when the DMA pool cannot supply them all, -ENODEV without a capture path, -EBUSY while
+ * another program holds the capture device. After a failure nothing is held
+ */
+int hw_capture_open_ring(unsigned block_count, uint32_t block_bytes, struct hw_capture_ring *ring);
+
+/* Stop the capture if it runs and free the ring; its blocks are no longer mapped afterwards */
+void hw_capture_close_ring(void);
+
+/* Hand every block to the DMA, open the counters' window and start the DMA */
+int hw_capture_start(void);
+
+/* Freeze the counters' window, then stop the DMA: the blocks it still held come back with 0 bytes */
+int hw_capture_stop(void);
+
+/*
+ * Wait up to timeout_ms for the oldest filled block: 1 with its index and the bytes in it, 0 when
+ * none came, or a negative errno when the capture device has failed
+ */
+int hw_capture_next_block(unsigned timeout_ms, unsigned *index, uint32_t *bytes);
+
+/* Give a block back to the DMA to fill again */
+int hw_capture_release_block(unsigned index);
+
+/* Take a snapshot of the counters' window */
+int hw_capture_read_counters(struct hw_capture_counters *counters);
+
 #endif

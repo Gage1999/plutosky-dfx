@@ -138,4 +138,8 @@ int board_slot_next_frame(struct board_slot *slot, const uint8_t **frame);
 void board_spectrum_open(void);
 void board_spectrum_close(void);
 
+/* Map the capture counters and find the capture device if the static design has them; their absence is not an error */
+void board_capture_open(void);
+void board_capture_close(void);
+
 #endif

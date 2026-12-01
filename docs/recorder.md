@@ -4,7 +4,11 @@ Raw IQ recording: from the static capture path into board memory, and out
 to the laptop as a SigMF download while it runs.
 
 Status: reviewed 2026-11-30 (Phase 4 step B2); the user took every
-recommendation, L1 to L7.  Nothing here is built.  The capture path it stands on was measured in step B1
+recommendation, L1 to L7.  Built in step B3: the memory layout and the
+capture counters (on the board since 2026-12-01, release `5d97d075`), and
+the service and mock (2026-12-01, `sw/service/capture.c`,
+`hw_board_capture.c`, `hw_fake.c`; API 1.5).  The board tests of step B3
+and the UI (step B4) are still to come.  The capture path it stands on was measured in step B1
 (`verification.md`, "Capture path measurements"), and the radio's range in
 "Radio limits measurements".  Step B3 builds it, B4 adds it to the UI.
 
@@ -66,6 +70,17 @@ The capture thread runs at real-time priority, as the B1 probe did:
 without it, network load stalled a normal thread for up to 240 ms.  It
 never waits on the hardware thread, which is busy for about 90 ms during a
 partial load.
+
+Three threads share one recording:
+
+| Thread | Does |
+|---|---|
+| The web thread of the `POST` | reads the radio on the hardware thread, allocates the ring, answers |
+| The recording's own thread | waits for the download; then, at real-time priority, takes filled blocks, reads the counters after each and publishes the blocks to the sender; decides the end; stops the DMA, waits for the sender, frees the ring and writes the metadata |
+| The web thread of the download | sends each published block, then hands it back to the DMA |
+
+A block is published only after a counter snapshot taken once it was full,
+so a gap inside it is known, and the file cut, before any of it is sent.
 
 ## Board memory
 
@@ -131,6 +146,14 @@ ring stays per recording; the service's own measurement in B3 confirms it.
 `buffer_full`, `samples_lost`, `client_closed` and `fault` set
 `ended_early`.  After the capture stops, the service keeps sending what
 the ring holds, then closes the download.
+
+- `stopped`: the capture ends when the block being filled at the `DELETE`
+  is full
+- `samples_lost`: the capture goes on until the gap has ended and the block
+  holding it is full, or for 2.5 s, so `lost_samples` counts the whole gap
+  and the samples before it are kept.  The file still ends at the gap
+- A download that ends before the whole file was sent is `client_closed`,
+  whatever stopped the capture
 
 The reserve of 4 blocks gives the capture thread 136 ms at 61.44 MSPS to
 stop the DMA before the queue runs dry.  It leaves 59 blocks, 472 MiB, to
@@ -270,6 +293,12 @@ point, from its own count of blocks handed back and blocks received.
 If both dropped counters moved, the cause is the one with the larger
 count, and the metadata keeps both counts.
 
+A gap with no block falls on a block boundary: after k blocks, at sample
+k x 2097152.  The blocks queued then are the 64 queued at the start, plus
+those handed back before the kth block was taken from the kernel, less the
+k filled.  The time the kth block was taken stands for the gap's start:
+the capture thread takes a block within a millisecond or so of it filling.
+
 ### What the counters cannot see
 
 A bit error on the LVDS pins changes a sample's value without losing it.
@@ -343,6 +372,7 @@ Answers 201 with `{"capture": <capture object>}`.  Errors as in
   "sent_bytes": 901775360,
   "ring_bytes": 536870912,
   "ring_used_bytes": 16777216,
+  "ring_setup_ms": 1396,
   "lost_samples": 0,
   "loss_cause": null,
   "ended_early": false,
@@ -360,6 +390,7 @@ Answers 201 with `{"capture": <capture object>}`.  Errors as in
 - `samples` counts samples captured into the ring, `sent_bytes` bytes
   handed to the connection, `ring_used_bytes` what is captured but not
   yet sent
+- `ring_setup_ms` is how long the `POST` took to allocate and map the ring
 - `loss_cause` is `null` unless samples were lost: then `ring_exhausted`,
   `refill_late` or `memory_slow`
 - `file_name` has no extension; the data and metadata add theirs.  Without
@@ -446,10 +477,32 @@ in `core:extensions`.
 ## Mock backend
 
 The mock records the counting pattern (I in the low 12 bits, Q in the next
-12) at the requested rate, so the contract test can check every sample,
-and can throttle its own sending to bring on `buffer_full`.
+12) at the radio's rate, in real time, so the contract test can check
+every sample.  The source counts every sample it offers, taken or not, as
+the board's loopback does, so a gap shows as a jump in the count.
+
+| Setting | Effect |
+|---|---|
+| `PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES` | the mock's block size in place of 8 MiB; the contract test uses 256 KiB, a 16 MiB ring |
+| `PLUTOSKY_FAKE_FAULTS=capture_alloc:<n>` | the nth ring cannot be allocated: 500 `hardware_error` |
+| `PLUTOSKY_FAKE_FAULTS=capture_gap:<n>` | 4096 samples refused with no block before the nth block the DMA starts, though blocks are queued: `refill_late` |
+| `PLUTOSKY_FAKE_FAULTS=capture_memory:<n>` | 4096 samples refused for slow memory in the middle of the nth block: `memory_slow` |
+
+`buffer_full` needs nothing from the mock: the test's client stops reading,
+so the sent blocks stop coming back.
 
 ## Verification, step B3
+
+Results so far, 2026-12-01, service `ebd0eae` with the recorder (working
+tree), static `5d97d075`:
+
+| Check | Result |
+|---|---|
+| `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Contract test" |
+| `make ui-test`, mock | passes with API 1.5 |
+| `make svc-board-test`, board, service deployed by `make deploy` | 200 checks pass, the capture checks among them (no pattern on the board) |
+| Ring setup on the board | 64 x 8 MiB in 1392 to 1403 ms, six tries in a row; the pool was back to 652 MB free after each |
+| A 3 s recording by hand at 30.72 MSPS | stopped after 47 blocks, 98566144 samples, all sent, none lost; downloaded at about 22 MB/s; every value in -2048 to 2047 |
 
 | Check | Pass |
 |---|---|

@@ -20,9 +20,9 @@ events over the WebSocket.
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
-| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, holds the profile table, reads the DFX manifest, hashes module files |
+| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `capture.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, runs the recorder, holds the profile table, reads the DFX manifest, hashes module files |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
-| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_spectrum.c`, `hw_board_module.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
+| Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_spectrum.c`, `hw_board_module.c`, `hw_board_capture.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
 Rules:
 
@@ -33,7 +33,12 @@ Rules:
   job with `hwthread_call` and waits.  Jobs run one at a time in arrival
   order, so hardware access needs no further locking.  A module switch is
   queued with `hwthread_post`, which does not wait
-- web handlers may block: CivetWeb runs each connection on its own thread
+- the one exception is the capture path, `hw_capture_*`: it uses no device
+  the other calls use, and the recorder calls it from its own threads so a
+  module switch never holds up a recording (`recorder.md`, "Data path")
+- web handlers may block: CivetWeb runs each connection on its own thread.
+  A recording's download holds one of the 8 worker threads for as long as
+  it runs
 
 ## Hardware layer
 
@@ -58,6 +63,11 @@ Rules:
 | `hw_spectrum_prepare` | take the static spectrum through reset, read its identity, run its self-test; `-ENODEV` when the static design has none |
 | `hw_spectrum_start`, `hw_spectrum_stop`, `hw_spectrum_next_frame` | the three stream calls, for the spectrum's own shell and output path |
 | `hw_spectrum_read_counters` | the spectrum's counters and those of its shell |
+| `hw_capture_available` | whether the static design has the capture counters and the capture device |
+| `hw_capture_open_ring`, `hw_capture_close_ring` | set the capture device to RX1 and allocate and map the recorder's ring of DMA blocks; free it |
+| `hw_capture_start`, `hw_capture_stop` | queue every block, open the counters' window and start the DMA; freeze the window, then stop the DMA |
+| `hw_capture_next_block`, `hw_capture_release_block` | the oldest filled block, waiting up to a timeout; hand a block back to the DMA |
+| `hw_capture_read_counters` | a snapshot of the capture counters' window, in samples |
 
 Module loads are added by the step that needs them.
 
@@ -133,6 +143,8 @@ number or address.
 | Module registers | UIO device `rm` (`rm-interface.md`) |
 | FPGA manager | `state` and `flags` under `/sys/class/fpga_manager/` |
 | Radio settings and limits | the `ad9361-phy` folder under `/sys/bus/iio/devices/` |
+| Recorder ring | the `cf-ad9361-lpc` IIO device: its `scan_elements` and `buffer` sysfs files, and the IIO DMA buffer's block ioctls on its `/dev` node (`hw_board_capture.c`) |
+| Capture counters | UIO device `capture-counters` (`recorder.md`) |
 | Kernel release | `uname` |
 
 Start: the service checks the shell's `MAGIC` and `VERSION`, then writes

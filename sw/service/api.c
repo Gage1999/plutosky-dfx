@@ -3,12 +3,15 @@
  */
 #include "api.h"
 
+#include <ctype.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "api_error.h"
 #include "cJSON.h"
+#include "capture.h"
 #include "mode.h"
 #include "radio.h"
 #include "spectrum.h"
@@ -16,39 +19,35 @@
 #include "stream.h"
 
 #define API_PREFIX "/api/v1/"
+#define CAPTURES_PREFIX "captures/"
 #define BODY_MAX_BYTES 4096
-
-enum route_state { ROUTE_READY, ROUTE_LATER };
 
 struct route {
 	const char *method;
 	const char *path;
-	bool prefix;
-	enum route_state state;
 	cJSON *(*build)(void);
 	cJSON *(*update)(const cJSON *request, struct api_error *error);
 	// HTTP status of a successful update; 0 means 200
 	int accepted_status;
 };
 
-// a path with prefix set matches itself and anything below it
+// paths under captures/ carry an ID and are routed by handle_capture
 static const struct route routes[] = {
-	{"GET", "status", false, ROUTE_READY, status_build, NULL, 0},
-	{"GET", "profiles", false, ROUTE_READY, profiles_build, NULL, 0},
-	{"PUT", "radio", false, ROUTE_READY, NULL, radio_update, 0},
-	{"POST", "mode", false, ROUTE_READY, NULL, mode_request, 202},
-	{"PUT", "mode/parameters", false, ROUTE_READY, NULL, stream_parameters_update, 0},
-	{"PUT", "stream", false, ROUTE_READY, NULL, stream_update, 0},
-	{"PUT", "spectrum", false, ROUTE_READY, NULL, spectrum_update, 0},
-	{"POST", "captures", false, ROUTE_LATER, NULL, NULL, 0},
-	{"GET", "captures/", true, ROUTE_LATER, NULL, NULL, 0},
-	{"DELETE", "captures/", true, ROUTE_LATER, NULL, NULL, 0},
+	{"GET", "status", status_build, NULL, 0},
+	{"GET", "profiles", profiles_build, NULL, 0},
+	{"PUT", "radio", NULL, radio_update, 0},
+	{"POST", "mode", NULL, mode_request, 202},
+	{"PUT", "mode/parameters", NULL, stream_parameters_update, 0},
+	{"PUT", "stream", NULL, stream_update, 0},
+	{"PUT", "spectrum", NULL, spectrum_update, 0},
+	{"POST", "captures", NULL, capture_create, 201},
 };
 
 static const char *status_text(int status)
 {
 	switch (status) {
 	case 200: return "OK";
+	case 201: return "Created";
 	case 202: return "Accepted";
 	case 400: return "Bad Request";
 	case 404: return "Not Found";
@@ -141,11 +140,54 @@ static int handle_update(struct mg_connection *connection, const struct mg_reque
 	return send_json(connection, route->accepted_status ? route->accepted_status : 200, reply);
 }
 
-static bool route_matches_path(const struct route *route, const char *path)
+/* Send the metadata download of a finished recording */
+static int send_metadata(struct mg_connection *connection, unsigned id)
 {
-	if (route->prefix)
-		return strncmp(path, route->path, strlen(route->path)) == 0 && path[strlen(route->path)] != '\0';
-	return strcmp(path, route->path) == 0;
+	struct api_error error = {0};
+	char file_name[128];
+	char *text = capture_metadata(id, file_name, sizeof(file_name), &error);
+
+	if (!text)
+		return send_api_error(connection, &error);
+	mg_printf(connection,
+		  "HTTP/1.1 200 OK\r\n"
+		  "Content-Type: application/json\r\n"
+		  "Content-Length: %zu\r\n"
+		  "Content-Disposition: attachment; filename=\"%s.sigmf-meta\"\r\n"
+		  "Cache-Control: no-store\r\n"
+		  "Connection: close\r\n\r\n",
+		  strlen(text), file_name);
+	mg_write(connection, text, strlen(text));
+	free(text);
+	return 200;
+}
+
+/* Route captures/{id}, captures/{id}/data and captures/{id}/meta */
+static int handle_capture(struct mg_connection *connection, const char *method, const char *path)
+{
+	struct api_error error = {0};
+	bool get = strcmp(method, "GET") == 0;
+	unsigned long id;
+	char *rest;
+	cJSON *reply;
+
+	id = strtoul(path, &rest, 10);
+	if (rest == path || !isdigit((unsigned char)path[0]) || id == 0 || id > UINT32_MAX ||
+	    (*rest && strcmp(rest, "/data") != 0 && strcmp(rest, "/meta") != 0))
+		return api_send_error(connection, 404, "not_found", "no such endpoint");
+	if (!get && (*rest || strcmp(method, "DELETE") != 0))
+		return api_send_error(connection, 405, "method_not_allowed", "the endpoint does not support this method");
+	if (strcmp(rest, "/data") == 0) {
+		if (capture_send_data(connection, (unsigned)id, &error))
+			return 200;
+		return send_api_error(connection, &error);
+	}
+	if (strcmp(rest, "/meta") == 0)
+		return send_metadata(connection, (unsigned)id);
+	reply = get ? capture_get((unsigned)id, &error) : capture_stop((unsigned)id, &error);
+	if (!reply)
+		return send_api_error(connection, &error);
+	return send_json(connection, 200, reply);
 }
 
 static int handle_api(struct mg_connection *connection, void *unused)
@@ -158,17 +200,17 @@ static int handle_api(struct mg_connection *connection, void *unused)
 	if (strncmp(path, API_PREFIX, strlen(API_PREFIX)) != 0)
 		return api_send_error(connection, 404, "not_found", "no such endpoint");
 	path += strlen(API_PREFIX);
+	if (strncmp(path, CAPTURES_PREFIX, strlen(CAPTURES_PREFIX)) == 0)
+		return handle_capture(connection, request->request_method, path + strlen(CAPTURES_PREFIX));
 
 	for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
 		const struct route *route = &routes[i];
 
-		if (!route_matches_path(route, path))
+		if (strcmp(path, route->path) != 0)
 			continue;
 		path_known = true;
 		if (strcmp(request->request_method, route->method) != 0)
 			continue;
-		if (route->state == ROUTE_LATER)
-			return api_send_error(connection, 501, "not_implemented", "this endpoint is not implemented yet");
 		if (route->update)
 			return handle_update(connection, request, route);
 		cJSON *body = route->build();

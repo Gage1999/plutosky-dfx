@@ -3,11 +3,13 @@
  * Imitates a board booted with the static design named in the DFX manifest and no module loaded;
  * a loaded spectrum-v1 produces a synthetic spectrum, any other module behaves as null-v1
  * The static spectrum is always present and produces the same synthetic spectrum
+ * The capture path fills its ring in real time with the counting pattern of the board's loopback test
  * Faults can be injected through the environment
  */
 #include "hw.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,8 +32,12 @@
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
 #define REJECT_BANDWIDTH_VARIABLE "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
 // a comma-separated list of <fault>:<n>: the nth call of that kind since the service started fails
-// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start, spectrum_test
+// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start, spectrum_test,
+// capture_alloc (a ring the pool cannot supply), and per capture block the DMA starts: capture_gap
+// (no block for a while before it) and capture_memory (memory too slow in its middle)
 #define FAULTS_VARIABLE "PLUTOSKY_FAKE_FAULTS"
+// bytes per capture block the fake allocates in place of the size asked for, so a test fills its ring quickly
+#define CAPTURE_BLOCK_BYTES_VARIABLE "PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES"
 // milliseconds a module load takes
 #define LOAD_MS_VARIABLE "PLUTOSKY_FAKE_LOAD_MS"
 // a 40-digit commit the fake reports as its booted static design, in place of the manifest's
@@ -117,6 +123,33 @@ static struct {
 #define SPEC_DRAIN_CYCLES 21u
 // cycles the engine spends sending a row after its last block, beyond the N it needs
 #define SPEC_EMIT_EXTRA_CYCLES 3u
+
+// the board's loopback count: twice the prime 2^19 - 1, I in the low 12 bits and Q in the next 12
+#define CAPTURE_PATTERN_PERIOD 1048574u
+#define CAPTURE_SAMPLE_MASK 0xFFFu
+// samples an injected capture fault refuses
+#define CAPTURE_FAULT_SAMPLES 4096u
+
+// the capture path: blocks move from queued to filling to done, and back to queued when released
+static struct {
+	pthread_mutex_t lock;
+	bool open, running;
+	unsigned block_count;
+	uint32_t block_bytes;
+	int16_t *blocks[HW_CAPTURE_BLOCKS_MAX];
+	uint32_t bytes_used[HW_CAPTURE_BLOCKS_MAX];
+	unsigned queued[HW_CAPTURE_BLOCKS_MAX], queued_first, queued_count;
+	unsigned done[HW_CAPTURE_BLOCKS_MAX], done_first, done_count;
+	// the block being filled, or -1, and the samples in it
+	int filling;
+	uint64_t filled;
+	int64_t sample_rate_sps;
+	uint64_t started_ns, offered;
+	// samples an injected fault still refuses, whether memory is the cause, and a memory fault due in this block
+	uint64_t refusing;
+	bool refusing_memory, memory_fault_due;
+	struct hw_capture_counters window;
+} capture = {.lock = PTHREAD_MUTEX_INITIALIZER, .filling = -1};
 
 // how far the peak of noise stands above its average: 256 log2 of the harmonic number of the block count
 // indexed by log2 of the FFTs per row, rounded down
@@ -337,6 +370,7 @@ int hw_open(const struct hw_options *options)
 
 void hw_close(void)
 {
+	hw_capture_close_ring();
 }
 
 int hw_read_kernel_release(char *text, unsigned size)
@@ -747,5 +781,260 @@ int hw_spectrum_read_counters(struct hw_counters *counters)
 	counters->output_frames = static_spectrum.frames_out;
 	counters->dropped_frames = static_spectrum.frames_dropped;
 	counters->samples_used = (static_spectrum.frames_out * static_spectrum.avg_count) << static_spectrum.fft_log2;
+	return 0;
+}
+
+bool hw_capture_available(void)
+{
+	return true;
+}
+
+int hw_capture_open_ring(unsigned block_count, uint32_t block_bytes, struct hw_capture_ring *ring)
+{
+	const char *override = getenv(CAPTURE_BLOCK_BYTES_VARIABLE);
+	int result = 0;
+
+	if (override)
+		block_bytes = (uint32_t)strtoul(override, NULL, 10);
+	block_bytes -= block_bytes % (2 * HW_CAPTURE_BYTES_PER_SAMPLE);
+	if (block_count == 0 || block_count > HW_CAPTURE_BLOCKS_MAX || block_bytes == 0)
+		return -EINVAL;
+	pthread_mutex_lock(&capture.lock);
+	if (capture.open) {
+		result = -EBUSY;
+	} else if (fault("capture_alloc")) {
+		result = -ENOMEM;
+	} else {
+		capture.block_count = block_count;
+		capture.block_bytes = block_bytes;
+		for (unsigned i = 0; i < block_count && result == 0; i++) {
+			capture.blocks[i] = malloc(block_bytes);
+			if (!capture.blocks[i])
+				result = -ENOMEM;
+		}
+		for (unsigned i = 0; i < block_count && result != 0; i++) {
+			free(capture.blocks[i]);
+			capture.blocks[i] = NULL;
+		}
+		capture.open = result == 0;
+	}
+	pthread_mutex_unlock(&capture.lock);
+	if (result != 0)
+		return result;
+	memset(ring, 0, sizeof(*ring));
+	ring->block_count = block_count;
+	ring->block_bytes = block_bytes;
+	for (unsigned i = 0; i < block_count; i++)
+		ring->blocks[i] = (const uint8_t *)capture.blocks[i];
+	return 0;
+}
+
+void hw_capture_close_ring(void)
+{
+	pthread_mutex_lock(&capture.lock);
+	for (unsigned i = 0; i < HW_CAPTURE_BLOCKS_MAX; i++) {
+		free(capture.blocks[i]);
+		capture.blocks[i] = NULL;
+	}
+	capture.open = false;
+	capture.running = false;
+	pthread_mutex_unlock(&capture.lock);
+}
+
+static void capture_push(unsigned *queue, unsigned first, unsigned *count, unsigned block)
+{
+	queue[(first + *count) % HW_CAPTURE_BLOCKS_MAX] = block;
+	(*count)++;
+}
+
+static unsigned capture_pop(unsigned *queue, unsigned *first, unsigned *count)
+{
+	unsigned block = queue[*first];
+
+	*first = (*first + 1) % HW_CAPTURE_BLOCKS_MAX;
+	(*count)--;
+	return block;
+}
+
+/* Count samples the DMA could not take; before its first sample they are only the DMA waiting to begin */
+static void capture_refuse(uint64_t samples, bool memory)
+{
+	capture.offered += samples;
+	if (!capture.window.started)
+		return;
+	if (!capture.window.gap_seen) {
+		capture.window.gap_seen = true;
+		capture.window.gap_at = capture.window.accepted;
+		capture.window.gap_memory = memory;
+	}
+	if (memory)
+		capture.window.refused_memory += samples;
+	else
+		capture.window.refused_no_block += samples;
+}
+
+/* Write the count into the block being filled; the source counts every sample it offers, taken or not */
+static void capture_write(uint64_t samples)
+{
+	int16_t *at = capture.blocks[capture.filling] + 2 * capture.filled;
+
+	for (uint64_t i = 0; i < samples; i++) {
+		uint32_t value = (uint32_t)((capture.offered + i) % CAPTURE_PATTERN_PERIOD);
+
+		// the ADC's 12 bits arrive sign-extended to 16
+		at[2 * i] = (int16_t)((int32_t)((value & CAPTURE_SAMPLE_MASK) << 20) >> 20);
+		at[2 * i + 1] = (int16_t)((int32_t)((value >> 12 & CAPTURE_SAMPLE_MASK) << 20) >> 20);
+	}
+	capture.offered += samples;
+	capture.filled += samples;
+	capture.window.accepted += samples;
+	capture.window.started = true;
+}
+
+/* Run the imitated DMA up to the present: fill queued blocks at the sample rate, refuse when it has none */
+static void capture_advance(void)
+{
+	uint64_t block_samples = capture.block_bytes / HW_CAPTURE_BYTES_PER_SAMPLE;
+	uint64_t target;
+
+	if (!capture.running)
+		return;
+	target = (now_ns() - capture.started_ns) / 1000u * (uint64_t)capture.sample_rate_sps / 1000000u;
+	while (capture.offered < target) {
+		uint64_t samples = target - capture.offered;
+
+		if (capture.refusing) {
+			samples = samples < capture.refusing ? samples : capture.refusing;
+			capture.refusing -= samples;
+			capture_refuse(samples, capture.refusing_memory);
+			continue;
+		}
+		if (capture.filling < 0) {
+			if (capture.queued_count == 0) {
+				capture_refuse(samples, false);
+				break;
+			}
+			capture.filling = (int)capture_pop(capture.queued, &capture.queued_first, &capture.queued_count);
+			capture.filled = 0;
+			capture.memory_fault_due = fault("capture_memory");
+			if (fault("capture_gap")) {
+				capture.refusing = CAPTURE_FAULT_SAMPLES;
+				capture.refusing_memory = false;
+				continue;
+			}
+		}
+		if (capture.memory_fault_due && capture.filled >= block_samples / 2) {
+			capture.memory_fault_due = false;
+			capture.refusing = CAPTURE_FAULT_SAMPLES;
+			capture.refusing_memory = true;
+			continue;
+		}
+		if (capture.memory_fault_due && samples > block_samples / 2 - capture.filled)
+			samples = block_samples / 2 - capture.filled;
+		if (samples > block_samples - capture.filled)
+			samples = block_samples - capture.filled;
+		capture_write(samples);
+		if (capture.filled == block_samples) {
+			capture.bytes_used[capture.filling] = capture.block_bytes;
+			capture_push(capture.done, capture.done_first, &capture.done_count, (unsigned)capture.filling);
+			capture.filling = -1;
+		}
+	}
+}
+
+int hw_capture_start(void)
+{
+	int result = 0;
+
+	pthread_mutex_lock(&capture.lock);
+	if (!capture.open) {
+		result = -ENODEV;
+	} else if (capture.running) {
+		result = -EBUSY;
+	} else {
+		capture.queued_first = capture.queued_count = 0;
+		capture.done_first = capture.done_count = 0;
+		for (unsigned i = 0; i < capture.block_count; i++)
+			capture_push(capture.queued, capture.queued_first, &capture.queued_count, i);
+		capture.filling = -1;
+		capture.filled = capture.offered = capture.refusing = 0;
+		capture.memory_fault_due = false;
+		memset(&capture.window, 0, sizeof(capture.window));
+		capture.sample_rate_sps = fake.radio.sample_rate_sps;
+		capture.started_ns = now_ns();
+		capture.running = true;
+	}
+	pthread_mutex_unlock(&capture.lock);
+	return result;
+}
+
+int hw_capture_stop(void)
+{
+	pthread_mutex_lock(&capture.lock);
+	if (capture.running) {
+		capture_advance();
+		capture.running = false;
+		// a stopped DMA hands back the block it was filling and every queued one, all empty
+		if (capture.filling >= 0) {
+			capture.bytes_used[capture.filling] = 0;
+			capture_push(capture.done, capture.done_first, &capture.done_count, (unsigned)capture.filling);
+			capture.filling = -1;
+		}
+		while (capture.queued_count) {
+			unsigned block = capture_pop(capture.queued, &capture.queued_first, &capture.queued_count);
+
+			capture.bytes_used[block] = 0;
+			capture_push(capture.done, capture.done_first, &capture.done_count, block);
+		}
+	}
+	pthread_mutex_unlock(&capture.lock);
+	return 0;
+}
+
+int hw_capture_next_block(unsigned timeout_ms, unsigned *index, uint32_t *bytes)
+{
+	uint64_t deadline = now_ns() + (uint64_t)timeout_ms * 1000000u;
+
+	for (;;) {
+		pthread_mutex_lock(&capture.lock);
+		if (!capture.open) {
+			pthread_mutex_unlock(&capture.lock);
+			return -ENODEV;
+		}
+		capture_advance();
+		if (capture.done_count) {
+			*index = capture_pop(capture.done, &capture.done_first, &capture.done_count);
+			*bytes = capture.bytes_used[*index];
+			pthread_mutex_unlock(&capture.lock);
+			return 1;
+		}
+		pthread_mutex_unlock(&capture.lock);
+		if (now_ns() >= deadline)
+			return 0;
+		sleep_ms(1);
+	}
+}
+
+int hw_capture_release_block(unsigned index)
+{
+	int result = 0;
+
+	pthread_mutex_lock(&capture.lock);
+	if (!capture.open || index >= capture.block_count) {
+		result = -EINVAL;
+	} else {
+		capture_advance();
+		capture_push(capture.queued, capture.queued_first, &capture.queued_count, index);
+	}
+	pthread_mutex_unlock(&capture.lock);
+	return result;
+}
+
+int hw_capture_read_counters(struct hw_capture_counters *counters)
+{
+	pthread_mutex_lock(&capture.lock);
+	capture_advance();
+	*counters = capture.window;
+	pthread_mutex_unlock(&capture.lock);
 	return 0;
 }

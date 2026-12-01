@@ -11,6 +11,8 @@ spectrum-v1 and back where that profile is installed; they end with
 null-v1 loaded and its stream running with default parameters.
 The static spectrum checks stop, start and reconfigure the always-on spectrum
 and end with it running with default parameters.
+The capture checks make several short recordings; against the mock they also
+check every sample against the counting pattern the mock records.
 With --spawn the script starts the binary on a free local port, tests it and
 stops it, then starts it again once per injected fault to test refusal and
 rollback, which only the fake hardware layer can provoke. Prints pass or fail
@@ -19,10 +21,12 @@ Exit status: 0 all checks passed, 1 a check failed, 2 the service was not reacha
 """
 
 import argparse
+import array
 import base64
 import json
 import contextlib
 import os
+import re
 import shutil
 import socket
 import struct
@@ -60,11 +64,28 @@ COUNTERS = [
     "ws_frames_dropped",
 ]
 RADIO_NUMBERS = ["center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz", "gain_db"]
-# endpoints of later steps: move each to its own checks when it is implemented
-NOT_YET = [
-    ("POST", "/api/v1/captures"), ("GET", "/api/v1/captures/1"),
-    ("DELETE", "/api/v1/captures/1"),
-]
+
+CAPTURE_STATES = {"armed", "recording", "draining", "done"}
+CAPTURE_END_REASONS = {"stopped", "limit", "buffer_full", "samples_lost", "client_closed", "not_downloaded", "fault"}
+CAPTURE_LOSS_CAUSES = {"ring_exhausted", "refill_late", "memory_slow"}
+CAPTURE_NUMBERS = ["capture_id", "center_frequency_hz", "sample_rate_sps", "max_samples", "samples", "sent_bytes",
+                   "ring_bytes", "ring_used_bytes", "ring_setup_ms", "lost_samples"]
+CAPTURE_BYTES_PER_SAMPLE = 4
+# the service's wait for a download to begin
+CAPTURE_ARMED_SECONDS = 10
+# sending a full 512 MiB ring over the board's USB link takes about 21 s
+CAPTURE_DONE_TIMEOUT = 40
+CAPTURE_CLIENT_TIME = "2026-12-01T05:00:00.250Z"
+# with --spawn the mock's ring is 64 blocks of 256 KiB, which a test fills in about a second
+FAKE_CAPTURE_VARIABLE = "PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES"
+FAKE_CAPTURE_BLOCK_BYTES = 262144
+FAKE_CAPTURE_BLOCK_SAMPLES = FAKE_CAPTURE_BLOCK_BYTES // CAPTURE_BYTES_PER_SAMPLE
+# the sample rate the mock records at in these checks: 16 MB/s, quick to check
+FAKE_CAPTURE_RATE_SPS = 4000000
+# samples an injected capture fault refuses in the mock
+FAKE_CAPTURE_FAULT_SAMPLES = 4096
+# the board's loopback count, which the mock records: I in the low 12 bits, Q in the next 12
+PATTERN_PERIOD = 1048574
 
 WS_HEADER = struct.Struct("<BBBBHHIIQIB3x")
 WS_FLAG_CLIENT_DROPPED = 1
@@ -356,6 +377,9 @@ def check_status(checker, base, require_module):
                   and (spectrum.get("error") is None or isinstance(spectrum.get("error"), str))
                   and all(is_int(spectrum.get("counters", {}).get(name)) and spectrum["counters"][name] >= 0
                           for name in SPECTRUM_COUNTERS), f"got {spectrum}")
+    checker.check("status: capture is null before the first recording, else a capture object",
+                  "capture" in body and (body["capture"] is None or not capture_problems(body["capture"])),
+                  f"got {body.get('capture')}")
     checker.check("status: every counter present and not negative (SVC-08)",
                   all(is_int(counters.get(name)) and counters[name] >= 0 for name in COUNTERS),
                   f"got {sorted(counters)}")
@@ -1375,8 +1399,6 @@ def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
     check_error(checker, base, "GET", "/api/v2/status", 404, "not_found")
     check_error(checker, base, "POST", "/api/v1/status", 405, "method_not_allowed")
     check_error(checker, base, "DELETE", "/api/v1/profiles", 405, "method_not_allowed")
-    for method, path in NOT_YET:
-        check_error(checker, base, method, path, 501, "not_implemented")
     if expect_ui:
         check_static_files(checker, base)
     if status_body and status_body.get("module"):
@@ -1385,7 +1407,433 @@ def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
         check_static_spectrum(checker, base, fake_faults)
     else:
         checker.skip("mode checks", "no module is answering")
+    if status_body:
+        check_capture_errors(checker, base, status_body)
+        check_captures(checker, base, status_body, fake_faults)
     return checker.failures
+
+_pattern = []
+
+
+def pattern_bytes():
+    """Two periods of the loopback count as ci16_le samples, so a period-long slice fits at any start."""
+    if not _pattern:
+        values = array.array("h")
+        for count in range(PATTERN_PERIOD):
+            i, q = count & 0xFFF, count >> 12 & 0xFFF
+            values.append(i - 4096 if i & 0x800 else i)
+            values.append(q - 4096 if q & 0x800 else q)
+        if sys.byteorder != "little":
+            values.byteswap()
+        _pattern.append(values.tobytes() * 2)
+    return _pattern[0]
+
+
+def pattern_start(data):
+    """The count the first sample holds, read from its 12-bit I and Q."""
+    i, q = struct.unpack_from("<hh", data)
+    return (q & 0xFFF) << 12 | (i & 0xFFF)
+
+
+def pattern_mismatch(data):
+    """Index of the first sample that breaks the count, or None when every sample follows it."""
+    if len(data) < CAPTURE_BYTES_PER_SAMPLE:
+        return None
+    start = pattern_start(data)
+    if start >= PATTERN_PERIOD:
+        return 0
+    ring, period, position, offset = pattern_bytes(), PATTERN_PERIOD * CAPTURE_BYTES_PER_SAMPLE, 0, start * 4
+    while position < len(data):
+        length = min(len(data) - position, period)
+        if data[position:position + length] != ring[offset:offset + length]:
+            for step in range(0, length, CAPTURE_BYTES_PER_SAMPLE):
+                if data[position + step:position + step + 4] != ring[offset + step:offset + step + 4]:
+                    return (position + step) // CAPTURE_BYTES_PER_SAMPLE
+        position += length
+        offset = (offset + length) % period
+    return None
+
+
+def capture_problems(capture):
+    """What is wrong with a capture object's fields and types, as a list of text."""
+    if not isinstance(capture, dict):
+        return [f"not an object: {capture!r}"]
+    problems = [name for name in CAPTURE_NUMBERS if not is_int(capture.get(name)) or capture[name] < 0]
+    if capture.get("state") not in CAPTURE_STATES:
+        problems.append(f"state {capture.get('state')}")
+    if not isinstance(capture.get("file_name"), str) or not re.fullmatch(r"plutosky-[0-9A-Za-z.\-]+", capture["file_name"]):
+        problems.append(f"file_name {capture.get('file_name')}")
+    for name, suffix in (("data_url", "data"), ("meta_url", "meta")):
+        if capture.get(name) != f"/api/v1/captures/{capture.get('capture_id')}/{suffix}":
+            problems.append(f"{name} {capture.get(name)}")
+    if capture.get("loss_cause") is not None and capture["loss_cause"] not in CAPTURE_LOSS_CAUSES:
+        problems.append(f"loss_cause {capture['loss_cause']}")
+    if not isinstance(capture.get("ended_early"), bool):
+        problems.append("ended_early")
+    reason = capture.get("end_reason")
+    if (capture.get("state") == "done") != (reason in CAPTURE_END_REASONS) or (reason is not None and reason not in CAPTURE_END_REASONS):
+        problems.append(f"end_reason {reason} in state {capture.get('state')}")
+    return problems
+
+
+def post_capture(base, body):
+    """POST /api/v1/captures; returns (status, capture object or error body)."""
+    status, _, payload = request(base, "POST", "/api/v1/captures", body)
+    reply = parse(payload)
+    if status == 201 and isinstance(reply, dict):
+        return status, reply.get("capture")
+    return status, reply
+
+
+def get_capture(base, capture_id):
+    status, _, payload = request(base, "GET", f"/api/v1/captures/{capture_id}")
+    reply = parse(payload)
+    return reply.get("capture") if status == 200 and isinstance(reply, dict) else None
+
+
+def wait_capture(base, capture_id, states, timeout):
+    """Poll a capture until its state is one of states; returns the object, or the last one read on timeout."""
+    deadline = time.monotonic() + timeout
+    capture = None
+    while time.monotonic() < deadline:
+        capture = get_capture(base, capture_id)
+        if capture and capture.get("state") in states:
+            return capture
+        time.sleep(0.1)
+    return capture
+
+
+def error_code(reply):
+    return reply.get("error", {}).get("code") if isinstance(reply, dict) else None
+
+
+class Download:
+    """A capture's data download, read in pieces; an HTTP error is kept as its status and error body."""
+
+    def __init__(self, base, capture_id):
+        self.data = bytearray()
+        self.ended = False
+        self.reply = None
+        self.body = None
+        try:
+            self.reply = urllib.request.urlopen(f"{base}/api/v1/captures/{capture_id}/data", timeout=REQUEST_TIMEOUT)
+            self.status, self.headers = self.reply.status, self.reply.headers
+        except urllib.error.HTTPError as error:
+            self.status, self.headers, self.body = error.code, error.headers, parse(error.read())
+
+    def read(self, seconds=None, limit=None):
+        """Read until the download ends, seconds pass or limit bytes are held; True once it has ended."""
+        deadline = time.monotonic() + (seconds if seconds is not None else CAPTURE_DONE_TIMEOUT)
+        while self.reply and not self.ended and time.monotonic() < deadline and (limit is None or len(self.data) < limit):
+            try:
+                chunk = self.reply.read(65536)
+            except (OSError, ValueError):
+                break
+            if not chunk:
+                self.ended = True
+            self.data += chunk
+        return self.ended
+
+    def close(self):
+        if self.reply:
+            self.reply.close()
+
+
+def collect_capture_events(client, capture_id, until_state, timeout):
+    """States of the capture events for one capture, in arrival order, until one reaches until_state."""
+    states, deadline = [], time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        event = client.next_event("capture", deadline - time.monotonic())
+        if event is None:
+            break
+        capture = event.get("capture") or {}
+        if capture.get("capture_id") == capture_id:
+            states.append(capture.get("state"))
+            if capture.get("state") == until_state:
+                break
+    return states
+
+
+def check_capture_rejects(checker, base, name, body, code, field, raw=None):
+    status, _, payload = request(base, "POST", "/api/v1/captures", body, raw)
+    reply = parse(payload) or {}
+    error = reply.get("error", {}) if isinstance(reply, dict) else {}
+    checker.check(f"capture: {name} gives 400 {code}",
+                  status == 400 and error.get("code") == code and (field is None or error.get("field") == field),
+                  f"got {status} {payload[:160]!r}")
+
+
+def check_capture_errors(checker, base, status_body):
+    check_error(checker, base, "GET", "/api/v1/captures/abc", 404, "not_found")
+    check_error(checker, base, "GET", "/api/v1/captures/0", 404, "not_found")
+    check_error(checker, base, "GET", "/api/v1/captures/1/other", 404, "not_found")
+    check_error(checker, base, "POST", "/api/v1/captures/1", 405, "method_not_allowed")
+    check_error(checker, base, "DELETE", "/api/v1/captures/1/data", 405, "method_not_allowed")
+    check_error(checker, base, "PUT", "/api/v1/captures", 405, "method_not_allowed")
+    latest = status_body.get("capture")
+    unknown = (latest or {}).get("capture_id", 0) + 1000
+    check_error(checker, base, "GET", f"/api/v1/captures/{unknown}", 404, "not_found")
+    check_error(checker, base, "GET", f"/api/v1/captures/{unknown}/data", 404, "not_found")
+    if not status_body.get("capabilities", {}).get("captures"):
+        checker.skip("capture request checks", "the board cannot record")
+        return
+    check_capture_rejects(checker, base, "an unknown field", {"length": 5}, "unknown_field", "length")
+    check_capture_rejects(checker, base, "a client_time that is not UTC ISO 8601", {"client_time": "yesterday"},
+                          "invalid_value", "client_time")
+    check_capture_rejects(checker, base, "a client_time on a day that does not exist",
+                          {"client_time": "2026-02-30T00:00:00Z"}, "invalid_value", "client_time")
+    check_capture_rejects(checker, base, "a negative max_samples", {"max_samples": -1}, "out_of_range", "max_samples")
+    check_capture_rejects(checker, base, "a fractional max_samples", {"max_samples": 1.5}, "invalid_value", "max_samples")
+    check_capture_rejects(checker, base, "a description of 201 characters", {"description": "x" * 201},
+                          "invalid_value", "description")
+    check_capture_rejects(checker, base, "a description with a line break", {"description": "a\nb"},
+                          "invalid_value", "description")
+    check_capture_rejects(checker, base, "a body that is not JSON", None, "invalid_json", None, raw=b"record")
+
+
+def check_stopped_recording(checker, base, client, synthetic, radio):
+    """One recording from POST to metadata, stopped with DELETE while its download runs."""
+    status, capture = post_capture(base, {"client_time": CAPTURE_CLIENT_TIME, "description": "contract test"})
+    if not checker.check("capture: POST gives 201 with an armed capture", status == 201 and isinstance(capture, dict)
+                         and capture.get("state") == "armed" and not capture_problems(capture),
+                         f"got {status} {capture}"):
+        return
+    capture_id = capture["capture_id"]
+    checker.check("capture: a new capture has nothing captured, sent or lost and a whole ring",
+                  capture["samples"] == 0 and capture["sent_bytes"] == 0 and capture["lost_samples"] == 0
+                  and capture["loss_cause"] is None and capture["end_reason"] is None and capture["ring_bytes"] > 0
+                  and capture["max_samples"] == 0, f"got {capture}")
+    checker.check("capture: the file name carries the laptop time, frequency and rate",
+                  re.fullmatch(r"plutosky-20261201T050000Z-[0-9.]+MHz-[0-9.]+Msps", capture["file_name"]) is not None
+                  and capture["center_frequency_hz"] == radio["center_frequency_hz"]
+                  and capture["sample_rate_sps"] == radio["sample_rate_sps"], f"got {capture}")
+    checker.check("capture: the armed capture's event arrives", "armed" in collect_capture_events(client, capture_id, "armed", EVENT_TIMEOUT))
+    status, reply = post_capture(base, {})
+    checker.check("capture: a second POST while one is armed gives 409 busy", status == 409 and error_code(reply) == "busy",
+                  f"got {status} {reply}")
+    status, reply = put_radio(base, {"gain_mode": radio["gain_mode"]})
+    checker.check("capture: a radio change while armed gives 409 wrong_state (L3)",
+                  status == 409 and error_code(reply) == "wrong_state", f"got {status} {reply}")
+    check_error(checker, base, "GET", f"/api/v1/captures/{capture_id}/meta", 409, "wrong_state")
+
+    download = Download(base, capture_id)
+    checker.check("capture: the data download starts with 200, octet-stream and the file name",
+                  download.status == 200 and download.headers.get("Content-Type") == "application/octet-stream"
+                  and f'filename="{capture["file_name"]}.sigmf-data"' in (download.headers.get("Content-Disposition") or ""),
+                  f"got {download.status} {dict(download.headers or {})}")
+    second = Download(base, capture_id)
+    checker.check("capture: a second download of the same capture gives 409 busy",
+                  second.status == 409 and error_code(second.body) == "busy", f"got {second.status} {second.body}")
+    second.close()
+    download.read(seconds=1.5)
+    running = get_capture(base, capture_id) or {}
+    checker.check("capture: while its download runs the capture is recording and counts samples",
+                  running.get("state") == "recording" and running.get("samples", 0) > 0
+                  and not capture_problems(running), f"got {running}")
+    status_reply = get_status(base) or {}
+    checker.check("status: the capture object is the recording one",
+                  (status_reply.get("capture") or {}).get("capture_id") == capture_id
+                  and status_reply["capture"].get("state") == "recording", f"got {status_reply.get('capture')}")
+    status, _, payload = request(base, "DELETE", f"/api/v1/captures/{capture_id}")
+    checker.check("capture: DELETE gives 200 with the capture", status == 200
+                  and (parse(payload) or {}).get("capture", {}).get("capture_id") == capture_id, f"got {status}")
+    ended = download.read()
+    download.close()
+    final = wait_capture(base, capture_id, {"done"}, CAPTURE_DONE_TIMEOUT) or {}
+    data = bytes(download.data)
+    checker.check("capture: the stopped download ends and the capture is done, stopped, not early",
+                  ended and final.get("state") == "done" and final.get("end_reason") == "stopped"
+                  and final.get("ended_early") is False and not capture_problems(final), f"ended {ended}, got {final}")
+    checker.check("capture: the file holds every captured sample, all sent, none lost",
+                  len(data) > 0 and len(data) == final.get("samples", -1) * CAPTURE_BYTES_PER_SAMPLE
+                  and final.get("sent_bytes") == len(data) and final.get("lost_samples") == 0
+                  and final.get("loss_cause") is None and final.get("ring_used_bytes") == 0,
+                  f"{len(data)} bytes, got {final}")
+    if synthetic:
+        mismatch = pattern_mismatch(data)
+        checker.check("capture: every sample follows the count from 0 (mock)",
+                      mismatch is None and pattern_start(data) == 0, f"first wrong sample {mismatch}")
+    states = collect_capture_events(client, capture_id, "done", EVENT_TIMEOUT)
+    checker.check("capture: events follow the states: recording, draining, done", states == ["recording", "draining", "done"],
+                  f"got {states}")
+
+    status, content_type, payload = request(base, "GET", f"/api/v1/captures/{capture_id}/meta")
+    meta = parse(payload) or {}
+    meta_global = meta.get("global", {})
+    segments = meta.get("captures", [])
+    checker.check("capture: the metadata download is SigMF JSON",
+                  status == 200 and content_type.startswith("application/json")
+                  and meta_global.get("core:datatype") == "ci16_le" and meta_global.get("core:version") == "1.0.0"
+                  and meta_global.get("core:num_channels") == 1 and isinstance(segments, list) and len(segments) == 1
+                  and isinstance(meta.get("annotations"), list), f"got {status} {payload[:200]!r}")
+    checker.check("capture: the metadata names the rate, frequency, samples and how the recording ended",
+                  meta_global.get("core:sample_rate") == final.get("sample_rate_sps")
+                  and segments and segments[0].get("core:frequency") == final.get("center_frequency_hz")
+                  and segments[0].get("core:sample_start") == 0
+                  and meta_global.get("plutosky:samples") == len(data) // CAPTURE_BYTES_PER_SAMPLE
+                  and meta_global.get("plutosky:end_reason") == "stopped" and meta_global.get("plutosky:ended_early") is False
+                  and meta_global.get("plutosky:lost_samples") == 0 and meta_global.get("plutosky:loss_cause") is None
+                  and meta_global.get("core:description") == "contract test"
+                  and meta_global.get("plutosky:full_scale") == 2048, f"got {meta_global}")
+    datetime = segments[0].get("core:datetime", "") if segments else ""
+    checker.check("capture: the recording's date is the laptop's time plus the wait for the download",
+                  re.fullmatch(r"2026-12-01T05:00:[0-9]{2}\.[0-9]{3}Z", datetime) is not None
+                  and datetime >= CAPTURE_CLIENT_TIME, f"got {datetime!r}")
+    with urllib.request.urlopen(f"{base}/api/v1/captures/{capture_id}/meta", timeout=REQUEST_TIMEOUT) as reply:
+        disposition = reply.headers.get("Content-Disposition") or ""
+    checker.check("capture: the metadata download carries the file name",
+                  f'filename="{capture["file_name"]}.sigmf-meta"' in disposition, f"got {disposition!r}")
+    status, _ = put_radio(base, {"gain_mode": radio["gain_mode"]})
+    checker.check("capture: the radio can change again once the recording is done", status == 200, f"got {status}")
+
+
+def check_limited_recording(checker, base, synthetic):
+    status, capture = post_capture(base, {"max_samples": 1000003})
+    if not checker.check("capture: POST with max_samples gives 201", status == 201 and isinstance(capture, dict),
+                         f"got {status} {capture}"):
+        return
+    download = Download(base, capture["capture_id"])
+    ended = download.read()
+    download.close()
+    final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_DONE_TIMEOUT) or {}
+    checker.check("capture: a recording with max_samples ends at exactly that sample, as limit",
+                  ended and len(download.data) == 1000003 * CAPTURE_BYTES_PER_SAMPLE
+                  and final.get("end_reason") == "limit" and final.get("ended_early") is False
+                  and final.get("samples") == 1000003 and capture["file_name"] == f"plutosky-capture-{capture['capture_id']}",
+                  f"{len(download.data)} bytes, got {final}")
+    if synthetic:
+        mismatch = pattern_mismatch(bytes(download.data))
+        checker.check("capture: the limited recording follows the count (mock)", mismatch is None,
+                      f"first wrong sample {mismatch}")
+
+
+def check_recordings_without_data(checker, base):
+    status, capture = post_capture(base, {})
+    if checker.check("capture: POST with an empty body gives 201", status == 201 and isinstance(capture, dict),
+                     f"got {status} {capture}"):
+        request(base, "DELETE", f"/api/v1/captures/{capture['capture_id']}")
+        final = wait_capture(base, capture["capture_id"], {"done"}, EVENT_TIMEOUT) or {}
+        checker.check("capture: DELETE before the download ends the capture as stopped, with no samples",
+                      final.get("end_reason") == "stopped" and final.get("samples") == 0 and final.get("sent_bytes") == 0,
+                      f"got {final}")
+        late = Download(base, capture["capture_id"])
+        checker.check("capture: a download of a finished capture gives 409 wrong_state",
+                      late.status == 409 and error_code(late.body) == "wrong_state", f"got {late.status} {late.body}")
+        status, _, payload = request(base, "GET", f"/api/v1/captures/{capture['capture_id']}/meta")
+        meta_global = (parse(payload) or {}).get("global", {})
+        segments = (parse(payload) or {}).get("captures") or [{}]
+        checker.check("capture: its metadata has no samples and, without client_time, no date",
+                      status == 200 and meta_global.get("plutosky:samples") == 0
+                      and "core:datetime" not in segments[0], f"got {status} {payload[:160]!r}")
+
+    status, capture = post_capture(base, {})
+    if checker.check("capture: POST for an abandoned capture gives 201", status == 201 and isinstance(capture, dict),
+                     f"got {status} {capture}"):
+        final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_ARMED_SECONDS + 5) or {}
+        checker.check("capture: a capture whose download never starts ends after 10 s as not_downloaded",
+                      final.get("end_reason") == "not_downloaded" and final.get("ended_early") is False
+                      and final.get("samples") == 0, f"got {final}")
+
+
+def check_closed_download(checker, base):
+    status, capture = post_capture(base, {})
+    if not checker.check("capture: POST for a cancelled download gives 201", status == 201 and isinstance(capture, dict),
+                         f"got {status} {capture}"):
+        return
+    download = Download(base, capture["capture_id"])
+    download.read(seconds=2, limit=1 << 20)
+    download.close()
+    final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_DONE_TIMEOUT) or {}
+    checker.check("capture: a download closed by the client ends the capture as client_closed, early",
+                  final.get("end_reason") == "client_closed" and final.get("ended_early") is True, f"got {final}")
+
+
+def check_full_ring(checker, base):
+    """Mock only: a client that stops reading lets the ring fill, and the recording ends before a gap."""
+    status, capture = post_capture(base, {})
+    if not checker.check("capture: POST for a slow download gives 201", status == 201 and isinstance(capture, dict),
+                         f"got {status} {capture}"):
+        return
+    download = Download(base, capture["capture_id"])
+    # the socket buffers fill first, then the ring: a few seconds at 16 MB/s
+    time.sleep(5)
+    ended = download.read()
+    download.close()
+    final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_DONE_TIMEOUT) or {}
+    data = bytes(download.data)
+    mismatch = pattern_mismatch(data)
+    checker.check("capture: a client that stops reading ends the recording as buffer_full, early, none lost",
+                  ended and final.get("end_reason") == "buffer_full" and final.get("ended_early") is True
+                  and final.get("lost_samples") == 0 and len(data) == final.get("samples", -1) * CAPTURE_BYTES_PER_SAMPLE,
+                  f"{len(data)} bytes, got {final}")
+    checker.check("capture: the full-ring recording follows the count with no gap (mock)", mismatch is None,
+                  f"first wrong sample {mismatch}")
+
+
+def check_captures(checker, base, status_body, synthetic):
+    if not status_body.get("capabilities", {}).get("captures"):
+        checker.skip("capture checks", "the board cannot record")
+        return
+    checker.check("status: api version 1.5, with captures", status_body.get("api") == "1.5", f"got {status_body.get('api')}")
+    radio = read_radio(base)
+    if synthetic:
+        put_radio(base, {"sample_rate_sps": FAKE_CAPTURE_RATE_SPS})
+        radio = read_radio(base)
+    client = WebSocket(base)
+    try:
+        check_stopped_recording(checker, base, client, synthetic, radio)
+    finally:
+        client.close()
+    check_limited_recording(checker, base, synthetic)
+    check_recordings_without_data(checker, base)
+    check_closed_download(checker, base)
+    if synthetic:
+        check_full_ring(checker, base)
+        put_radio(base, {"sample_rate_sps": status_body["radio"]["sample_rate_sps"]})
+
+
+def check_capture_alloc_fails(checker, base):
+    status, reply = post_capture(base, {})
+    checker.check("capture: a ring the DMA pool cannot supply gives 500 hardware_error",
+                  status == 500 and error_code(reply) == "hardware_error", f"got {status} {reply}")
+    status, capture = post_capture(base, {})
+    checker.check("capture: the next POST sets up its ring", status == 201 and isinstance(capture, dict), f"got {status}")
+    if status == 201:
+        request(base, "DELETE", f"/api/v1/captures/{capture['capture_id']}")
+        wait_capture(base, capture["capture_id"], {"done"}, EVENT_TIMEOUT)
+
+
+def check_capture_gap(checker, base, cause, gap_at):
+    """A gap the mock injects: the file ends at the sample before it, with its size and cause reported."""
+    put_radio(base, {"sample_rate_sps": FAKE_CAPTURE_RATE_SPS})
+    status, capture = post_capture(base, {})
+    if not checker.check(f"capture: POST for a {cause} gap gives 201", status == 201 and isinstance(capture, dict),
+                         f"got {status} {capture}"):
+        return
+    download = Download(base, capture["capture_id"])
+    ended = download.read()
+    download.close()
+    final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_DONE_TIMEOUT) or {}
+    data = bytes(download.data)
+    checker.check(f"capture: a {cause} gap ends the recording as samples_lost at the sample before it",
+                  ended and final.get("end_reason") == "samples_lost" and final.get("ended_early") is True
+                  and len(data) == gap_at * CAPTURE_BYTES_PER_SAMPLE and final.get("samples") == gap_at,
+                  f"{len(data)} bytes, got {final}")
+    checker.check(f"capture: the {cause} gap's size and cause are reported",
+                  final.get("lost_samples") == FAKE_CAPTURE_FAULT_SAMPLES and final.get("loss_cause") == cause,
+                  f"got {final}")
+    checker.check(f"capture: the file before the {cause} gap follows the count", pattern_mismatch(data) is None)
+    status, _, payload = request(base, "GET", f"/api/v1/captures/{capture['capture_id']}/meta")
+    meta_global = (parse(payload) or {}).get("global", {})
+    memory = cause == "memory_slow"
+    checker.check(f"capture: the metadata places the {cause} gap and splits the dropped count",
+                  meta_global.get("plutosky:lost_at_sample") == gap_at
+                  and meta_global.get("plutosky:loss_cause") == cause
+                  and meta_global.get("plutosky:lost_samples") == FAKE_CAPTURE_FAULT_SAMPLES
+                  and meta_global.get("plutosky:dropped_block_in_progress") == (FAKE_CAPTURE_FAULT_SAMPLES if memory else 0)
+                  and meta_global.get("plutosky:dropped_no_block") == (0 if memory else FAKE_CAPTURE_FAULT_SAMPLES),
+                  f"got {meta_global}")
+
 
 
 PRIOR_PARAMETERS = {"frame_period_us": 50000, "payload_words": 64}
@@ -1554,7 +2002,8 @@ def spawned(binary, manifest, extra_arguments=(), environment=None):
                                stderr=subprocess.DEVNULL if environment else None,
                                env={**os.environ, "ASAN_OPTIONS": "quarantine_size_mb=0",
                                     FAKE_REJECT_VARIABLE: str(FAKE_REJECTED_BANDWIDTH_HZ),
-                                    FAKE_LOAD_MS_VARIABLE: str(FAKE_LOAD_MS), **(environment or {})})
+                                    FAKE_LOAD_MS_VARIABLE: str(FAKE_LOAD_MS),
+                                    FAKE_CAPTURE_VARIABLE: str(FAKE_CAPTURE_BLOCK_BYTES), **(environment or {})})
     base = f"http://{listen}"
     try:
         yield (base if wait_until_up(base, process) else None), process
@@ -1585,6 +2034,11 @@ def run_fault_checks(binary, manifest):
         ("load:1", lambda base: check_default_fails(checker, base)),
         ("slow_load:2", lambda base: check_queue_limit(checker, base)),
         ("spectrum_test:1", lambda base: check_spectrum_fails(checker, base)),
+        ("capture_alloc:1", lambda base: check_capture_alloc_fails(checker, base)),
+        # the gap comes before the third block and the slow memory in the middle of the second
+        ("capture_gap:3", lambda base: check_capture_gap(checker, base, "refill_late", 2 * FAKE_CAPTURE_BLOCK_SAMPLES)),
+        ("capture_memory:2", lambda base: check_capture_gap(checker, base, "memory_slow",
+                                                            FAKE_CAPTURE_BLOCK_SAMPLES + FAKE_CAPTURE_BLOCK_SAMPLES // 2)),
     ]
     stops = []
     for faults, scenario in scenarios:

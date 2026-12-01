@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "capture.h"
 #include "hw.h"
 #include "hwthread.h"
 #include "mode.h"
@@ -21,7 +22,7 @@
 #include "stream.h"
 #include "ws.h"
 
-#define API_VERSION "1.4"
+#define API_VERSION "1.5"
 #define SERVICE_VERSION "0.1.0"
 
 struct snapshot {
@@ -165,7 +166,7 @@ static cJSON *capabilities_json(const struct hw_radio_limits *limits)
 		cJSON_AddItemToArray(ports, cJSON_CreateString(limits->rf_ports[i]));
 	cJSON_AddItemToObject(object, "rf_ports", ports);
 	cJSON_AddBoolToObject(object, "tx", false);
-	cJSON_AddBoolToObject(object, "captures", false);
+	cJSON_AddBoolToObject(object, "captures", capture_supported());
 	return object;
 }
 
@@ -303,12 +304,13 @@ cJSON *status_build(void)
 	cJSON_AddItemToObject(root, "capabilities", capabilities_json(&snapshot.limits));
 	cJSON_AddItemToObject(root, "counters", counters_json(&snapshot.counters, &stream, &mode));
 	cJSON_AddItemToObject(root, "spectrum", spectrum_to_json(&snapshot.spectrum_counters));
+	cJSON_AddItemToObject(root, "capture", capture_to_json());
 	return root;
 }
 
 cJSON *status_event_build(void)
 {
-	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager", "spectrum"};
+	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager", "spectrum", "capture"};
 	cJSON *status = status_build();
 	cJSON *event;
 

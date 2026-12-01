@@ -316,11 +316,13 @@ int hw_open(const struct hw_options *options)
 	if (module_map() == 0 && board_module_release() != 0)
 		fprintf(stderr, "board: the module stayed decoupled after its reset was released\n");
 	board_spectrum_open();
+	board_capture_open();
 	return 0;
 }
 
 void hw_close(void)
 {
+	board_capture_close();
 	board_spectrum_close();
 	hw_stream_stop();
 	board_stream_close();

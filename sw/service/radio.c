@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "capture.h"
 #include "hwthread.h"
 #include "spectrum.h"
 #include "stream.h"
@@ -142,6 +143,12 @@ static void apply_request(void *argument)
 	int result, gain;
 
 	job->failed = true;
+	// checked here, on the hardware thread: a recording reads its settings there after it holds the radio
+	if (capture_holds_radio()) {
+		api_error_set(error, 409, "wrong_state", NULL,
+			      "the radio cannot change while a recording is armed, recording or draining");
+		return;
+	}
 	if (hw_read_radio_limits(&limits) != 0 || hw_read_radio(&previous) != 0) {
 		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
 		return;

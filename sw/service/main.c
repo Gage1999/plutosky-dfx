@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "api.h"
+#include "capture.h"
 #include "civetweb.h"
 #include "hw.h"
 #include "hwthread.h"
@@ -103,6 +104,7 @@ int main(int argc, char **argv)
 	}
 	mode_init(&manifest);
 	spectrum_init();
+	capture_init(&manifest);
 	status_init(&(struct service_config){.manifest = &manifest, .bundle_manifest_path = bundle_manifest});
 
 	server_options[count++] = "listening_ports";
@@ -139,7 +141,9 @@ int main(int argc, char **argv)
 	mode_load_default(default_profile);
 
 	sigwait(&signals, &signal_number);
-	// order: connections first, so no client is left; then the status ticker, which uses the hardware thread
+	// a recording ends first: its download holds a web thread that mg_stop would wait for
+	capture_shutdown();
+	// then connections, so no client is left; then the status ticker, which uses the hardware thread
 	mg_stop(context);
 	mg_exit_library();
 	ws_stop();

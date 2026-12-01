@@ -2,11 +2,11 @@
 
 The HTTP and WebSocket contract between the device service and the browser UI.
 
-Status: agreed 2026-11-14.  Implemented so far: `GET /api/v1/status`,
-`GET /api/v1/profiles`, `PUT /api/v1/radio`, `PUT /api/v1/stream`,
-`POST /api/v1/mode`, `PUT /api/v1/mode/parameters`, `PUT /api/v1/spectrum`,
-the WebSocket and static files, on the build host and on the board.  The
-capture endpoints answer 501 `not_implemented`.
+Status: agreed 2026-11-14.  Every endpoint here is implemented, on the
+build host and on the board: `GET /api/v1/status`, `GET /api/v1/profiles`,
+`PUT /api/v1/radio`, `PUT /api/v1/stream`, `POST /api/v1/mode`,
+`PUT /api/v1/mode/parameters`, `PUT /api/v1/spectrum`, the capture
+endpoints, the WebSocket and static files.
 Version 1.1 (2026-11-16) added the static spectrum: the `spectrum` object,
 `PUT /api/v1/spectrum`, binary frame type 2 and the `spectrum_epoch` and
 `spectrum_end` events.  Nothing of 1.0 was removed or renamed.
@@ -24,6 +24,11 @@ Version 1.4 (2026-11-30) added `avg_count`, any number of FFTs per row from
 `avg_count`, so the rows come on time; `avg_log2` is used only while
 `avg_count` is 0.  A client of 1.3 that read `avg_log2` as the count in use
 reads `avg_count` instead.  Nothing was removed or renamed.
+Version 1.5 (2026-12-01) added the recorder: the capture endpoints,
+`capture` in the status object and the `capture` event, specified in
+`recorder.md`.  `capabilities.captures` is true where the static design has
+the capture path.  A radio change is refused while a recording holds the
+radio.  Nothing was removed or renamed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -70,10 +75,10 @@ Every failed request returns an HTTP error status and this body:
 | 404 | `not_found` | no such endpoint, profile or capture |
 | 405 | `method_not_allowed` | the endpoint exists but not with this method |
 | 409 | `busy` | a mode request while another transition is active (DFX-02), or a queued request that waited past the limit |
-| 409 | `wrong_state` | the request is not valid in the current DFX state |
+| 409 | `wrong_state` | the request is not valid in the current DFX or capture state |
 | 500 | `hardware_error` | the kernel or the PL refused; the previous settings were restored |
 | 500 | `internal` | a service fault |
-| 501 | `not_implemented` | the endpoint belongs to a later phase |
+| 501 | `not_implemented` | `POST /api/v1/captures` on a static design without the capture path |
 
 A validation error (any 400) means nothing was changed (RAD-02).
 
@@ -83,7 +88,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.4",
+  "api": "1.5",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -134,7 +139,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
     "gain_modes": ["manual", "fast_attack", "slow_attack", "hybrid"],
     "rf_ports": ["A_BALANCED"],
     "tx": false,
-    "captures": false
+    "captures": true
   },
   "counters": {
     "input_samples": 0,
@@ -171,7 +176,8 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
       "framing_errors": 0,
       "samples_used": 0
     }
-  }
+  },
+  "capture": null
 }
 ```
 
@@ -199,6 +205,8 @@ Field notes:
 | `capabilities.*.guaranteed_*` | the supported range; values outside it are accepted and flagged (RAD-03, RAD-07) |
 | `capabilities.rf_ports` | the AD9363 input pin pairs this board wires to a connector, a subset of what the driver lists.  Only the A pair is wired on this board, so the setting has one value |
 | `capabilities.tx` | always false in version 1 (RAD-05) |
+| `capabilities.captures` | true when the static design has the capture counters and the radio's capture device (`recorder.md`) |
+| `capture` | the latest recording's capture object (`recorder.md`), or `null` before the first |
 | `spectrum` | the static spectrum (`static-spectrum.md`), which runs beside whatever module is loaded; see `PUT /api/v1/spectrum` |
 | `spectrum.state` | `RUNNING`, `STOPPED`, or `FAILED` when the spectrum could not be proven at service start |
 | `spectrum.spectrum_epoch` | counts up each time the spectrum's stream starts; 0 before the first.  It is separate from `dfx.stream_epoch` |
@@ -358,6 +366,9 @@ Rules:
 - A center-frequency change restarts a running static spectrum under a new
   spectrum epoch, so rows of two tunings never share one.  The module's
   stream is not restarted for it
+- While a recording is being created, armed, recording or draining, any
+  request is refused with 409 `wrong_state`: the recording's metadata holds
+  one set of settings for the whole file (`recorder.md`, L3)
 
 `warnings` lists every setting outside its guaranteed range (RAD-03, RAD-07).
 It stays in the status reply for as long as the setting holds.
@@ -629,10 +640,18 @@ A switch takes on the order of a second.  What a request does in that time:
 
 ## Captures
 
-Specified in `recorder.md` for version 1.5: `POST /api/v1/captures`,
-`GET` and `DELETE /api/v1/captures/{id}`, and the `/data` and `/meta`
-downloads.  Until they are built (Phase 4, step B3) they return 501
-`not_implemented`, and `capabilities.captures` is false.
+Version 1.5.  The requests, the capture object, the downloads and the
+metadata are specified in `recorder.md`, "API".
+
+| Request | Does |
+|---|---|
+| `POST /api/v1/captures` | creates a recording and allocates its ring; 201 with `{"capture": ...}` |
+| `GET /api/v1/captures/{id}/data` | the samples as a streamed download; starting it starts the recording |
+| `DELETE /api/v1/captures/{id}` | stops the recording; the download goes on until the ring is sent |
+| `GET /api/v1/captures/{id}` | `{"capture": ...}` |
+| `GET /api/v1/captures/{id}/meta` | the SigMF metadata once the recording is done |
+
+Only the latest recording is kept: any other ID is 404 `not_found`.
 
 ## GET /ws
 
@@ -653,12 +672,13 @@ Every event has a `type`.
 | `type` | Sent | Contents |
 |---|---|---|
 | `hello` | once, on connect | the full status object under `status`, so the UI needs no separate first request |
-| `status` | once per second (provisional) | `dfx`, `radio`, `counters`, `fpga_manager` and `spectrum` from the status object |
+| `status` | once per second (provisional) | `dfx`, `radio`, `counters`, `fpga_manager`, `spectrum` and `capture` from the status object |
 | `transition` | at each stage change of a switch | `transition_id`, `state`, `stage`; the last one has `stage` `null`, `outcome`, and for `rolled_back` an `error` with `stage`, `code`, `message`, `log_reference`, `profile` and `restored`, as in `dfx.last_error` |
 | `epoch` | when a stream starts, and after `hello` to a client that connects while one runs | the stream description below |
 | `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change`, `parameter_change` or `fault` |
 | `spectrum_epoch` | when the static spectrum starts, and after `hello` and `epoch` to a client that connects while it runs | the description below |
 | `spectrum_end` | when the static spectrum stops | `spectrum_epoch` and `reason`: `stopped`, `radio_change`, `parameter_change` or `fault` |
+| `capture` | when a recording is created and at each change of its state | the capture object under `capture` (`recorder.md`) |
 
 ```json
 {
