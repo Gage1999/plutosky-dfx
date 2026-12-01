@@ -83,6 +83,7 @@ SVC_COMMON_SOURCES := $(filter-out $(SVC_BOARD_SOURCES) $(SVC_SRC)/hw_fake.c,$(w
 SVC_HEADERS := $(wildcard $(SVC_SRC)/*.h)
 SVC_HOST := $(SVC_OUT)/host/plutosky-service
 SVC_TARGET := $(SVC_OUT)/target/plutosky-service
+SVC_GAP_TARGET := $(SVC_OUT)/target/plutosky-service-gap-test
 CAPTURE_PROBE := $(BUILD)/capture/capture-probe
 SVC_TARGET_CFLAGS := -std=gnu11 -O2 -g -pthread
 SVC_PORT ?= 8080
@@ -122,7 +123,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf capture-probe capture-test radio-limits \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -166,6 +167,8 @@ help:
 	@echo "spectrum-test    check a loopback tone at every FFT size, from spectrum-v1 and from the static spectrum"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
 	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
+	@echo "recorder-test    record the loopback count through the deployed service: every rate, switches, ring setup, CPU"
+	@echo "recorder-gap-test  deploy the forced-gap build, check a real gap against the count, deploy the normal build"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -498,6 +501,11 @@ $(SVC_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_O
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
 		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
 
+# a test build: a recording runs past its reserve until the ring runs out; make recorder-gap-test only
+$(SVC_GAP_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/target/third_party.o $(SVC_OUT)/build_id.h
+	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) -DCAPTURE_FORCE_GAP $(SVC_INCLUDES) \
+		-include $(SVC_OUT)/build_id.h $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
+
 # the capture probe runs on the board and links the root filesystem's libiio
 $(CAPTURE_PROBE): tools/capture-probe.c
 	mkdir -p $(@D)
@@ -514,6 +522,21 @@ capture-test: $(CAPTURE_PROBE)
 radio-limits: $(CAPTURE_PROBE)
 	@test -f $(SVC_BOARD_URL) || { echo "radio-limits: run make svc-attach or make deploy first"; exit 1; }
 	tools/radio-limits.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) $(RADIO_LIMITS_ARGS)
+
+# the recorder in the service make deploy installed, recording the loopback count: every rate, decoder
+# switches, ring setup, CPU and memory
+recorder-test: $(CAPTURE_PROBE)
+	@test -f $(SVC_BOARD_URL) || { echo "recorder-test: run make deploy first"; exit 1; }
+	tools/recorder-test.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) $(RECORDER_TEST_ARGS)
+
+# deploys the forced-gap build, checks a real gap against the loopback count, then deploys the normal build
+# whatever the check found: the recipe shell stops at the first failure otherwise
+recorder-gap-test: $(CAPTURE_PROBE) $(SVC_GAP_TARGET) $(SVC_TARGET) $(UI_BUNDLE)
+	tools/deploy-service.py --binary $(SVC_GAP_TARGET) --dfx-manifest $(DFX)/manifest.json --ui-dir $(UI_OUT) \
+		--port $(SVC_PORT) --url-file $(SVC_BOARD_URL)
+	status=0; tools/recorder-test.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) --gap || status=$$?; \
+	tools/deploy-service.py --binary $(SVC_TARGET) --dfx-manifest $(DFX)/manifest.json --ui-dir $(UI_OUT) \
+		--port $(SVC_PORT) --url-file $(SVC_BOARD_URL) && exit $$status
 
 # deploys what make bitstream and make rm last built, like make load-rm
 deploy: $(SVC_TARGET) $(UI_BUNDLE)

@@ -735,6 +735,7 @@ Path: `axi_ad9361` -> `util_wfifo` -> `util_cpack2` -> `axi_dmac` on HP1
 | `copy` | copies it into a 512 MiB RAM ring that wraps |
 | `send` | copies it into the ring, which a second thread sends over TCP to the build host; the capture ends when the ring is full, as a recording would |
 | `soak` | copy and send without end: the ring wraps and the sender skips ahead to the newest data when it falls behind |
+| `pattern` | reads nothing: runs only the loopback count below until stopped, while the service records (`make recorder-test`) |
 
 Signals:
 
@@ -802,6 +803,77 @@ What the defaults rest on:
 | At normal priority network load starves the capture loop: CPU0 runs all network softirqs and tasklets beside the DMA interrupt | 2-minute soaks with 4 MiB x 8 blocks: 7 and 1 errors, longest hold 240 ms; real-time: 0 and 0, longest hold 36 ms; 4 MiB x 32 blocks: 398 errors at 30.72 MSPS |
 | Reading DMA memory is slow: it is not cached | copy 54 % of a core at 30.72 MSPS; checking every sample on the board kept up with only 6.7 MSPS |
 | Real-time capture costs the sender CPU when both cores are busy | soak at 30.72 MSPS sent 11.3 MB/s real-time against about 19 MB/s at normal priority |
+
+## Recorder board test
+
+`make recorder-test` (`tools/recorder-test.py`) checks the recorder in the
+service `make deploy` installed, recording the counting pattern of the
+capture path test above.  The probe's `pattern` stage runs the loopback
+while the service records, and the host checks every downloaded sample
+against the count.
+
+| Check | Pass condition |
+|---|---|
+| `<rate> MSPS` | a recording at each rate from 2.083 to 61.44 MSPS, limited to 10 s of signal: the download ends with its last chunk; every sample follows the count; no sample lost; the samples and bytes downloaded equal the capture object's; the metadata agrees; no TX underflow.  It ends at its limit or with a full ring, and with a full ring at 30.72 MSPS and above |
+| `memory free` | the board's lowest MemAvailable while recording is at least 128 MiB, the limit in `requirements.md` |
+| `switches 4` | 100 decoder switches between `null-v1` and `spectrum-v1` during a 4 MSPS recording, which the link keeps up with, then `DELETE`: ends `stopped`, every sample follows the count, the metadata counts every switch (IQ-07) |
+| `switches 30.72` | switches during a 30.72 MSPS recording until its ring fills: ends `buffer_full`, the same checks |
+| `ring setup, idle` | 10 recordings created and stopped: every ring allocates.  The times are reported |
+| `ring setup, pool lent` | the same with 250 MB of tmpfs data placed in the DMA pool first, which the kernel moves out as the ring needs the pages |
+| `restore` | radio settings, loopback select and `null-v1` as before |
+
+`<rate> MSPS load` lines report the board's CPU over both cores, the
+service's share of one core, the service's resident memory, and the
+board's lowest MemAvailable and CmaFree while the capture runs, sampled
+twice a second.  They have no pass condition.  The resident memory leaves
+out the ring: its blocks are device memory mapped from the IIO driver, and
+show in CmaFree.
+
+`RECORDER_TEST_ARGS` passes `--rates`, `--seconds`, `--skip sweep switch
+setup` and `--setup-tries`.
+
+`make recorder-gap-test` checks a real gap.  It deploys a test build of
+the service, compiled with `CAPTURE_FORCE_GAP`, whose recordings never stop
+at the reserve, so at 30.72 MSPS the ring runs out.  That build also waits
+for the block after the gap and logs its first sample.  Then it deploys
+`make svc`'s build again, whatever the result.
+
+| Check | Pass condition |
+|---|---|
+| `forced gap 30.72` | ends `samples_lost`, cause `ring_exhausted`; every sample in the file follows the count; the file ends at the sample where the counters place the gap; the jump in the count from the file's last sample to the first logged after the gap equals the lost count modulo the count's period; the metadata places the gap and puts every lost sample under no block |
+
+## Recorder measurements
+
+`make recorder-test` and `make recorder-gap-test`, 2026-12-01, static
+`5d97d075`, service `50d48e3` with this step's changes.  Every check passed.
+
+| Sample rate | End | Samples (signal) | Recording | Download | Board CPU | Service CPU |
+|---|---|---|---|---|---|---|
+| 2.083 MSPS | limit | 20.8 M (10.0 s) | 10.1 s | 8.0 MB/s | 18 % | 14 % |
+| 4 MSPS | limit | 40.0 M (10.0 s) | 10.3 s | 15.2 MB/s | 36 % | 21 % |
+| 7.68 MSPS | limit | 76.8 M (10.0 s) | 10.1 s | 23.8 MB/s | 54 % | 32 % |
+| 15.36 MSPS | limit | 153.6 M (10.0 s) | 10.1 s | 24.4 MB/s | 54 % | 29 % |
+| 23.04 MSPS | buffer_full | 165.7 M (7.19 s) | 7.2 s | 24.5 MB/s | 50 % | 36 % |
+| 30.72 MSPS | buffer_full | 151.0 M (4.92 s) | 4.7 s | 24.5 MB/s | 48 % | 31 % |
+| 61.44 MSPS | buffer_full | 136.3 M (2.22 s) | 2.1 s | 24.3 MB/s | 52 % | 30 % |
+
+- Board CPU is the share of both cores, service CPU the share of one, both
+  while the capture ran.  Most of the service's share is sending: about
+  1.2 % of a core per MB/s
+- Every sample matched the count: 744 M samples (2.98 GB) in the sweep,
+  260 M more in the switch recordings.  61.44 MSPS, which the copy of the capture path test could not keep up
+  with, records cleanly: the ring is filled by the DMA alone
+- Service resident memory 1.3 MiB.  Lowest MemAvailable while recording
+  448 MiB, of which 122 MiB is the pool's unused part, which only movable
+  pages can use
+- Decoder switches: 100 in a 27 s recording at 4 MSPS, median 264 ms each;
+  16 at 30.72 MSPS before the ring filled.  No sample lost in either
+- Ring setup: idle 1392 to 1395 ms over 10.  With 250 MB lent into the
+  pool (CmaFree 387 MiB): 1392 ms, except the first at 2430 ms, which moved
+  the lent pages out
+- Forced gap at 30.72 MSPS: the ring ran out at sample 165675008, 79 blocks
+  in (5.39 s); 3605758 samples lost (117 ms), cause `ring_exhausted`; the
+  count jumped by 460036, which is 3605758 modulo 1048574
 
 ## Radio limits test
 

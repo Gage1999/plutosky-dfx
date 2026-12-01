@@ -39,6 +39,13 @@
 #define FULL_SCALE 2048
 #define NOT_KNOWN UINT64_MAX
 
+#ifdef CAPTURE_FORCE_GAP
+// a test build: a recording runs on past the reserve until the ring runs out, so its gap can be checked
+static const bool force_gap = true;
+#else
+static const bool force_gap = false;
+#endif
+
 enum state { STATE_ARMED, STATE_RECORDING, STATE_DRAINING, STATE_DONE };
 enum end_reason { END_NONE, END_STOPPED, END_LIMIT, END_BUFFER_FULL, END_SAMPLES_LOST, END_CLIENT_CLOSED,
 		  END_NOT_DOWNLOADED, END_FAULT };
@@ -87,6 +94,8 @@ struct recording {
 	uint64_t release_ns[RELEASE_HISTORY];
 	uint64_t dequeue_ns[HW_CAPTURE_BLOCKS_MAX];
 	uint64_t lost_samples, lost_at, dropped_no_block, dropped_memory;
+	// the gap's length is final: a reading showed the capture taking samples again
+	bool gap_counted;
 	bool sender_attached, sender_done, client_closed, stop_requested;
 	char *metadata;
 	pthread_t thread;
@@ -460,10 +469,14 @@ static uint64_t queued_at_gap(const struct recording *recording, uint64_t gap_at
 static void note_gap(struct recording *recording, const struct hw_capture_counters *counters)
 {
 	recording->lost_at = counters->gap_at;
-	recording->dropped_no_block = counters->refused_no_block;
-	recording->dropped_memory = counters->refused_memory;
-	recording->lost_samples = counters->refused_no_block + counters->refused_memory;
-	if (counters->refused_memory > counters->refused_no_block)
+	// the refused counts run on through any later gap, so the first reading after the capture resumed is kept
+	if (!recording->gap_counted) {
+		recording->dropped_no_block = counters->refused_no_block;
+		recording->dropped_memory = counters->refused_memory;
+		recording->lost_samples = counters->refused_no_block + counters->refused_memory;
+		recording->gap_counted = counters->accepted > counters->gap_at;
+	}
+	if (recording->dropped_memory > recording->dropped_no_block)
 		recording->loss_cause = LOSS_MEMORY_SLOW;
 	else
 		recording->loss_cause = queued_at_gap(recording, counters->gap_at) > 0 ? LOSS_REFILL_LATE : LOSS_RING_EXHAUSTED;
@@ -522,8 +535,10 @@ static enum end_reason collect(struct recording *recording)
 		} else if (gap) {
 			if (gap_deadline == 0)
 				gap_deadline = now_ns() + (uint64_t)GAP_SETTLE_MS * 1000000u;
-			// ended when the DMA takes samples again and the block holding the gap is full
-			if ((counters.accepted > counters.gap_at && recording->samples >= counters.gap_at) ||
+			// ended when the DMA takes samples again and the block holding the gap is full; the test
+			// build also waits for the block after it, whose first sample it logs
+			if ((counters.accepted > counters.gap_at &&
+			     recording->samples >= counters.gap_at + (force_gap ? 1u : 0u)) ||
 			    now_ns() >= gap_deadline)
 				reason = END_SAMPLES_LOST;
 		} else if (recording->client_closed) {
@@ -539,7 +554,7 @@ static enum end_reason collect(struct recording *recording)
 				stop_after = blocks + 1;
 			if (blocks >= stop_after)
 				reason = END_STOPPED;
-		} else if (recording->enqueued - recording->dequeued <= RESERVE_BLOCKS + 1) {
+		} else if (!force_gap && recording->enqueued - recording->dequeued <= RESERVE_BLOCKS + 1) {
 			// the DMA holds the block it fills and the free ones: at the reserve the one being filled is dropped
 			reason = END_BUFFER_FULL;
 		}
@@ -548,6 +563,33 @@ static enum end_reason collect(struct recording *recording)
 		pthread_mutex_unlock(&lock);
 	}
 	return reason;
+}
+
+/* Test build: log the first sample after a gap that fell on a block boundary, for a check against the loopback count */
+static void log_sample_after_gap(const struct recording *recording)
+{
+	const uint64_t block_samples = recording->ring.block_bytes / HW_CAPTURE_BYTES_PER_SAMPLE;
+	uint64_t first_held, block;
+	const int16_t *sample = NULL;
+
+	pthread_mutex_lock(&lock);
+	first_held = recording->dequeued - recording->filled_count;
+	block = recording->lost_at / block_samples;
+	// a held block is not back with the DMA, so its samples stay as they were filled
+	if (recording->lost_samples && recording->lost_at % block_samples == 0 && block >= first_held &&
+	    block < recording->dequeued) {
+		unsigned slot = (recording->filled_first + (unsigned)(block - first_held)) % HW_CAPTURE_BLOCKS_MAX;
+
+		sample = (const int16_t *)recording->ring.blocks[recording->filled[slot].index];
+	}
+	if (sample)
+		printf("capture test: gap at sample %llu, %llu lost, first sample after it I %d Q %d\n",
+		       (unsigned long long)recording->lost_at, (unsigned long long)recording->lost_samples, sample[0],
+		       sample[1]);
+	else
+		printf("capture test: no block after a gap is held\n");
+	pthread_mutex_unlock(&lock);
+	fflush(stdout);
 }
 
 static void end_without_data(struct recording *recording, enum end_reason reason)
@@ -582,6 +624,8 @@ static void record(struct recording *recording)
 	set_realtime(true);
 	reason = collect(recording);
 	set_realtime(false);
+	if (force_gap)
+		log_sample_after_gap(recording);
 	result = hw_capture_stop();
 
 	pthread_mutex_lock(&lock);

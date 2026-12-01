@@ -7,10 +7,10 @@ Status: reviewed 2026-11-30 (Phase 4 step B2); the user took every
 recommendation, L1 to L7.  Built in step B3: the memory layout and the
 capture counters (on the board since 2026-12-01, release `5d97d075`), and
 the service and mock (2026-12-01, `sw/service/capture.c`,
-`hw_board_capture.c`, `hw_fake.c`; API 1.5).  The board tests of step B3
-and the UI (step B4) are still to come.  The capture path it stands on was measured in step B1
-(`verification.md`, "Capture path measurements"), and the radio's range in
-"Radio limits measurements".  Step B3 builds it, B4 adds it to the UI.
+`hw_board_capture.c`, `hw_fake.c`; API 1.5), checked on the board
+2026-12-01 ("Verification, step B3").  The UI is step B4.  The capture
+path it stands on was measured in step B1 (`verification.md`, "Capture
+path measurements"), and the radio's range in "Radio limits measurements".
 
 ## What it does
 
@@ -152,6 +152,12 @@ the ring holds, then closes the download.
 - `samples_lost`: the capture goes on until the gap has ended and the block
   holding it is full, or for 2.5 s, so `lost_samples` counts the whole gap
   and the samples before it are kept.  The file still ends at the gap
+- `lost_samples` is the refused count at the first counter reading that
+  shows the DMA taking samples again.  The counters keep counting after
+  that, so a later reading would add any second gap.  A second gap that
+  begins before that reading is counted with the first: the capture thread
+  reads the counters at least every 20 ms, and a no-block gap can only
+  come back after a whole block is filled, 34 ms at 61.44 MSPS
 - A download that ends before the whole file was sent is `client_closed`,
   whatever stopped the capture
 
@@ -212,7 +218,7 @@ alone would call that "no block".
   that is in the recording, in order, so a recording's sample N is
   accepted sample base + N
 - A gap is then exact: it follows recording sample (gap at - base), and
-  its length is the change in the two dropped counts
+  its length is the two dropped counts at the first reading after it ended
 - When the recording stops, the DMA refuses samples again.  The service
   reads the counters before it disables the buffer, so that is not taken
   for a gap
@@ -493,28 +499,30 @@ so the sent blocks stop coming back.
 
 ## Verification, step B3
 
-Results so far, 2026-12-01, service `ebd0eae` with the recorder (working
-tree), static `5d97d075`:
+Results, 2026-12-01, static `5d97d075`, service `50d48e3` with the step 4
+changes.  The board tests are `make recorder-test` and
+`make recorder-gap-test` (`verification.md`, "Recorder board test").
 
 | Check | Result |
 |---|---|
+| Boot with the new memory layout | step 1: the kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
 | `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Contract test" |
 | `make ui-test`, mock | passes with API 1.5 |
-| `make svc-board-test`, board, service deployed by `make deploy` | 200 checks pass, the capture checks among them (no pattern on the board) |
-| Ring setup on the board | 64 x 8 MiB in 1392 to 1403 ms, six tries in a row; the pool was back to 652 MB free after each |
-| A 3 s recording by hand at 30.72 MSPS | stopped after 47 blocks, 98566144 samples, all sent, none lost; downloaded at about 22 MB/s; every value in -2048 to 2047 |
+| `make svc-board-test`, board | every check passes, the capture checks among them |
+| The loopback count recorded at each rate, every sample checked on the host | 0 errors from 2.083 to 61.44 MSPS, none lost; `limit` to 15.36 MSPS, `buffer_full` from 23.04 MSPS |
+| Decoder switches (IQ-07) | 100 during a 4 MSPS recording, 16 during a 30.72 MSPS recording before its ring filled: 0 errors, none lost; the metadata counts every switch |
+| A forced gap: a test build that never stops at the reserve, so the ring runs out | the file ends at sample 165675008, where the counters place the gap; 3605758 lost, which equals the jump in the count modulo its period; cause `ring_exhausted` |
+| `refill_late` | not provoked, below |
+| `memory_slow` | in simulation: the `capture_counters` bench stalls the DMA's memory side across a block boundary and checks the counts against the words in memory (`make sim`) |
+| Ring allocation | 1392 to 1395 ms over 10 tries idle; with 250 MB of tmpfs lent into the pool, 1392 ms, the first 2430 ms.  Every try allocated: L4 stands |
+| CPU and memory while recording (PRF-05) | board 18 to 54 % of both cores, the service 14 to 36 % of one, mostly sending; lowest MemAvailable 448 MiB |
 
-| Check | Pass |
-|---|---|
-| Boot with the new memory layout | kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
-| Contract test, mock and board | every request, state and error above |
-| Pattern test on the board: the FPGA loopback count, every sample checked on the host, at each rate to 61.44 MSPS | 0 errors; at 30.72 MSPS and above, `buffer_full` with every sent sample correct |
-| Decoder switches: 100 during a 4 MSPS recording, which the link keeps up with, and as many as fit in a 30.72 MSPS recording before its ring fills | 0 errors (IQ-07) |
-| A forced gap: a test build of the service that holds blocks back past the reserve | the counters' gap position and length equal what the pattern shows, sample for sample; `loss_cause` is `ring_exhausted` |
-| `refill_late`, if a test can provoke it: blocks queued but the DMA's next one held back | cause reported as `refill_late` |
-| `memory_slow`: never seen on the board, so in simulation, with the DMA's memory side stalled | the block-in-progress counter and the gap position match the testbench |
-| Ring allocation | time to allocate 512 MiB with the pool lent out, over many tries; confirms L4 |
-| CPU and memory while recording | recorded, as PRF-05 |
+A `refill_late` gap needs free blocks queued with the kernel while the DMA
+has none.  The driver gives the DMA its next transfer from the completion
+interrupt, and the DMA holds a few transfers ahead, each 34 ms at 61.44
+MSPS, so the interrupt would have to be held off for several blocks.  No
+test here can do that without changing the kernel; the mock covers the
+service's side of it.
 
 ## Decided at review
 

@@ -6,6 +6,8 @@
  * throughput, the core's overflow flag, pattern errors, the longest time a block was held and CPU use
  * With --pattern the ADI core loops a counting pattern from its TX DMA back into RX1 inside the FPGA, so
  * each block is checked against the count; it refuses to run unless TX is powered down and fully attenuated
+ * The pattern stage only runs that loopback, reading nothing, while another program such as the device
+ * service captures RX1; it ends on SIGINT or SIGTERM, or after --seconds
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -47,7 +49,7 @@
 #define SEND_CHUNK_BYTES (1u << 20)
 #define OVERFLOW_POLL_NS 250000000ull
 
-enum stage { STAGE_DMA, STAGE_COPY, STAGE_SEND, STAGE_SOAK };
+enum stage { STAGE_DMA, STAGE_COPY, STAGE_SEND, STAGE_SOAK, STAGE_PATTERN };
 
 // what a full ring does: end the capture, drop everything unsent, or drop the oldest half
 enum ring_full { RING_STOP, RING_OVERWRITE, RING_SKIP };
@@ -340,7 +342,7 @@ static bool overflow_set(struct iio_device *rx)
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: capture-probe --stage dma|copy|send|soak [--seconds S] [--pattern] [--check-all]\n"
+		"usage: capture-probe --stage dma|copy|send|soak|pattern [--seconds S] [--pattern] [--check-all]\n"
 		"                     [--block-samples N] [--kernel-blocks K] [--ring-mib M] [--realtime]\n"
 		"                     [--bind ADDRESS --port P]   (send and soak stages)\n");
 	exit(2);
@@ -372,6 +374,8 @@ static void parse(int argc, char **argv, struct options *options)
 				options->stage = STAGE_SEND;
 			else if (strcmp(optarg, "soak") == 0)
 				options->stage = STAGE_SOAK;
+			else if (strcmp(optarg, "pattern") == 0)
+				options->stage = STAGE_PATTERN;
 			else
 				usage();
 			break;
@@ -407,14 +411,48 @@ static void parse(int argc, char **argv, struct options *options)
 		}
 	}
 	if (options->seconds <= 0 || options->block_samples == 0 || options->kernel_blocks == 0 ||
-	    (options->stage >= STAGE_SEND && (!options->bind_address || options->port == 0)))
+	    ((options->stage == STAGE_SEND || options->stage == STAGE_SOAK) && (!options->bind_address || options->port == 0)))
 		usage();
+	if (options->stage == STAGE_PATTERN)
+		options->pattern = true;
+}
+
+/*
+ * The pattern stage: loop the count into RX1 until a signal or the time is up, then put the data select
+ * back. Leaves the RX device alone, so another program can capture meanwhile
+ */
+static int run_pattern(const struct options *options, struct iio_device *rx, struct iio_device *tx,
+		       struct iio_device *phy, long long sample_rate)
+{
+	struct iio_buffer *tx_buffer;
+	uint32_t saved_select[2] = {0, 0}, tx_status = 0;
+	double started;
+	bool tx_underflow = false;
+
+	require_quiet_tx(phy);
+	for (unsigned channel = 0; channel < 2; channel++)
+		if (iio_device_reg_read(rx, CORE_REGISTER | REG_CHAN_CNTRL_3(channel), &saved_select[channel]) != 0)
+			fail("cannot read the RX data select");
+	tx_buffer = start_pattern(tx);
+	iio_device_reg_write(tx, CORE_REGISTER | REG_STATUS, STATUS_UNDERFLOW);
+	set_loopback(rx, saved_select, true);
+	fprintf(stderr, "capture-probe: pattern running\n");
+	started = now_seconds();
+	while (!stop_requested && now_seconds() - started < options->seconds)
+		usleep(100000);
+	if (iio_device_reg_read(tx, CORE_REGISTER | REG_STATUS, &tx_status) == 0)
+		tx_underflow = tx_status & STATUS_UNDERFLOW;
+	set_loopback(rx, saved_select, false);
+	iio_buffer_destroy(tx_buffer);
+	printf("{\"stage\": \"pattern\", \"sample_rate\": %lld, \"seconds\": %.3f, \"tx_underflow\": %s}\n", sample_rate,
+	       now_seconds() - started, tx_underflow ? "true" : "false");
+	return 0;
 }
 
 int main(int argc, char **argv)
 {
-	static const char *stage_names[] = {"dma", "copy", "send", "soak"};
-	static const enum ring_full ring_full_of[] = {RING_STOP, RING_OVERWRITE, RING_STOP, RING_SKIP};
+	static const char *stage_names[] = {"dma", "copy", "send", "soak", "pattern"};
+	static const enum ring_full ring_full_of[] = {RING_STOP, RING_OVERWRITE, RING_STOP, RING_SKIP, RING_STOP};
 	struct options options;
 	struct iio_context *context;
 	struct iio_device *rx, *tx, *phy;
@@ -450,6 +488,12 @@ int main(int argc, char **argv)
 	rate_channel = iio_device_find_channel(phy, "voltage0", false);
 	if (!rate_channel || iio_channel_attr_read_longlong(rate_channel, "sampling_frequency", &sample_rate) != 0)
 		fail("cannot read the sample rate");
+	if (options.stage == STAGE_PATTERN) {
+		int status = run_pattern(&options, rx, tx, phy, sample_rate);
+
+		iio_context_destroy(context);
+		return status;
+	}
 
 	if (options.stage != STAGE_DMA) {
 		ring.size = (uint64_t)options.ring_mib << 20;

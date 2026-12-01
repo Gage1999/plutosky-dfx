@@ -188,11 +188,11 @@ Scenario S2.
 | IQ-01 | deleted 2026-11-26: a recorder module, `iq-record-v1`, with decimation and framing.  Replaced by IQ-06: the recorder takes raw IQ from the static capture path.  Recording a narrow slice through a tuner and decimator is a later step | | | deleted |
 | IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | open |
 | IQ-03 | A recording shall download as an IQ file plus metadata with frequency, rate, gain, module and build hashes, and counters | 4 | I | open |
-| IQ-04 | While the link is slower than the radio, the board shall buffer the difference, up to the recording buffer in "Limits"; when the buffer is full the recording shall end, marked as ended early, and never continue with a gap | 4 | T | open |
+| IQ-04 | While the link is slower than the radio, the board shall buffer the difference, up to the recording buffer in "Limits"; when the buffer is full the recording shall end, marked as ended early, and never continue with a gap | 4 | T | met 2026-12-01: recordings at 23.04, 30.72 and 61.44 MSPS fill the ring and end `buffer_full`, ended early, with every sample sent following the loopback count and none lost (`make recorder-test`) |
 | IQ-05 | The board shall hold a recording only in its buffer while it streams; permanent storage is the laptop's.  One recording at a time | 4 | I | open |
-| IQ-06 | The recorder shall take raw IQ of the whole band from the static capture path, as 16-bit samples at the radio's sample rate, whatever decoder is loaded | 4 | T | open |
-| IQ-07 | A recording shall continue through a decoder switch with no lost samples | 4 | T | open |
-| IQ-08 | A recording that loses samples shall end at the last sample before the loss, and report where the loss began, how many samples were lost and the cause | 4 | T | open |
+| IQ-06 | The recorder shall take raw IQ of the whole band from the static capture path, as 16-bit samples at the radio's sample rate, whatever decoder is loaded | 4 | T | met 2026-12-01: the loopback count recorded from the static capture path at every rate from 2.083 to 61.44 MSPS, 16-bit, every sample exact, with `null-v1` and through switches to `spectrum-v1` (`make recorder-test`) |
+| IQ-07 | A recording shall continue through a decoder switch with no lost samples | 4 | T | met 2026-12-01: 100 switches during a 4 MSPS recording and 16 during a 30.72 MSPS one, no sample lost or out of order (`make recorder-test`) |
+| IQ-08 | A recording that loses samples shall end at the last sample before the loss, and report where the loss began, how many samples were lost and the cause | 4 | T | met 2026-12-01: a forced gap on the board ends the file at the sample the counters place it, with the lost count matching the loopback count's jump and the cause `ring_exhausted` (`make recorder-gap-test`); `refill_late` in the mock only, `memory_slow` in simulation |
 
 ## Network and trust (NET)
 
@@ -230,7 +230,7 @@ before.  Until then the values below are TBD and the provisional limits apply.
 | PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two NBFM limits are provisional until that module first runs |
 | PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | open |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in `verification.md` |
-| PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md` |
+| PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md`; while recording at every rate, 2026-12-01: "Recorder measurements" |
 
 ### Acceptance limits
 
