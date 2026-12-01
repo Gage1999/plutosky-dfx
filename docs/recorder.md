@@ -226,6 +226,17 @@ register reads the last snapshot, not the live counters:
   cycles of each clock
 - GAP_MEMORY is the cause over a gap's first 16 cycles: the burst memory
   level crosses two clocks and arrives a few cycles after the first refusal
+- With no IIO buffer enabled the packer keeps offering beats, so
+  REFUSED_NO_BLOCK grows while nothing captures: about 15 M beats per
+  second at 30.72 MSPS.  Only the window counts matter to a recording
+
+On the board, 2026-12-01, release `5d97d075`: the B1 probe captured the
+counting pattern at 30.72 MSPS with 4 blocks of 262144 samples and was
+stopped for 0.3 s to force a gap.  The counters put the gap at sample
+49283072, where the probe found the pattern's first jump (block 188), and
+gave its length as 7286564 samples, which matches the jump modulo the
+pattern's period of 1048574; cause no block.  Words written plus words
+refused matched the elapsed time at the sample rate.
 
 ### Kernel patch: reconsidered
 
