@@ -639,8 +639,9 @@ Not checked yet:
 
 `make sim` lints the custom RTL in `hw/ip/` with Verilator and runs its
 self-checking test benches: Icarus Verilog for everything except
-`ingress_cdc`, which contains a Xilinx XPM FIFO and so runs in Vivado's
-simulator, xsim.  No board needed.  Logs go to `build/sim/`.
+`ingress_cdc` and `capture_counters`, which contain Xilinx XPM macros and
+so run in Vivado's simulator, xsim.  No board needed.  Logs go to
+`build/sim/`.
 
 | Test bench | Covers |
 |---|---|
@@ -649,6 +650,7 @@ simulator, xsim.  No board needed.  Logs go to `build/sim/`.
 | `hw/ip/shell/tb/ingress_cdc_tb.sv` | `ingress_cdc` with the real XPM FIFO, two unrelated clocks |
 | `hw/ip/spectrum_v1/tb/spectrum_v1_tb.sv` | `spectrum_v1` against its integer model, see `spectrum-v1.md` |
 | `hw/ip/shell/tb/spectrum_static_tb.sv` | `spectrum_static` behind a `shell_top` of its own, beside a second `shell_top` on the same sample stream, see `static-spectrum.md` |
+| `hw/ip/capture/tb/capture_counters_tb.sv` | `capture_counters` on ADI's own `axi_dmac_transfer`, two clocks as on the board: a clean run, no transfer, memory stalled across a block boundary, refusals before the first transfer, snapshots back to back; every count against the words that reached memory, see `recorder.md` |
 
 What the `null_v1` bench checks, against `rm-interface.md`:
 

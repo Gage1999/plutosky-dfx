@@ -24,7 +24,8 @@ add_files -norecurse -fileset sources_1 [list \
   "$shell_ip_dir/spectrum_v1/spectrum_v1.v" \
   "$shell_ip_dir/spectrum_v1/spectrum_v1_rom.v" \
   "$shell_ip_dir/common/sdp_ram.v" \
-  "$shell_ip_dir/rm_common/rm_ctrl.v" ]
+  "$shell_ip_dir/rm_common/rm_ctrl.v" \
+  "$shell_ip_dir/capture/capture_counters.v" ]
 update_compile_order -fileset sources_1
 
 ## Connects one AXI4-Lite slave interface of a cell to the GP0 interconnect
@@ -163,6 +164,21 @@ assign_bd_address -offset 0x00000000 -range 0x00010000 \
 
 shell_egress_dma axi_spectrum_dma spectrum_shell
 
+# capture counters: watch the IIO capture DMA's input, so a recording can place and explain any
+# samples it refused.  BACKLOG_BURSTS is that DMA's FIFO_SIZE, its default of 8
+
+create_bd_cell -type module -reference capture_counters capture_counters
+set_property CONFIG.BACKLOG_BURSTS 8 [get_bd_cells capture_counters]
+
+ad_connect util_ad9361_divclk/clk_out capture_counters/dma_clk
+ad_connect util_ad9361_divclk_reset/peripheral_aresetn capture_counters/dma_resetn
+ad_connect util_ad9361_adc_pack/packed_fifo_wr_en capture_counters/beat_offered
+ad_connect axi_ad9361_adc_dma/fifo_wr_overflow capture_counters/beat_refused
+ad_connect axi_ad9361_adc_dma/fifo_wr_xfer_req capture_counters/dma_busy
+ad_connect axi_ad9361_adc_dma/dest_diag_level_bursts capture_counters/dma_burst_level
+ad_connect $sys_cpu_clk capture_counters/clk
+ad_connect $sys_cpu_resetn capture_counters/resetn
+
 # system id
 
 ad_ip_instance axi_sysid axi_sysid_0
@@ -189,6 +205,7 @@ ad_cpu_interconnect 0x7C440000 axi_rm_egress_dma
 shell_cpu_interconnect 0x44A30000 spectrum_shell s_axil_shell
 shell_cpu_interconnect 0x44A40000 spectrum_shell s_axil_window
 ad_cpu_interconnect 0x7C460000 axi_spectrum_dma
+shell_cpu_interconnect 0x44A50000 capture_counters s_axil
 
 # HP0 is otherwise unused, so egress frames never queue behind IIO capture
 ad_mem_hp0_interconnect $sys_cpu_clk sys_ps7/S_AXI_HP0

@@ -152,9 +152,15 @@ ad_ip_parameter axi_ad9361_adc_dma CONFIG.DMA_2D_TRANSFER 0
 ad_ip_parameter axi_ad9361_adc_dma CONFIG.DMA_SG_TRANSFER 1
 ad_ip_parameter axi_ad9361_adc_dma CONFIG.DMA_DATA_WIDTH_SRC 64
 ad_ip_parameter axi_ad9361_adc_dma CONFIG.DMA_DATA_WIDTH_SG 64
+# the burst memory's fill level, which the capture counters read to tell a slow memory side
+# from a DMA with nothing to write into
+ad_ip_parameter axi_ad9361_adc_dma CONFIG.ENABLE_DIAGNOSTICS_IF 1
 
 ad_connect util_ad9361_divclk/clk_out axi_ad9361_adc_dma/fifo_wr_clk
-ad_connect util_ad9361_adc_pack/packed_fifo_wr axi_ad9361_adc_dma/fifo_wr
+# pin by pin rather than as one interface, so the capture counters can join the same nets
+ad_connect util_ad9361_adc_pack/packed_fifo_wr_en axi_ad9361_adc_dma/fifo_wr_en
+ad_connect util_ad9361_adc_pack/packed_fifo_wr_data axi_ad9361_adc_dma/fifo_wr_din
+ad_connect axi_ad9361_adc_dma/fifo_wr_overflow util_ad9361_adc_pack/packed_fifo_wr_overflow
 ad_connect util_ad9361_adc_pack/packed_sync axi_ad9361_adc_dma/sync
 ad_connect $sys_cpu_resetn axi_ad9361_adc_dma/m_dest_axi_aresetn
 ad_connect $sys_cpu_resetn axi_ad9361_adc_dma/m_sg_axi_aresetn

@@ -211,6 +211,7 @@ reference to calibrate the taps that align the LVDS receive data.
 | 0x44A20000 | RM window | UIO, from the loaded module's overlay |
 | 0x45000000 | `axi_sysid` | UIO, `sysid` |
 | 0x7C440000 | `axi_rm_egress_dma` | UIO, `rm-egress-dma`, with the frame memory |
+| 0x44A50000 | `capture_counters` (`recorder.md`) | UIO, `capture-counters` |
 
 The first four match the radio addresses the vendor firmware used.  The
 rest belong to the static shell (`static-shell.md`); their device tree nodes

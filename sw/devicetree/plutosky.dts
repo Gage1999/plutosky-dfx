@@ -965,6 +965,11 @@
 			reg = <0x7c460000 0x1000 0x17e00000 0x100000>;
 			interrupts = <0x00 0x34 0x04>;
 		};
+
+		capture-counters@44a50000 {
+			compatible = "generic-uio";
+			reg = <0x44a50000 0x1000>;
+		};
 	};
 
 	leds {

@@ -13,13 +13,23 @@ SPECTRUM_MODEL := spectrum_v1/tb/spectrum_model.py
 SHELL_RTL := shell/shell_top.v shell/shell_ctrl.v shell/rm_decoupler.v shell/ingress_gate.v shell/egress_gate.v
 LINT := verilator --lint-only -Wall -Wno-DECLFILENAME
 
+CAPTURE_COUNTERS := capture/capture_counters.v $(AXIL)
+ADI_LIB := $(abspath ../../third_party/adi-hdl/library)
+ADI_DMAC := $(addprefix $(ADI_LIB)/axi_dmac/,axi_dmac_transfer.v dmac_2d_transfer.v dmac_sg.v \
+	request_arb.v request_generator.v splitter.v axi_dmac_resize_src.v axi_dmac_resize_dest.v \
+	axi_dmac_burst_memory.v axi_dmac_reset_manager.v data_mover.v axi_register_slice.v \
+	src_fifo_inf.v axi_dmac_response_manager.v dest_axi_mm.v response_handler.v \
+	address_generator.v tb/axi_write_slave.v tb/axi_slave.v) \
+	$(ADI_LIB)/util_axis_fifo/util_axis_fifo.v $(ADI_LIB)/util_cdc/sync_bits.v \
+	$(ADI_LIB)/util_cdc/sync_event.v $(ADI_LIB)/common/ad_mem_asym.v
+
 XPM := $(XILINX_VIVADO)/data/ip/xpm
 XPM_SOURCES := $(XPM)/xpm_cdc/hdl/xpm_cdc.sv $(XPM)/xpm_memory/hdl/xpm_memory.sv \
 	$(XPM)/xpm_fifo/hdl/xpm_fifo.sv $(XILINX_VIVADO)/data/verilog/src/glbl.v
 
-.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc
+.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc sim-capture_counters
 
-sim: lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc
+sim: lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc sim-capture_counters
 
 lint:
 	$(LINT) --top-module null_v1 $(NULL_V1)
@@ -30,6 +40,7 @@ lint:
 	$(LINT) --top-module egress_gate shell/egress_gate.v
 	$(LINT) --top-module shell_top $(SHELL_RTL) $(AXIL)
 	$(LINT) --top-module spectrum_static shell/spectrum_static.v $(SPECTRUM_V1)
+	$(LINT) --top-module capture_counters_core capture/capture_counters.v
 
 # a run that ends without printing PASS is a failure
 sim-null_v1:
@@ -75,3 +86,16 @@ sim-ingress_cdc:
 	cd $(SIM_BUILD)/ingress_cdc && xelab -nolog -timescale 1ns/100ps ingress_cdc_tb glbl -s ingress_cdc_tb
 	cd $(SIM_BUILD)/ingress_cdc && xsim -nolog ingress_cdc_tb -R | tee $(SIM_BUILD)/ingress_cdc_tb.log
 	grep -qx PASS $(SIM_BUILD)/ingress_cdc_tb.log
+
+# xsim against ADI's own DMA core: its util_axis_fifo has a zero-width repeat in a branch the
+# DMA never takes, which xelab rejects unless relaxed.  The register block is not linted:
+# verilator cannot read the XPM sources
+sim-capture_counters:
+	test -n "$(XILINX_VIVADO)" || { echo "sim-capture_counters: Vivado is not on PATH"; exit 1; }
+	mkdir -p $(SIM_BUILD)/capture_counters
+	cd $(SIM_BUILD)/capture_counters && xvlog -nolog -sv -i $(ADI_LIB)/axi_dmac $(XPM_SOURCES) $(ADI_DMAC) \
+		$(addprefix $(CURDIR)/,$(CAPTURE_COUNTERS)) $(CURDIR)/capture/tb/capture_counters_tb.sv
+	cd $(SIM_BUILD)/capture_counters && xelab -nolog --relax -timescale 1ns/100ps capture_counters_tb glbl \
+		-s capture_counters_tb
+	cd $(SIM_BUILD)/capture_counters && xsim -nolog capture_counters_tb -R | tee $(SIM_BUILD)/capture_counters_tb.log
+	grep -qx PASS $(SIM_BUILD)/capture_counters_tb.log

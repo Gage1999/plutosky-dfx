@@ -113,7 +113,8 @@ setting up and tearing down an IIO buffer costs about 2.8 ms per MiB, so
 about 1.4 s for 64 x 8 MiB with the pool idle.  With 250 MB of `/tmp`
 pages lent into the pool, the first setup took 1.3 s longer while the
 kernel moved them out; later ones were back to 1.4 s.  It never failed in
-8 tries.
+8 tries.  The user accepted a start 1.5 to 3 s after the request, so the
+ring stays per recording; the service's own measurement in B3 confirms it.
 
 ## How a recording ends
 
@@ -167,16 +168,21 @@ clock crossing, is built to read faster than it is written
 
 ### Capture counters in the static design
 
-Four counters, beside the `util_cpack2` to `axi_dmac` connection, read by
-the service.  The DMA's `fifo_wr_overflow` marks a refused sample and its
-`fifo_wr_xfer_req` a block in progress:
+`capture_counters` (`hw/ip/capture/capture_counters.v`), beside the
+`util_cpack2` to `axi_dmac` connection, read by the service.  It counts
+64-bit beats: with RX1 alone a beat is 2 samples.  The DMA's
+`fifo_wr_overflow` marks a refused beat.  A refusal is the memory side's
+when the DMA's `fifo_wr_xfer_req` shows a transfer in progress or its burst
+memory is full (`dest_diag_level_bursts`, enabled for this): across a block
+boundary a backed-up DMA drops its transfer flag while it waits, so the flag
+alone would call that "no block".
 
 | Counter | Counts |
 |---|---|
-| Accepted | 64-bit: samples the DMA wrote to memory |
-| Dropped, no block | 64-bit: samples refused while no block was in progress |
-| Dropped, block in progress | 64-bit: samples refused while a block was in progress |
-| Gap at | latched: the accepted count at the first refused sample that follows an accepted one, after arming |
+| Accepted | 64-bit: beats the DMA wrote to memory |
+| Refused, no block | 64-bit: beats refused with no transfer in progress and the burst memory not full |
+| Refused, memory | 64-bit: beats refused with a transfer in progress or the burst memory full |
+| Gap at | latched: the accepted count at the first refused beat that follows an accepted one, after arming |
 
 - The service reads the accepted count and arms the latch while the DMA is
   idle, just before it enables the buffer.  Every sample accepted after
@@ -190,9 +196,36 @@ the service.  The DMA's `fifo_wr_overflow` marks a refused sample and its
 - The hardware sees every sample, so position and length need no timing
   guesses.  A static rebuild, release and flash carry it, with the memory
   changes above
-- Which `axi_dmac` signals mark a written and a refused sample, given
-  its synchronized transfer start, is settled in B3 in simulation against
-  the ADI core
+- Each counter exists twice: running since configuration, and for the
+  armed window only.  ARM clears the window; DISARM freezes it
+- `make sim` checks it against ADI's own `axi_dmac_transfer`, every
+  offered beat carrying its index, so the words in memory show which beats
+  were refused (`hw/ip/capture/tb/capture_counters_tb.sv`): a clean run, a
+  DMA with no transfer, memory stalled across a block boundary, and beats
+  refused before the first transfer, which are not a gap
+
+Registers, 4 KiB at 0x44A50000, UIO `capture-counters`.  Every counter
+register reads the last snapshot, not the live counters:
+
+| Offset | Name | Access | Meaning |
+|---|---|---|---|
+| 0x00 | MAGIC | R | 0x544E4350, "PCNT" |
+| 0x04 | VERSION | R | 0x00000100 |
+| 0x08 | CONTROL | W | bit 0 SNAPSHOT, bit 1 ARM, bit 2 DISARM; each takes a snapshot.  Dropped while BUSY |
+| 0x0C | STATUS | R | bit 0 BUSY; bits 8 to 11 the snapshot's ARMED, STARTED, GAP_SEEN, GAP_MEMORY; bits 16 to 31 snapshots taken |
+| 0x10, 0x14 | ACCEPTED | R | low and high words |
+| 0x18, 0x1C | REFUSED_NO_BLOCK | R | |
+| 0x20, 0x24 | REFUSED_MEMORY | R | |
+| 0x28, 0x2C | WIN_ACCEPTED | R | since ARM |
+| 0x30, 0x34 | WIN_REFUSED_NO_BLOCK | R | since the window's first accepted beat |
+| 0x38, 0x3C | WIN_REFUSED_MEMORY | R | since the window's first accepted beat |
+| 0x40, 0x44 | WIN_GAP_AT | R | valid when GAP_SEEN |
+
+- To read: wait for BUSY to clear, write CONTROL, wait for BUSY to clear
+  and the snapshot count to move, then read.  A snapshot takes a few
+  cycles of each clock
+- GAP_MEMORY is the cause over a gap's first 16 cycles: the burst memory
+  level crosses two clocks and arrives a few cycles after the first refusal
 
 ### Kernel patch: reconsidered
 
@@ -213,15 +246,15 @@ reverses the earlier choice of the patch.
 
 ### The cause of a gap
 
-The two dropped counters say whether the DMA had a block; the service adds
-whether it had free blocks queued with the kernel at that point, from its
-own count of blocks handed back and blocks received.
+The two refused counters say whether the memory side held the DMA back;
+the service adds whether it had free blocks queued with the kernel at that
+point, from its own count of blocks handed back and blocks received.
 
 | `loss_cause` | Meaning | Signature |
 |---|---|---|
-| `ring_exhausted` | the service held every block: the stop at 4 free blocks came too late | no block in progress, none queued by the service |
-| `refill_late` | free blocks were queued, but the driver did not give the DMA its next one in time | no block in progress, blocks queued by the service |
-| `memory_slow` | the DMA had a block, but memory took the samples too slowly | refused while a block was in progress |
+| `ring_exhausted` | the service held every block: the stop at 4 free blocks came too late | refused with no block, none queued by the service |
+| `refill_late` | free blocks were queued, but the driver did not give the DMA its next one in time | refused with no block, blocks queued by the service |
+| `memory_slow` | memory took the samples too slowly | refused with a transfer in progress or the burst memory full |
 
 If both dropped counters moved, the cause is the one with the larger
 count, and the metadata keeps both counts.
