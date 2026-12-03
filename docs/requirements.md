@@ -183,7 +183,7 @@ Scenario S2.
 | SPEC-03 | The spectrum shall count the samples it uses, and with automatic averaging, the default, use the share its engine allows: 46 to 57 % at 30.72 MSPS, and at 14 MSPS and below every sample of a row's blocks.  The UI shall show the share | 4 | T | met 2026-11-30 with `spectrum-v1` 1.2.0: `make spectrum-test`, the service's choice uses 56.7, 52.3 and 46.0 % at N = 256, 1024 and 4096 at 30.72 MSPS, and at 7.68 MSPS 99.87 and 99.73 % for N = 1024 and 4096, every sample of each row's blocks.  The page's figure matches the counters (`make ui-test`, `make ui-board-test`) |
 | SPEC-04 | A change of FFT size, row time, sample rate or center frequency shall start a new spectrum epoch, so rows of two settings or tunings never share one | 4 | T | met 2026-11-26: contract test, mock and board |
 | NBFM-01 | The FM decoder shall apply a channel filter and decimator, an FM discriminator and an audio decimator, with the channel width as a setting: broadcast (200 kHz) first, narrowband widths later | 4 | T | open |
-| NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 16 bit; stereo and RDS in a later version) | 4 | D | open |
+| NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 24 bit; stereo and RDS in a later version) | 4 | D | open |
 | NBFM-03 | Audio underruns shall be counted and shown | 4 | T | open |
 | IQ-01 | deleted 2026-11-26: a recorder module, `iq-record-v1`, with decimation and framing.  Replaced by IQ-06: the recorder takes raw IQ from the static capture path.  Recording a narrow slice through a tuner and decimator is a later step | | | deleted |
 | IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | met 2026-12-01: from the recorder card, the browser saves the data as it arrives (`make ui-board-test`, headless Chromium on the build host; the laptop run is UI-01's) |
@@ -270,7 +270,7 @@ documents.
 | Recording sample width | 16 bit | IQ-06 |
 | Spectrum row time | 100 ms by default, kept by automatic averaging; at most 20 rows per second to a client | SPEC-02 |
 | RM share of the partition | 70 % of LUTs (9800), of block RAM tiles (28) and of DSP blocks (42) | STA-09 |
-| Audio format | 48 kHz, mono, 16 bit | NBFM-02 |
+| Audio format | 48 kHz, mono, 24 bit in a 32-bit word | NBFM-02 |
 | Quiesce timeout | 1 s | DFX-03 |
 | Supported sample rate | 2.083 to 30.72 MSPS | RAD-07 |
 
