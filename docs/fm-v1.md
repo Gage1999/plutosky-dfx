@@ -2,12 +2,12 @@
 
 FM broadcast receiver module: tuner, filters, discriminator and audio; registers, scales, payload and timing.
 
-Status: reviewed, Phase 4 step C1: drafted 2026-12-01, every call
-decided by 2026-12-03.  Nothing is built.  The text follows the decisions
-in "Decided at review"; "Calls" keeps the options as first put.  The
-filter lengths and widths below come from a floating-point design check;
-step C2's integer model sets the final values, and this page is updated
-with them.
+Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
+2026-12-03).  Step C2, the integer model, done 2026-12-03.  No RTL yet.
+The text follows the decisions in "Decided at review"; "Calls" keeps the
+options as first put.  Widths, rounding and
+coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
+"Arithmetic" lists them and "Changed by the model" what C2 changed.
 
 The common registers, streams and frame header are in `rm-interface.md`.
 Decided before this draft (2026-11-30): the name `fm-v1`, module ID 4,
@@ -108,15 +108,17 @@ Example: radio at 98.0 MHz and 30.72 MSPS, station 99.9 MHz.  The offset is
 - One step of `TUNE_STEP` is 7.2 mHz at 30.72 MSPS: any station frequency
   is reached exactly enough
 - The phase is 32 bits; its top 12 bits address a quarter-wave sine table
-  of 1024 entries of 18 bits.  The 20 bits below them, the leftover angle
-  d, correct the table's values by one Taylor step (F3): sin(a + d) =
-  sin(a) + d x cos(a), cos(a + d) = cos(a) - d x sin(a), two multipliers
-- Spurs: the worst over 16 tuning steps is 128 dB under the signal; the
-  table alone would leave 70 dB.  A spur is a faint copy of every signal
-  in view at another frequency, so a strong station 70 dB down could land
-  on a weak one
+  of 1024 entries of 18 bits, taken at the middle of each step.  The 20
+  bits below them, the leftover angle d from that middle, correct the
+  table's values by one Taylor step (F3): sin(a + d) = sin(a) + d x
+  cos(a), cos(a + d) = cos(a) - d x sin(a).  Three multipliers: one turns
+  d into radians, two form the corrections
+- Spurs: the worst over 65 tuning steps, 17 on the US grid and 48 at
+  random, is 123 dB under the signal; the table alone would leave 70 dB.
+  A spur is a faint copy of every signal in view at another frequency, so
+  a strong station 70 dB down could land on a weak one
 - The mixer and the Taylor step take every input beat, up to 61.44 MSPS,
-  so their multipliers are not shared: about 6 DSP blocks
+  so their multipliers are not shared: 7 DSP blocks
 - Usable offsets: the station's +-100 kHz must sit inside the radio's
   analog bandwidth, so |offset| <= `rf_bandwidth_hz` / 2 - 100 kHz:
   +-10.9 MHz at the 22 MHz `fm-v1` sets
@@ -152,8 +154,8 @@ per second.
 |---|---|
 | Level at 75 kHz from the station, relative to 0 Hz | -1.76 dB |
 | Level at 100 kHz, the channel edge | -3.15 dB |
-| Signals that fold onto the channel (380 kHz and more from the station) | at least 61 dB down |
-| A station 400 kHz away, at its center | 72 dB down |
+| Signals that fold onto the channel (380 kHz and more from the station) | at least 61 dB down at R = 64 and above; 60.9 dB at R = 16, 59.3 dB at R = 5 |
+| A station 400 kHz away, at its center | 71.9 dB down |
 
 - The channel filter after it undoes the droop (F2, decided), so a
   station's level and power read the same anywhere in the channel
@@ -172,8 +174,8 @@ what the CIC loses there, so the two together are flat (F2).
 
 | Item | Value |
 |---|---|
-| CIC and channel filter together, over +-100 kHz | within 0.002 dB at R = 32 to 128; the edge 0.011 dB high at R = 16, 0.047 dB at R = 8, 0.12 dB at R = 5 |
-| Stopband | from +-140 kHz, at least 70 dB down |
+| CIC and channel filter together, over +-100 kHz | within 0.002 dB at R = 64 and 128, 0.003 dB at R = 32; up to 0.012 dB high at R = 16, 0.047 dB at R = 8, 0.12 dB at R = 5 |
+| Stopband | from +-140 kHz, 74 dB down |
 
 - The coefficients suit R = 64.  The CIC's droop changes a little at small
   R, which is the rise in the table
@@ -184,8 +186,8 @@ what the CIC loses there, so the two together are flat (F2).
 - Together with the CIC, a signal more than 140 kHz from the station
   reaches the discriminator at least 61 dB down.  The CIC sets that limit,
   for signals 380 kHz and more away (table above)
-- From a floating-point design (weighted least squares, 18-bit
-  coefficients); C2 sets the final taps
+- Designed by least squares with equal weight on both bands, rounded to
+  18 bits; the taps are `CHANNEL_HALF` in the model
 
 ### Discriminator
 
@@ -206,6 +208,7 @@ angle before it (call F4).
   112.5 degrees, well inside the half turn that can be told apart
 - The size of the signal does not enter: a weak station gives the same
   audio level as a strong one, only noisier
+- The first output after `RUN` 0 -> 1 is 0: no angle comes before it
 
 ### De-emphasis
 
@@ -235,8 +238,8 @@ fifth output is computed, which is the drop to 48 kHz.
 
 | Item | Value |
 |---|---|
-| Passband | 0 to 15 kHz, ripple under 0.01 dB |
-| Stopband | from 19 kHz, at least 60 dB down |
+| Passband | 0 to 15 kHz, within +-0.003 dB |
+| Stopband | from 19 kHz, 77 dB down |
 | Delay | 127 samples, 0.53 ms |
 
 - Broadcast audio ends at 15 kHz.  The 19 kHz pilot, sent at a tenth of
@@ -244,6 +247,9 @@ fifth output is computed, which is the drop to 48 kHz.
   de-emphasis and this filter
 - Anything left above 24 kHz would fold into the audio at 48 kHz; the
   filter removes it by more than 60 dB
+- Designed by least squares, stopband weighted 3, with 60 Lawson
+  reweightings toward equal ripple, rounded to 18 bits; the taps are
+  `AUDIO_HALF` in the model
 
 ### DC removal
 
@@ -277,6 +283,34 @@ samples; it never changes them (call F6).  The service does the muting.
 - The narrowband version uses the same squelch, where it matters more:
   voice channels are silent most of the time
 
+## Arithmetic
+
+Fixed by the model in C2.  "Round" is add half, then shift right.
+
+| Stage | Widths and rounding |
+|---|---|
+| Input | `I0` and `Q0`, low 12 bits, signed |
+| Oscillator table | 1024 entries of round((2^17 - 1) x sin(2 pi (m + 0.5) / 4096)), 18 bits; the phase's top 2 bits pick the quadrant, the next 10 the entry or its mirror |
+| Taylor step | d = the phase's low 20 bits - 2^19, signed.  delta = round(d x 102944 / 2^12), radians x 2^34 (102944 = 2 pi x 2^14).  sin = 4 sin_a + round(delta x cos_a / 2^32), cos = 4 cos_a - round(delta x sin_a / 2^32): 20 bits |
+| Mixer | round((I cos + Q sin) / 2^16) and round((Q cos - I sin) / 2^16): 16 bits, 8 times the input |
+| CIC | 51-bit integrators and combs, wrapping.  Output round(x / 2^(ceil(5 log2 R) - 8)): 24 bits, 2^11 times the input at a power-of-two R |
+| Channel filter | 63 taps of 18 bits, 2^17 = 1; the sum rounded by 2^17 and saturated to 24 bits; every second output |
+| CORDIC | I and Q times 2^6 into 32-bit x and y; a quarter turn first when x < 0; 16 rotations by atan(2^-k); the angle in 22 bits (6 fraction), rounded to 16.  Worst error 0.88 counts for inputs of 2^12 and up |
+| Discriminator | 16-bit difference of angles, wrapping; 0 for the first after `RUN` |
+| De-emphasis | 25-bit state, 8 fraction bits: y += round(alpha x (x x 2^8 - y) / 2^16); alpha 0 passes x x 2^8 |
+| Audio filter | 255 taps of 18 bits, 2^19 = 1; the sum rounded by 2^19; every fifth output |
+| DC removal | state with 12 more fraction bits: s += (x - x_prev) x 2^12 - round(s / 2^11); out = round(s / 2^12) |
+| Audio word | saturated to 24 bits, in bits 31:8 |
+| Power | exact I^2 + Q^2 of the channel filter's output; summed over 256 and 8192 samples; 256 x log2 from the leading one and the 10 bits below it, the table of `spectrum-v1`, less 256 x 8 or 256 x 13, kept from 0 to 65535 |
+
+- The squelch starts closed at `RUN` 0 -> 1, until its first decision;
+  it marks nothing while `SQUELCH_THRESHOLD` is 0
+- Checked against floating point (`--check`): at every R from 5 to 128 the
+  audio differs by 122 dB under a full-swing tone, and nothing saturates
+- Coefficients and tables are kept in the model as integers, so the ROMs
+  do not depend on the host's floating point; `--check` confirms a fresh
+  design rounds to the same values
+
 ## Audio scale
 
 An audio sample is the frequency swing at that moment over 120 kHz, as a
@@ -290,13 +324,13 @@ below are in units of 2^16, the top 16 bits of the word:
 | 7.5 kHz | 2048 | -24.1 dBFS |
 | 2 kHz | 546 | -35.6 dBFS |
 
-- 24 bits carry signal, about 26 at most, as C2's rounding budget sets;
-  the bits below are 0, except bits 1:0, `SETTLING` and `SQUELCHED`.
-  Each bit is about 6 dB: 16 bits would leave a floor 93 dB under a
-  full-swing tone after de-emphasis, which a strong station reaches
-  (1.4 dB more noise at 50 dB carrier-to-noise, 8 dB at 60 dB); 24 bits
-  leave 141 dB, never the
-  limit in real reception
+- 24 bits carry signal, bits 31:8 (C2); bits 7:2 are 0 and bits 1:0 are
+  `SETTLING` and `SQUELCHED`.  Each bit is about 6 dB: 16 bits would
+  leave a floor 93 dB under a full-swing tone after de-emphasis, which a
+  strong station reaches (1.4 dB more noise at 50 dB carrier-to-noise,
+  8 dB at 60 dB); 24 bits leave 141 dB, never the limit in real
+  reception.  The module's rounding, this word included, adds 0.015 dB
+  of audio noise at 60 dB carrier-to-noise and 0.08 dB at 70 dB
 - More than about 24 bits would carry nothing: the browser turns each
   sample into a 32-bit float, which keeps 24 bits
 - Bits 1:0 are at most 3 x 2^-31 of full scale, 177 dB down: a reader
@@ -334,9 +368,11 @@ All are updated at the end of each window of 8192 samples at 240 kHz,
 - At the largest possible swing the total takes 37 years to overflow
 - Channel power needs no long average: an FM signal's strength does not
   move with the music, only with noise and fading
-- One step of `CHANNEL_POWER` is 0.0118 dB, as in `spectrum-v1`.  The
-  value of a full-scale tone is set by the model in C2; the service turns
-  it into dBFS, corrected for the CIC level at the rate in use
+- One step of `CHANNEL_POWER` is 0.0118 dB, as in `spectrum-v1`.  A
+  full-scale tone, 2048 at the input, reads 11264 (256 x 44) when R is a
+  power of two.  At other R the CIC's level adds 512 x log2(R^5 /
+  2^ceil(5 log2 R)) steps: -200 (-2.35 dB) at R = 5.  The service turns
+  the reading into dBFS
 - Reading: `MEASUREMENTS`, then `CHANNEL_POWER` and both words of
   `FREQ_TOTAL`, then `MEASUREMENTS` again; if it moved, read again.
   `CHANNEL_POWER` or `SWING_PEAK` alone is one word and needs no check
@@ -359,7 +395,8 @@ Peak swing:
   Until the first window after `RUN` 0 -> 1 ends, the register reads
   0x7FFF8000, the lowest above the highest: no reading yet
 - On the recordings: 99.9 MHz, about 36 dB above the noise, read 75.8 kHz
-  in the median window and 79.6 to 83.3 kHz over each 1.09 s.  With noise
+  in the median window and 78.8 to 82.8 kHz in `SWING_PEAK` (the model,
+  2 s).  With noise
   added, the median window rose 0.6 kHz at 30 dB carrier-to-noise, 5 kHz
   at 20 dB and 19 kHz at 12 dB
 - 95.1 MHz, about 6 to 8 dB above the noise, reads the 120 kHz limit.
@@ -367,6 +404,14 @@ Peak swing:
   a click, and each click is a spike to the limit.  So the reading means
   something only on a station well above the noise, which the signal
   meter beside it shows
+- Multipath shows too.  Over 60 s of 99.9 MHz (2026-12-03) the median
+  window read 75.8 kHz and 99 % of windows at most 81.8 kHz, but 6 of
+  1757 windows held one sample of 93 to 107 kHz, each where the signal's
+  size dipped for a moment, so 11 % of the 1.09 s readings showed over
+  90 kHz.  Kept as it is (C2 review): a median of 3 samples before the
+  peak, or the second highest sample per window, would reject most of
+  them (0.1 % and 1.9 % of readings) but read real peaks low (2.5 and
+  1.2 kHz at the median)
 
 ## Extension registers
 
@@ -390,18 +435,20 @@ Peak swing:
   value outside its range gives `ERROR_CODE` 0x0001 and the module stays
   idle
 - Live registers (F8, decided) may be written while the module runs.
-  `DEEMPH_ALPHA` takes effect at the next 240 kHz sample, the squelch
-  registers at the next decision.  The filters keep their state, so
-  nothing restarts and none of these is heard as a click
+  Every live write takes effect at the next audio-sample boundary, every
+  10 x R input beats (C2), so the module and the model agree sample for
+  sample.  The filters keep their state, so nothing restarts and none of
+  these is heard as a click
 - A `TUNE_STEP` write is a retune.  For about 0.13 ms the channel filter
   holds both stations, and the discriminator turns that into a burst: on
-  the recording, 99.9 to 97.5 MHz, a peak of -10 dBFS, above -60 dBFS for
-  about 3.6 ms
+  the recordings, three retunes from 99.9 MHz to 95.1 and 99.1 MHz, a
+  peak of -7.5 to -13 dBFS, above -60 dBFS for at most 1 ms (48 samples)
+  from the new step (C2; the first estimate said 3.6 ms)
 - To hide it, the module sets `SETTLING`, bit 1 of each audio sample, from
   the write on, and keeps the old step for 240 audio samples (5 ms) while
   the service fades out.  Then it takes the new step and keeps `SETTLING`
   for 192 samples (4 ms) after the first sample with new input in it:
-  about 10 ms marked in all.  C2's model confirms the lengths
+  432 samples, 9 ms, marked in all, with four times the burst's length
 - A `TUNE_STEP` write while `SETTLING` is set replaces the step waiting to
   be taken and starts the 5 ms hold again, so a run of writes stays muted
   until it ends
@@ -409,6 +456,16 @@ Peak swing:
   moving its center: the service sets it, waits 5 ms for its fade, changes
   the radio and `TUNE_STEP`, then clears it.  However long the radio takes
   to settle, everything between is marked
+- The first 192 audio samples after `RUN` 0 -> 1 are marked `SETTLING`
+  too (C2): the filters fill from zero, and while the channel filter
+  fills, its outer taps' signs turn the angle by half a turn, spikes of
+  up to 120 kHz in the discriminator
+- The DC removal carries the old station's slowest content across a
+  retune and takes it out over about 43 ms.  For stations above the FM
+  threshold that is the difference of their tuning errors: 674 Hz is 184
+  counts, -45 dBFS; 50 Hz is -67 dBFS.  Such stations share the radio's
+  crystal error, so only their own errors count.  It lies below 4 Hz and
+  is not marked
 - `FRAME_BYTES` = 32 + 4 x `FRAME_SAMPLES`: 7712 at reset
 
 ## Timing
@@ -466,14 +523,16 @@ Estimate, to be measured in C4:
 |---|---|---|---|---|
 | LUTs | about 3000 | 14000 | about 21 % | 70 % |
 | Block RAM tiles | 5 to 6 | 40 | about 14 % | 70 % |
-| DSP blocks | about 12 | 60 | about 20 % | 70 % |
+| DSP blocks | about 13 | 60 | about 22 % | 70 % |
 
 - The CIC's 51-bit adders are most of the LUTs.  The block RAM holds the
   two frame buffers, the audio filter's samples and coefficients, and the
   sine and log tables
 - Far less block RAM than `spectrum-v1` (27.5 tiles): no filter holds
   more than 255 samples
-- The oscillator's Taylor step (F3) costs 2 DSP blocks
+- The oscillator's Taylor step (F3) costs 3 DSP blocks
+- The power sums square 24-bit samples: two DSP blocks, or two passes of
+  a shared one
 - 32-bit audio words double the two frame buffers, each up to 2048
   samples: from about 2 tiles to 4
 - The droop correction (F2) costs 18 more coefficients and 12 more
@@ -492,11 +551,12 @@ Estimate, to be measured in C4:
 - `RUN` 1 -> 0 drops `s_axis_tready` at once.  A frame already on the
   output is sent complete; the frame being filled is abandoned.  `IDLE`
   follows within about 30 cycles, or at the end of the frame
-- The self-test feeds a shift-register sequence into the tuner, a beat
-  every 3 cycles, with R = 64, a fixed `TUNE_STEP`, 75 us de-emphasis and
-  256 audio samples, and folds them into the same 32-bit signature
-  register as `null-v1`.  About 491520 cycles, 4.9 ms.  The expected
-  `SELFTEST_SIGNATURE` comes from the model
+- The self-test feeds the shift-register sequence of `spectrum-v1` into
+  the tuner (`I` from bits 11:0, `Q` from bits 27:16), a beat every 3
+  cycles, with R = 64, `TUNE_STEP` 0x0FD55555, 75 us de-emphasis and 256
+  audio samples.  Each 64-bit beat of two words folds into the same
+  32-bit signature register as `null-v1`.  About 491520 cycles, 4.9 ms.
+  Expected `SELFTEST_SIGNATURE` 0xADBABD9E, from the model
 
 ## Service and browser
 
@@ -621,8 +681,8 @@ The structure takes these as additions, not rework:
 
 | Step | Check |
 |---|---|
-| C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts" |
-| C3, test bench | every output word equal to the model, at several R, with live writes, quiesce, invalid settings and self-test, in the manner of `spectrum-v1` |
+| C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
+| C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1` |
 | C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle |
 | C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays |
 | C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |
@@ -644,6 +704,20 @@ The structure takes these as additions, not rework:
 | F10 | the user sets the station's frequency, with no default; the service computes from the center the radio reports.  At load the center is parked on the quietest spot within 1 MHz of 98.0 MHz, `rf_bandwidth_hz` 22 MHz; the user may move it by hand or park again.  `SETTLING_HOLD` marks any radio change made while playing | 2026-12-02 |
 | F11 | scheduled audio buffers, the player behind a narrow interface; the buffer 100 ms, 40 ms more after each underrun up to 200 ms, easing back; drift taken up by resampling within 0.1 %, with the page's own 32-tap interpolation; a 5 ms fade scheduled ahead of every gap and a 5 ms fade-in after it; the service's audio path at real-time priority.  An AudioWorklet waits for HTTPS on the board, not planned | 2026-12-03 |
 | F12 | the level meter in the browser, from the audio as received, before the volume: RMS over 300 ms, the peak of the last second.  A peak swing readout in the module, `SWING_PEAK`: the highest and lowest discriminator output over the last 1.09 s, without `SETTLING` samples.  The service reads channel power and swing with each audio frame and sends them with it, 25 a second; all three meters move when their audio plays | 2026-12-03 |
+| C2 review | the model's changes below accepted.  `SWING_PEAK` keeps the highest sample, multipath spikes included: the alternatives read real peaks low | 2026-12-03 |
+
+## Changed by the model
+
+Accepted by the user at the C2 review, 2026-12-03.
+
+| Change | Why |
+|---|---|
+| Three multipliers in the Taylor step, not two | d has to be turned into radians (x 2 pi) before the two corrections; 7 DSP blocks at the input rate, about 13 in all |
+| The first discriminator output after `RUN` is 0, and the first 192 audio samples are marked `SETTLING` | the filters fill from zero: the first difference had no angle before it, and the channel filter's filling turned the angle by half a turn, spikes that `SWING_PEAK` held for 1.09 s |
+| Every live write takes effect at the next audio-sample boundary | one rule for all live registers, so the test bench can compare every word with the model |
+| 24 bits of signal in the audio word | the rounding budget is met with room: 0.015 dB at 60 dB carrier-to-noise |
+| Retune marks: 432 samples, confirmed | the burst is over 1 ms after the new step, not the 3.6 ms first estimated |
+| Corrected figures | spurs 123 dB over 65 steps (128 dB was over 16); flatness 0.003 dB at R = 32; folding 59.3 to 61.1 dB by R; 400 kHz away 71.9 dB; filters 74 dB and 77 dB down |
 
 ## Calls
 

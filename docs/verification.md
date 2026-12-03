@@ -970,6 +970,10 @@ Passband at 61.44 MSPS, level against the band centre in dB:
 
 - on-board checks of the shell's interrupts and of a forced close inside a
   frame
-- a tone swept across the wide band, from TX to RX through a cable and a
-  fixed attenuator of 30 dB or more: flatness, image rejection and spurs
-  out to +-28 MHz, to add to `make radio-limits`
+- a tone swept across the wide band, from TX to RX through a cable:
+  flatness, image rejection and spurs out to +-28 MHz, to add to `make
+  radio-limits`.  The RX input is rated to +2.5 dBm and the TX gives up
+  to about +18 dBm with the PA variant, so the tool holds the AD9363's TX
+  attenuation at 40 dB or more, ramps the tone up from 89.75 dB, and on
+  any exit returns both TX channels to 89.75 dB with the DDS silent.  A
+  fixed attenuator of 30 dB or more may be added but is not required
