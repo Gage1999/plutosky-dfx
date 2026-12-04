@@ -69,6 +69,7 @@ lists them.
 | `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see `ui.md` |
 | `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see `verification.md` |
 | `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size, then the same tone from the static spectrum; see `spectrum-v1.md` and `static-spectrum.md` |
+| `make fm-test` | none | loads `fm-v1` through the deployed service and checks its readouts, squelch, retune marks and audio against loopback tones; see `fm-v1.md` |
 | `make phase3-test` | none | the Phase 3 exit test (DFX-14): 100 switches between `null-v1` and `spectrum-v1` through the deployed service, with switch times and the service's CPU and memory use; see `verification.md`.  `PHASE3_TEST_ARGS="--switches N"` changes the count |
 | `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see `verification.md`.  `UI_PERF_ARGS` passes options |
 | `make capture-probe` | `build/capture/capture-probe` | the capture path probe for the board, linked against the root filesystem's libiio |

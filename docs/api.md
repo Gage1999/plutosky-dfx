@@ -286,7 +286,7 @@ The list is the DFX manifest's module list; nothing else can be loaded
 | `spectrum` | beside `profiles`: `title`, `payload_format` and `parameters` of the static spectrum, in the same schema.  It is not a profile and cannot be named in a mode request |
 | `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
 | `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
-| `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one |
+| `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one, and `fm-v1` until its service support is built: for now its parameters are its start registers |
 | `payload_format` | name from the payload format registry in `rm-interface.md` |
 | `parameters` | ordered list; the UI builds the mode's controls from it |
 

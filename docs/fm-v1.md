@@ -5,7 +5,8 @@ FM broadcast receiver module: tuner, filters, discriminator and audio; registers
 Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
 2026-12-03).  Step C2, the integer model, done 2026-12-03.  Step C3, RTL
 and test bench, done 2026-12-04: equal to the model word for word in
-`make sim`; not yet built (C4).
+`make sim`.  Step C4, built and checked on the board 2026-12-04
+(`make fm-test`); the service loads it only as a test profile until C5.
 The text follows the decisions in "Decided at review"; "Calls" keeps the
 options as first put.  Widths, rounding and
 coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
@@ -396,6 +397,12 @@ Peak swing:
   does not read as swing.  A window with no samples left holds nothing.
   Until the first window after `RUN` 0 -> 1 ends, the register reads
   0x7FFF8000, the lowest above the highest: no reading yet
+- It sees the discriminator's whole band, to 120 kHz, not only the audio:
+  whatever the channel filter's edge lets through, 100 to 140 kHz from
+  the station, shows in it and not in the audio.  On the loopback a DDS
+  spur pair 78 dB under the tone, 127.5 kHz either side of it, moves a
+  steady tone's reading +-4 counts (15 Hz) while its audio holds within
+  0.3 counts
 - On the recordings: 99.9 MHz, about 36 dB above the noise, read 75.8 kHz
   in the median window and 78.8 to 82.8 kHz in `SWING_PEAK` (the model,
   2 s).  With noise
@@ -550,13 +557,21 @@ sim` fails if the committed file differs.  Test bench
 
 ## Size
 
-Estimate, to be measured in C4:
+Measured in the C4 build (2026-12-04, `make rm RM=fm_v1`, placed and
+routed in the partition), against the estimate made before the RTL:
 
-| Resource | Estimate | Partition | Share | Budget (STA-09) |
-|---|---|---|---|---|
-| LUTs | about 3000 | 14000 | about 21 % | 70 % |
-| Block RAM tiles | 5 to 6 | 40 | about 14 % | 70 % |
-| DSP blocks | about 13 | 60 | about 22 % | 70 % |
+| Resource | Estimate | Built | Partition | Share | Budget (STA-09) |
+|---|---|---|---|---|---|
+| LUTs | about 3000 | 4157 | 14000 | 29.7 % | 70 % |
+| Flip-flops | | 4470 | 28000 | 16.0 % | 70 % |
+| Block RAM tiles | 5 to 6 | 8 | 40 | 20.0 % | 70 % |
+| DSP blocks | about 13 | 19 | 60 | 31.7 % | 70 % |
+
+- Timing is met at 100 MHz: 0.291 ns setup slack in the whole design,
+  0.412 ns on the worst path inside the module
+- The estimate counted one DSP block per product.  A product wider than
+  one block's 25 x 18 bits takes two, chained
+- The estimate below is kept for its reasons; the build is the record
 
 - The CIC's 51-bit adders are most of the LUTs.  The block RAM holds the
   two frame buffers, the audio filter's samples and coefficients, and the
@@ -716,9 +731,51 @@ The structure takes these as additions, not rework:
 |---|---|
 | C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
 | C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1`.  Passed 2026-12-04 in `make sim`: five cases at R = 5, 8, 16, 64 and 128, all 5184 audio words of 91 frames equal to the model, every header field, with retunes, a retune under `SETTLING_HOLD`, de-emphasis changes, the squelch opening and closing, readouts at two window ends, random output back-pressure, frames dropped while the output stalled, quiesce with a frame held, clipping and `SATURATED`, seven invalid settings, and the self-test signature |
-| C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle |
+| C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle.  Passed 2026-12-04 in `make fm-test`, see "Board test": the offset within 0.0001 Hz, `CHANNEL_POWER` within 0.003 dB, the squelch, 432 samples `SETTLING`, the audio tone within 0.01 % flat and with de-emphasis.  At df = 2812.5 Hz, the DDS step nearest 3 kHz, the audio tone is exactly 384 counts.  `SWING_PEAK` is predicted from a capture through the module's own filters, not from the ideal tones: see "Readouts" |
 | C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays |
 | C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |
+
+### Board test
+
+`make fm-test` (`tools/fm-test.py`) loads the module through the deployed
+service at 30.72 MSPS, R = 64, with TX1 DDS tones fed back through the
+AD9363 digital loopback.  Nothing is transmitted.  It writes the live
+registers and reads the readouts with `devmem` over SSH, and takes the
+audio frames from the WebSocket.
+
+- Each tone is a whole number of DDS steps, 30.72 MHz / 65536 = 468.75 Hz,
+  read back from the DDS registers: the driver sets the lowest bit of every
+  step and reports a rounded frequency
+- A capture of 65536 samples is then one whole period of the tones, so it
+  gives their sizes and every error the module sees
+- `fm-v1` is a test profile in the service until C5: its parameters are
+  the start registers, and it is not offered in the UI
+
+| Check | Pass condition |
+|---|---|
+| `load` | the switch ends in `ACTIVE`, the self-test passed |
+| `capture` | the tone within 0.5 Hz of its DDS step, SNR at least 50 dB |
+| `offset` | two `FREQ_TOTAL` readings 1 s apart give the tone's offset from the tuned frequency within 0.01 Hz |
+| `power` | `CHANNEL_POWER` within 4 steps (0.05 dB) of 11264 + 512 x log2(size / 2048), the size from the capture |
+| `swing, 1 tone` and `swing, 2 tones` | `SWING_PEAK` within 1.7 counts of the range predicted from the capture through the CIC and channel filter, over every place the 240 kHz samples can fall |
+| `squelch` | with the threshold 0.75 dB above the tone, the tone stepped to 0.25 dB either side of the threshold and of the close level: every sample `SQUELCHED` while closed, none while open |
+| `settling` | a `TUNE_STEP` write and the write back each mark 432 samples `SETTLING` |
+| `audio, flat` and `audio, 75 us` | two tones 2812.5 Hz apart, the second half the first's size: the audio tone within 0.5 % of ratio x 768 counts, times the de-emphasis response at 240 kHz |
+| `health` | `ERROR_CODE` 0, no frame dropped in the module, none flagged `SATURATED` |
+| `restore` | `null-v1` is loaded again and `ACTIVE` |
+
+Run 2026-12-04, three times, all passing:
+
+| Check | Board | Predicted |
+|---|---|---|
+| offset | 12031.2524 Hz | 12031.2524 Hz |
+| power | 10239 | 10238.8 |
+| swing, 1 tone | 3289 or 3290 / 3281 | 3288.14 to 3288.83 / 3281.84 to 3282.40 |
+| swing, 2 tones | 3545 or 3546 / 2515 to 2517 | 3543.84 to 3544.82 / 2515.76 to 2517.76 |
+| squelch | closed at -277 and -21, open at +21 and -234, closed at -277 again (steps from the threshold, closing 255 below it) | |
+| settling | 432 samples, 9.0 ms | 432 |
+| audio, flat | 384.13 counts | 384.15 |
+| audio, 75 us | 231.43 counts | 231.44 |
 
 ## Decided at review
 
