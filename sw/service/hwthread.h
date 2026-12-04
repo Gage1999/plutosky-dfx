@@ -9,6 +9,8 @@
 
 // how long a request may wait behind a module switch before it is answered busy
 #define HWTHREAD_QUEUE_LIMIT_MS 5000
+// the audio path's real-time priority: below the recorder's capture thread, above every normal thread
+#define HWTHREAD_REALTIME_PRIORITY 40
 
 typedef void (*hw_job_fn)(void *argument);
 typedef int (*hw_poll_fn)(void);
@@ -33,5 +35,8 @@ bool hwthread_call_within(hw_job_fn job, void *argument, unsigned wait_ms);
 
 /* Queue job(argument) and return at once; argument must stay valid until the job has run */
 int hwthread_post(hw_job_fn job, void *argument);
+
+/* Raise the calling thread to HWTHREAD_REALTIME_PRIORITY; without the privilege it warns once and runs on */
+void hwthread_set_realtime(const char *who);
 
 #endif

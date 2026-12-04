@@ -5,6 +5,7 @@
 #ifndef WS_H
 #define WS_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "cJSON.h"
@@ -47,9 +48,10 @@ struct ws_frame *ws_frame_alloc(uint8_t **data);
 
 /*
  * Queue a filled frame of the given length for every client that can take it, and give the buffer back
- * The frame's header must hold one of the WS_FRAME_TYPE values
+ * The frame's header must hold one of the WS_FRAME_TYPE values. An unpaced frame goes to every client,
+ * outside the per-client frame rate limit: the audio stream's frames
  */
-void ws_frame_publish(struct ws_frame *frame, unsigned bytes);
+void ws_frame_publish(struct ws_frame *frame, unsigned bytes, bool paced);
 
 void ws_get_counters(struct ws_counters *counters);
 

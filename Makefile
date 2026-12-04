@@ -448,7 +448,7 @@ $(SVC_OUT)/host/third_party.o: $(SVC_LIB_HEADS)
 
 $(SVC_HOST): $(SVC_COMMON_SOURCES) $(SVC_SRC)/hw_fake.c $(SVC_HEADERS) $(SVC_OUT)/host/third_party.o $(SVC_OUT)/build_id.h
 	$(HOST_CC) $(SVC_HOST_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
-		$(SVC_COMMON_SOURCES) $(SVC_SRC)/hw_fake.c $(SVC_OUT)/host/third_party.o -o $@
+		$(SVC_COMMON_SOURCES) $(SVC_SRC)/hw_fake.c $(SVC_OUT)/host/third_party.o -lm -o $@
 
 svc-test: $(SVC_HOST)
 	tools/svc-contract-test.py --spawn $(SVC_HOST) --dfx-manifest $(SVC_FIXTURES)/dfx/manifest.json \
@@ -505,12 +505,12 @@ $(SVC_OUT)/target/third_party.o: $(SVC_LIB_HEADS) $(BUILD)/toolchain-linaro/.ext
 
 $(SVC_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/target/third_party.o $(SVC_OUT)/build_id.h
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) $(SVC_INCLUDES) -include $(SVC_OUT)/build_id.h \
-		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
+		$(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -lm -o $@
 
 # a test build: a recording runs past its reserve until the ring runs out; make recorder-gap-test only
 $(SVC_GAP_TARGET): $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_HEADERS) $(SVC_OUT)/target/third_party.o $(SVC_OUT)/build_id.h
 	$(SVC_CROSS)gcc $(SVC_TARGET_CFLAGS) $(SVC_WARNINGS) $(SVC_DEFINES) -DCAPTURE_FORCE_GAP $(SVC_INCLUDES) \
-		-include $(SVC_OUT)/build_id.h $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -o $@
+		-include $(SVC_OUT)/build_id.h $(SVC_COMMON_SOURCES) $(SVC_BOARD_SOURCES) $(SVC_OUT)/target/third_party.o -lm -o $@
 
 # the capture probe runs on the board and links the root filesystem's libiio
 $(CAPTURE_PROBE): tools/capture-probe.c

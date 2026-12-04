@@ -5,6 +5,7 @@
 #include "status.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "capture.h"
+#include "fm.h"
 #include "hw.h"
 #include "hwthread.h"
 #include "mode.h"
@@ -22,7 +24,7 @@
 #include "stream.h"
 #include "ws.h"
 
-#define API_VERSION "1.5"
+#define API_VERSION "1.6"
 #define SERVICE_VERSION "0.1.0"
 
 struct snapshot {
@@ -35,7 +37,7 @@ struct snapshot {
 	struct hw_radio radio;
 	struct hw_radio_limits limits;
 	struct hw_counters counters, spectrum_counters;
-	uint32_t parameters[PROFILE_PARAMETER_MAX];
+	int64_t parameters[PROFILE_PARAMETER_MAX];
 };
 
 static struct service_config config;
@@ -76,8 +78,9 @@ static void collect_snapshot(void *argument)
 	}
 	if (snapshot->module_present)
 		info = profile_info_find(snapshot->module.module_id);
-	for (int i = 0; result == 0 && info && i < info->parameter_count; i++)
-		result = hw_read_module_extension(info->parameters[i].extension_offset, &snapshot->parameters[i]);
+	// the values the service keeps, read back from the module's registers when it did not start it
+	if (result == 0 && info)
+		stream_get_parameters(info, snapshot->parameters);
 	// the module can go into reset between two reads: report it as absent, not as a failure
 	if (result == -ENODEV) {
 		snapshot->module_present = false;
@@ -201,8 +204,11 @@ static cJSON *module_json(const struct snapshot *snapshot)
 	}
 	cJSON_AddNumberToObject(object, "frame_bytes", module->frame_bytes);
 	for (int i = 0; info && i < info->parameter_count; i++)
-		cJSON_AddNumberToObject(parameters, info->parameters[i].name, snapshot->parameters[i]);
+		cJSON_AddItemToObject(parameters, info->parameters[i].name,
+				      profile_value_json(&info->parameters[i], snapshot->parameters[i]));
 	cJSON_AddItemToObject(object, "parameters", parameters);
+	if (module->module_id == FM_MODULE_ID)
+		cJSON_AddItemToObject(object, "readouts", fm_readouts_json());
 	return object;
 }
 
@@ -244,6 +250,7 @@ static cJSON *counters_json(const struct hw_counters *counters, const struct str
 	cJSON_AddNumberToObject(object, "framing_errors", (double)counters->framing_errors);
 	cJSON_AddNumberToObject(object, "switch_failures", (double)mode->switch_failures);
 	cJSON_AddNumberToObject(object, "recoverable_errors", (double)stream->recoverable_errors);
+	cJSON_AddNumberToObject(object, "frame_wait_max_ms", round((double)stream->poll_gap_max_us / 100.0) / 10.0);
 	cJSON_AddNumberToObject(object, "ws_clients", sockets.clients);
 	cJSON_AddNumberToObject(object, "ws_frames_sent", (double)sockets.frames_sent);
 	cJSON_AddNumberToObject(object, "ws_frames_dropped", (double)sockets.frames_dropped);
@@ -310,7 +317,7 @@ cJSON *status_build(void)
 
 cJSON *status_event_build(void)
 {
-	static const char *const parts[] = {"dfx", "radio", "counters", "fpga_manager", "spectrum", "capture"};
+	static const char *const parts[] = {"dfx", "module", "radio", "counters", "fpga_manager", "spectrum", "capture"};
 	cJSON *status = status_build();
 	cJSON *event;
 
@@ -322,21 +329,6 @@ cJSON *status_event_build(void)
 		cJSON_AddItemToObject(event, parts[i], cJSON_DetachItemFromObjectCaseSensitive(status, parts[i]));
 	cJSON_Delete(status);
 	return event;
-}
-
-cJSON *status_parameter_schema_json(const struct profile_parameter *parameter)
-{
-	cJSON *object = cJSON_CreateObject();
-
-	cJSON_AddStringToObject(object, "name", parameter->name);
-	cJSON_AddStringToObject(object, "title", parameter->title);
-	cJSON_AddStringToObject(object, "type", "integer");
-	if (parameter->unit)
-		cJSON_AddStringToObject(object, "unit", parameter->unit);
-	cJSON_AddNumberToObject(object, "min", (double)parameter->min);
-	cJSON_AddNumberToObject(object, "max", (double)parameter->max);
-	cJSON_AddNumberToObject(object, "default", (double)parameter->default_value);
-	return object;
 }
 
 cJSON *profiles_build(void)
@@ -363,7 +355,7 @@ cJSON *profiles_build(void)
 		cJSON_AddBoolToObject(profile, "loadable", static_match && info && module_files_readable(module));
 		cJSON_AddBoolToObject(profile, "offered", !(info && info->test_only));
 		for (int j = 0; info && j < info->parameter_count; j++)
-			cJSON_AddItemToArray(parameters, status_parameter_schema_json(&info->parameters[j]));
+			cJSON_AddItemToArray(parameters, profile_schema_json(&info->parameters[j]));
 		cJSON_AddItemToObject(profile, "parameters", parameters);
 		cJSON_AddItemToArray(profiles, profile);
 	}

@@ -12,6 +12,7 @@
 #include "api_error.h"
 #include "cJSON.h"
 #include "capture.h"
+#include "fm.h"
 #include "mode.h"
 #include "radio.h"
 #include "spectrum.h"
@@ -38,6 +39,7 @@ static const struct route routes[] = {
 	{"PUT", "radio", NULL, radio_update, 0},
 	{"POST", "mode", NULL, mode_request, 202},
 	{"PUT", "mode/parameters", NULL, stream_parameters_update, 0},
+	{"POST", "mode/park", NULL, fm_park_request, 0},
 	{"PUT", "stream", NULL, stream_update, 0},
 	{"PUT", "spectrum", NULL, spectrum_update, 0},
 	{"POST", "captures", NULL, capture_create, 201},

@@ -6,7 +6,9 @@ Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
 2026-12-03).  Step C2, the integer model, done 2026-12-03.  Step C3, RTL
 and test bench, done 2026-12-04: equal to the model word for word in
 `make sim`.  Step C4, built and checked on the board 2026-12-04
-(`make fm-test`); the service loads it only as a test profile until C5.
+(`make fm-test`).  Step C5, the service and the mock, done 2026-12-04: the
+contract test passes on both.  Until the UI plays audio (C6) the profile is
+not offered.
 The text follows the decisions in "Decided at review"; "Calls" keeps the
 options as first put.  Widths, rounding and
 coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
@@ -609,12 +611,14 @@ routed in the partition), against the estimate made before the RTL:
 ## Service and browser
 
 Built in steps C5 and C6; listed here so the module's registers fit them.
+The service side is built (C5, `sw/service/fm.c`, `api.md`); the browser
+side is C6.
 
 Parameters of the profile:
 
 | Name | Type | Default | Written | Contents |
 |---|---|---|---|---|
-| `station_hz` | integer, Hz | none: required at load; the UI fills in the last one used | live | the station's frequency (F10); the service derives `TUNE_STEP` |
+| `station_hz` | integer, Hz, 88.1 to 107.9 MHz | none: required at load; the UI fills in the last one used | live | the station's frequency (F10); the service derives `TUNE_STEP` |
 | `width` | enum | `broadcast` | at start | only `broadcast` in version 1 |
 | `deemphasis` | enum: `75us`, `50us`, `off` | `75us` | live | sets `DEEMPH_ALPHA` |
 | `frame_samples` | integer, 48 to 2048 | 1920 | at start | audio per frame; 1920 is 40 ms |
@@ -669,6 +673,16 @@ Rules:
   real-time one for 36 ms
 - Every audio frame goes to every client: 25 frames per second, exempt
   from the 20 per second limit that paces the other streams (call F9)
+- As built (C5 review): the readouts travel in a 40-byte frame header,
+  channel power in 0.01 dBFS and the swing in Hz.  The park is the load's
+  `PARK` stage, so `ACTIVE` means parked, and `POST /api/v1/mode/park` runs
+  it again.  The hardware thread, which takes the frames, and the
+  WebSocket senders run at real-time priority, below the recorder's
+  capture thread
+- On the board through the service (2026-12-04): the load with its park
+  takes 1.7 s; 99.9 MHz reads -15.6 dBFS at the automatic gain of 73 dB,
+  a peak swing of 77.2 kHz and an offset of +387 Hz over 5 s.  The longest
+  a frame waited, through a gain change and a park, was 11.6 ms
 
 Browser:
 
@@ -732,7 +746,8 @@ The structure takes these as additions, not rework:
 | C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
 | C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1`.  Passed 2026-12-04 in `make sim`: five cases at R = 5, 8, 16, 64 and 128, all 5184 audio words of 91 frames equal to the model, every header field, with retunes, a retune under `SETTLING_HOLD`, de-emphasis changes, the squelch opening and closing, readouts at two window ends, random output back-pressure, frames dropped while the output stalled, quiesce with a frame held, clipping and `SATURATED`, seven invalid settings, and the self-test signature |
 | C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle.  Passed 2026-12-04 in `make fm-test`, see "Board test": the offset within 0.0001 Hz, `CHANNEL_POWER` within 0.003 dB, the squelch, 432 samples `SETTLING`, the audio tone within 0.01 % flat and with de-emphasis.  At df = 2812.5 Hz, the DDS step nearest 3 kHz, the audio tone is exactly 384 counts.  `SWING_PEAK` is predicted from a capture through the module's own filters, not from the ideal tones: see "Readouts" |
-| C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays |
+| C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays.  C5 part passed 2026-12-04 in `make svc-test`: the tone at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, readouts in every frame, the park on the mock's quietest spot, live writes, retune marks of 432 samples muted after a 5 ms fade, squelch and monitor, the radio rules.  The meters are C6 |
+| C5, board | the same contract test against the board, real air at 99.9 MHz: passed 2026-12-04 in `make svc-board-test`, and `make fm-test` through the service |
 | C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |
 
 ### Board test
@@ -795,6 +810,7 @@ Run 2026-12-04, three times, all passing:
 | F11 | scheduled audio buffers, the player behind a narrow interface; the buffer 100 ms, 40 ms more after each underrun up to 200 ms, easing back; drift taken up by resampling within 0.1 %, with the page's own 32-tap interpolation; a 5 ms fade scheduled ahead of every gap and a 5 ms fade-in after it; the service's audio path at real-time priority.  An AudioWorklet waits for HTTPS on the board, not planned | 2026-12-03 |
 | F12 | the level meter in the browser, from the audio as received, before the volume: RMS over 300 ms, the peak of the last second.  A peak swing readout in the module, `SWING_PEAK`: the highest and lowest discriminator output over the last 1.09 s, without `SETTLING` samples.  The service reads channel power and swing with each audio frame and sends them with it, 25 a second; all three meters move when their audio plays | 2026-12-03 |
 | C2 review | the model's changes below accepted.  `SWING_PEAK` keeps the highest sample, multipath spikes included: the alternatives read real peaks low | 2026-12-03 |
+| C5 API | readouts in a 40-byte audio frame header; the park as the load's `PARK` stage and `POST /api/v1/mode/park`; real-time priority by raising the hardware thread and the WebSocket senders, a separate audio thread kept as the fallback | 2026-12-04 |
 
 ## Changed by the model
 

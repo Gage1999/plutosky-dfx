@@ -24,6 +24,7 @@ import argparse
 import array
 import base64
 import json
+import math
 import contextlib
 import os
 import re
@@ -221,10 +222,11 @@ class WebSocket:
                     return event
         return None
 
-    def frames(self, count=None, seconds=None, epoch=None, frame_type=WS_FRAME_TYPE_MODULE):
+    def frames(self, count=None, seconds=None, epoch=None, frame_type=WS_FRAME_TYPE_MODULE, with_extension=False):
         """Collect binary frames of one type as (header tuple, payload): count of them, or all that arrive in seconds.
 
-        With epoch, frames of other epochs are skipped.
+        With epoch, frames of other epochs are skipped. The payload starts at the header's header_bytes; with
+        with_extension each entry also carries the header bytes after the first 32.
         """
         deadline = time.monotonic() + (seconds if seconds is not None else EVENT_TIMEOUT)
         frames = []
@@ -234,8 +236,10 @@ class WebSocket:
                 break
             if message[0] == "binary" and len(message[1]) >= WS_HEADER.size:
                 header = WS_HEADER.unpack_from(message[1])
+                size = max(header[1], WS_HEADER.size)
                 if header[2] == frame_type and (epoch is None or header[6] == epoch):
-                    frames.append((header, message[1][WS_HEADER.size:]))
+                    entry = (header, message[1][size:])
+                    frames.append(entry + (message[1][WS_HEADER.size:size],) if with_extension else entry)
         return frames
 
     def close(self):
@@ -951,6 +955,337 @@ def check_mode(checker, base, timing_strict):
     client.close()
 
 
+FM_PROFILE = "fm-v1"
+FM_MODULE_ID = 4
+PAYLOAD_FORMAT_AUDIO_S32 = 6
+FM_STATION_HZ = 99900000
+FM_DEFAULTS = {"width": "broadcast", "deemphasis": "75us", "frame_samples": 1920, "squelch_dbfs": "off",
+               "squelch_hysteresis_db": 3, "monitor": False}
+FM_LOAD_RATE_SPS = 30720000
+FM_LOAD_BANDWIDTH_HZ = 22000000
+FM_PARK_SPOTS = [97000000 + 100000 * k for k in range(21)]
+FM_DECIMATION_AT_LOAD = 64
+FM_HEADER_BYTES = 40
+FM_READOUTS = struct.Struct("<iI")
+FM_NO_POWER = -2 ** 31
+FM_NO_SWING = 2 ** 32 - 1
+FM_SAMPLE_SQUELCHED = 1
+FM_SAMPLE_SETTLING = 2
+FM_FADE_SAMPLES = 240
+FM_RETUNE_MARK = 432
+FM_FULL_SCALE = 2 ** 31
+# every frame, outside the 20 per second limit: 25 per second at 1920 samples
+FM_MIN_FRAMES_PER_SECOND = 23
+# the mock: a 1 kHz tone at full modulation, a station at 99.9 MHz, -20 dBFS, its carrier 250 Hz high, the
+# quietest spot near 98.0 MHz at 97.4 MHz
+FAKE_FM_PEAK_DBFS = 20 * math.log10(20480 / 32768)
+FAKE_FM_RMS_DBFS = FAKE_FM_PEAK_DBFS - 10 * math.log10(2)
+FAKE_FM_STATION_CENTI_DB = -2000
+FAKE_FM_SWING_HZ = 75000
+FAKE_FM_OFFSET_HZ = 250
+FAKE_FM_QUIET_HZ = 97400000
+FM_LEVEL_TOLERANCE_DB = 0.1
+
+
+def fm_frames(base, seconds, epoch, action=None):
+    """fm-v1 frames for some seconds on a new client, after running action: (header, samples, readouts or None) each.
+
+    A new client sees only frames sent from its connection on, never ones queued before a change.
+    """
+    frames = []
+    client = WebSocket(base)
+    try:
+        client.next_event("hello")
+        if action:
+            action()
+        received = client.frames(seconds=seconds, epoch=epoch, with_extension=True)
+    finally:
+        client.close()
+    for header, payload, extension in received:
+        samples = struct.unpack(f"<{len(payload) // 4}i", payload[:len(payload) // 4 * 4])
+        frames.append((header, samples, FM_READOUTS.unpack(extension) if len(extension) == FM_READOUTS.size else None))
+    return frames
+
+
+def fm_frame_problems(frames, epoch, frame_samples):
+    """Check fm-v1 frame headers, sizes and readouts; returns a list of problems."""
+    problems, last_sequence = [], -1
+    for header, samples, readouts in frames:
+        (version, header_bytes, frame_type, _service_flags, module_id, payload_format, stream_epoch, sequence,
+         _first_sample_index, payload_bytes, _module_flags) = header
+        label = f"frame {sequence}"
+        if (version, header_bytes, frame_type) != (1, FM_HEADER_BYTES, WS_FRAME_TYPE_MODULE):
+            problems.append(f"{label}: version, header size or type is {(version, header_bytes, frame_type)}")
+        if (module_id, payload_format, stream_epoch) != (FM_MODULE_ID, PAYLOAD_FORMAT_AUDIO_S32, epoch):
+            problems.append(f"{label}: module {module_id}, payload format {payload_format}, epoch {stream_epoch}")
+        if payload_bytes != 4 * frame_samples or len(samples) != frame_samples:
+            problems.append(f"{label}: payload_bytes {payload_bytes}, {len(samples)} samples, expected {frame_samples}")
+        if readouts is None:
+            problems.append(f"{label}: no readouts after the header")
+        if sequence <= last_sequence:
+            problems.append(f"{label}: sequence did not go up from {last_sequence}")
+        last_sequence = sequence
+    return problems[:6]
+
+
+def fm_audio(sample):
+    """The audio of a sample, without its flag bits, as a fraction of full scale."""
+    return (sample & ~0xFF) / FM_FULL_SCALE
+
+
+def fm_marked_runs(samples, bit):
+    """(start, length) of each stretch of samples marked with bit that begins and ends inside them."""
+    runs, start = [], None
+    for index, sample in enumerate(samples):
+        if sample & bit and start is None:
+            start = index
+        elif not sample & bit and start is not None:
+            if start > 0:
+                runs.append((start, index - start))
+            start = None
+    return runs
+
+
+def fm_contiguous(frames):
+    """The samples of the longest run of frames with no gap in their sequence numbers."""
+    best, current, last = [], [], None
+    for header, samples, _ in frames:
+        current = current + list(samples) if last is not None and header[7] == last + 1 else list(samples)
+        last = header[7]
+        best = current if len(current) > len(best) else best
+    return best
+
+
+def fm_put(base, parameters):
+    return put_json(base, "/api/v1/mode/parameters", {"parameters": parameters})
+
+
+def check_fm_schema(checker, profile):
+    schema = {parameter.get("name"): parameter for parameter in profile.get("parameters", [])}
+    station, deemphasis, squelch = schema.get("station_hz", {}), schema.get("deemphasis", {}), schema.get("squelch_dbfs", {})
+    checker.check("fm: the profile lists its seven parameters in order, test only until its UI exists",
+                  [parameter.get("name") for parameter in profile.get("parameters", [])]
+                  == ["station_hz", *FM_DEFAULTS] and profile.get("offered") is False
+                  and profile.get("payload_format") == "AUDIO_S32" and profile.get("module_id") == FM_MODULE_ID,
+                  f"got {list(schema)}, offered {profile.get('offered')}")
+    checker.check("fm: station_hz is required, with no default, live, 88.1 to 107.9 MHz",
+                  station.get("required") is True and station.get("default") is None and station.get("live") is True
+                  and station.get("min") == 88100000 and station.get("max") == 107900000, f"got {station}")
+    checker.check("fm: defaults, enum values and which parameters are live",
+                  {name: schema.get(name, {}).get("default") for name in FM_DEFAULTS} == FM_DEFAULTS
+                  and deemphasis.get("values") == ["75us", "50us", "off"] and schema.get("width", {}).get("values") == ["broadcast"]
+                  and squelch.get("accepts_off") is True and squelch.get("type") == "number"
+                  and schema.get("frame_samples", {}).get("step") == 4
+                  and [name for name in schema if schema[name].get("live")]
+                  == ["station_hz", "deemphasis", "squelch_dbfs", "squelch_hysteresis_db", "monitor"], f"got {schema}")
+
+
+def check_fm_errors(checker, base):
+    for name, parameters, status, code, field in (
+            ("a load with no station_hz", {}, 400, "invalid_value", "station_hz"),
+            ("a station outside the band", {"station_hz": 87500000}, 400, "out_of_range", "station_hz"),
+            ("a de-emphasis not listed", {"station_hz": FM_STATION_HZ, "deemphasis": "25us"}, 400, "invalid_value",
+             "deemphasis"),
+            ("frame_samples not a multiple of 4", {"station_hz": FM_STATION_HZ, "frame_samples": 50}, 400,
+             "out_of_range", "frame_samples"),
+            ("a squelch word other than off", {"station_hz": FM_STATION_HZ, "squelch_dbfs": "on"}, 400,
+             "invalid_value", "squelch_dbfs"),
+            ("monitor as a number", {"station_hz": FM_STATION_HZ, "monitor": 1}, 400, "invalid_value", "monitor")):
+        before = get_status(base)
+        got, reply = post_mode(base, {"profile": FM_PROFILE, "parameters": parameters})
+        error = reply.get("error", {}) if isinstance(reply, dict) else {}
+        after = get_status(base)
+        checker.check(f"fm: {name} gives {status} {code}, nothing changed",
+                      got == status and error.get("code") == code and error.get("field") == field
+                      and before.get("dfx") == after.get("dfx"), f"got {got} {error}")
+
+
+def check_fm_audio(checker, base, epoch, synthetic):
+    """Frames, readouts, the status readouts and, on the mock, the tone's level."""
+    seconds = 2.0
+    frames = fm_frames(base, seconds, epoch)
+    rate = len(frames) / seconds
+    problems = fm_frame_problems(frames, epoch, FM_DEFAULTS["frame_samples"])
+    checker.check("fm: every audio frame arrives, outside the 20 per second limit (F9), with readouts after a "
+                  "40-byte header", not problems and rate >= FM_MIN_FRAMES_PER_SECOND,
+                  f"{len(frames)} frames, {rate:.1f} per second; " + "; ".join(problems))
+    readouts = [entry[2] for entry in frames[-10:] if entry[2]]
+    valid = [values for values in readouts if values[0] != FM_NO_POWER and values[1] != FM_NO_SWING]
+    detail = f"last {readouts[-1] if readouts else None}"
+    if synthetic:
+        checker.check("fm: each frame carries the mock station's channel power and its 75 kHz swing (F12)",
+                      len(valid) == len(readouts) > 0 and all(abs(power - FAKE_FM_STATION_CENTI_DB) <= 5
+                                                              and abs(swing - FAKE_FM_SWING_HZ) <= 100
+                                                              for power, swing in valid), detail)
+        clean = [entry[1] for entry in frames if entry[1] and not any(sample & 0xFF for sample in entry[1])]
+        if clean:
+            audio = [fm_audio(sample) for sample in clean[-1]]
+            peak = 20 * math.log10(max(abs(value) for value in audio))
+            rms = 10 * math.log10(sum(value * value for value in audio) / len(audio))
+            checker.check("fm: the mock's 1 kHz tone at full modulation reads -4.1 dBFS peak and -7.1 dBFS RMS",
+                          abs(peak - FAKE_FM_PEAK_DBFS) <= FM_LEVEL_TOLERANCE_DB
+                          and abs(rms - FAKE_FM_RMS_DBFS) <= FM_LEVEL_TOLERANCE_DB, f"peak {peak:.2f}, RMS {rms:.2f}")
+        else:
+            checker.check("fm: the mock's tone arrives unmarked", False, "every frame had a flag bit set")
+    else:
+        checker.check("fm: each frame carries a channel power and a swing (F12)", len(valid) == len(readouts) > 0, detail)
+    time.sleep(2.5)
+    status = get_status(base)
+    module = status.get("module") or {}
+    values = module.get("readouts") or {}
+    offset = values.get("frequency_offset_hz")
+    checker.check("fm: the status reports the readouts and the frequency offset averaged over seconds",
+                  isinstance(values.get("channel_power_dbfs"), (int, float)) and isinstance(values.get("swing_hz"), (int, float))
+                  and isinstance(offset, (int, float)) and values.get("offset_seconds", 0) >= 1
+                  and (not synthetic or abs(offset - FAKE_FM_OFFSET_HZ) <= 1)
+                  and isinstance(status.get("counters", {}).get("frame_wait_max_ms"), (int, float)), f"got {values}")
+
+
+def check_fm_live(checker, base, epoch):
+    """Live writes: a retune marked and muted with fades, squelch and monitor, de-emphasis; then a restart."""
+    replies = []
+    frames = fm_frames(base, 1.0, epoch, lambda: replies.append(fm_put(base, {"station_hz": FM_STATION_HZ - 200000})))
+    status, reply = replies[0]
+    fm_put(base, {"station_hz": FM_STATION_HZ})
+    samples = fm_contiguous(frames)
+    runs = fm_marked_runs(samples, FM_SAMPLE_SETTLING)
+    muted = all(all(sample & ~0xFF == 0 for sample in samples[start + FM_FADE_SAMPLES:start + length])
+                and abs(fm_audio(samples[start + length])) <= 1 / FM_FADE_SAMPLES for start, length in runs)
+    checker.check("fm: a station change is live: same epoch, 432 samples SETTLING, muted after a 5 ms fade and "
+                  "faded back in",
+                  status == 200 and reply.get("parameters", {}).get("station_hz") == FM_STATION_HZ - 200000
+                  and get_status(base)["dfx"]["stream_epoch"] == epoch and runs
+                  and all(length == FM_RETUNE_MARK for _, length in runs) and muted,
+                  f"got {status}, runs {runs}, muted {muted}")
+
+    status, _ = fm_put(base, {"squelch_dbfs": 0})
+    time.sleep(0.3)
+    closed = fm_frames(base, 0.5, epoch)
+    fm_put(base, {"monitor": True})
+    time.sleep(0.2)
+    monitored = fm_frames(base, 0.5, epoch)
+    fm_put(base, {"squelch_dbfs": "off", "monitor": False})
+    time.sleep(0.3)
+    opened = fm_frames(base, 0.5, epoch)
+    closed_samples = [sample for entry in closed[1:] for sample in entry[1]]
+    monitored_samples = [sample for entry in monitored[1:] for sample in entry[1]]
+    open_samples = [sample for entry in opened[1:] for sample in entry[1]]
+    checker.check("fm: a squelch above the signal marks every sample SQUELCHED and the service mutes them; monitor "
+                  "plays them; off clears the mark",
+                  status == 200 and closed_samples and monitored_samples and open_samples
+                  and all(sample & FM_SAMPLE_SQUELCHED and sample & ~0xFF == 0 for sample in closed_samples)
+                  and all(sample & FM_SAMPLE_SQUELCHED for sample in monitored_samples)
+                  and any(sample & ~0xFF for sample in monitored_samples)
+                  and not any(sample & FM_SAMPLE_SQUELCHED for sample in open_samples),
+                  f"{len(closed_samples)}, {len(monitored_samples)}, {len(open_samples)} samples")
+
+    status, reply = fm_put(base, {"deemphasis": "50us", "squelch_hysteresis_db": 4.5})
+    checker.check("fm: de-emphasis and hysteresis are live: same epoch, values read back",
+                  status == 200 and reply.get("parameters", {}).get("deemphasis") == "50us"
+                  and reply["parameters"].get("squelch_hysteresis_db") == 4.5
+                  and get_status(base)["dfx"]["stream_epoch"] == epoch, f"got {status} {reply}")
+    fm_put(base, {"deemphasis": "75us", "squelch_hysteresis_db": 3})
+    status, reply = fm_put(base, {"frame_samples": 960})
+    after = get_status(base)
+    new_epoch = after.get("dfx", {}).get("stream_epoch")
+    frames = fm_frames(base, 0.5, new_epoch)
+    checker.check("fm: frame_samples takes a restart: a new epoch with frames of the new size",
+                  status == 200 and new_epoch == epoch + 1 and frames and not fm_frame_problems(frames, new_epoch, 960),
+                  f"got {status}, epoch {new_epoch}, {len(frames)} frames")
+    fm_put(base, {"frame_samples": FM_DEFAULTS["frame_samples"]})
+    return get_status(base)["dfx"]["stream_epoch"]
+
+
+def check_fm_radio(checker, base, epoch, synthetic):
+    """The radio rules while fm-v1 runs, and the park."""
+    radio = read_radio(base)
+    status, reply = put_radio(base, {"sample_rate_sps": 20000000})
+    after = get_status(base)
+    checker.check("fm: a rate moves to the nearest whole multiple of 480 kHz, and the stream restarts",
+                  status == 200 and (reply or {}).get("radio", {}).get("sample_rate_sps") == 20160000
+                  and after["dfx"]["stream_epoch"] == epoch + 1, f"got {status} {reply}")
+    put_radio(base, {"sample_rate_sps": FM_LOAD_RATE_SPS})
+    epoch = get_status(base)["dfx"]["stream_epoch"]
+    before = read_radio(base)
+    status, reply = put_radio(base, {"center_frequency_hz": FM_STATION_HZ + 15000000})
+    checker.check("fm: a center that puts the station out of reach is refused with 409, the radio untouched",
+                  status == 409 and (reply or {}).get("error", {}).get("code") == "wrong_state"
+                  and read_radio(base) == before, f"got {status} {reply}")
+    status, reply = put_radio(base, {"center_frequency_hz": radio["center_frequency_hz"] + 300000})
+    time.sleep(0.5)
+    after = get_status(base)
+    power = ((after.get("module") or {}).get("readouts") or {}).get("channel_power_dbfs")
+    checker.check("fm: a center move retunes under the hold: same epoch, the station kept",
+                  status == 200 and after["dfx"]["stream_epoch"] == epoch
+                  and after["module"]["parameters"]["station_hz"] == FM_STATION_HZ
+                  and (not synthetic or power == FAKE_FM_STATION_CENTI_DB / 100), f"got {status}, power {power}")
+
+    status, _, payload = request(base, "POST", "/api/v1/mode/park", {})
+    reply = parse(payload) or {}
+    park = reply.get("park") or {}
+    spots = park.get("spots") or []
+    center = (reply.get("radio") or {}).get("center_frequency_hz")
+    checker.check("fm: POST /api/v1/mode/park reads the 21 spots and moves the center to the quietest, same epoch",
+                  status == 200 and [spot.get("frequency_hz") for spot in spots] == FM_PARK_SPOTS
+                  and all(isinstance(spot.get("channel_power_dbfs"), (int, float)) for spot in spots)
+                  and park.get("center_frequency_hz") in FM_PARK_SPOTS
+                  and abs(center - park["center_frequency_hz"]) <= FREQUENCY_TOLERANCE_HZ
+                  and (not synthetic or park["center_frequency_hz"] == FAKE_FM_QUIET_HZ)
+                  and get_status(base)["dfx"]["stream_epoch"] == epoch, f"got {status} {park.get('center_frequency_hz')}")
+    status, _, payload = request(base, "POST", "/api/v1/mode/park", {"spots": 5})
+    checker.check("fm: a park request with settings gives 400 unknown_field", status == 400
+                  and (parse(payload) or {}).get("error", {}).get("code") == "unknown_field", f"got {status}")
+
+
+def check_fm(checker, base, synthetic):
+    """fm-v1 through the service: its schema, load and park, frames and readouts, live writes and radio rules."""
+    listed = (parse(request(base, "GET", "/api/v1/profiles")[2]) or {}).get("profiles", [])
+    profile = next((entry for entry in listed if entry.get("name") == FM_PROFILE), None)
+    if not profile or not profile.get("loadable"):
+        checker.skip("fm-v1 checks", "the profile is not installed")
+        return
+    check_fm_schema(checker, profile)
+    check_fm_errors(checker, base)
+    saved = read_radio(base)
+    client = WebSocket(base)
+    try:
+        client.next_event("hello")
+        status, reply = post_mode(base, {"profile": FM_PROFILE, "parameters": {"station_hz": FM_STATION_HZ}})
+        transition = reply.get("transition_id") if isinstance(reply, dict) else None
+        stages, final, others = collect_transition(client, transition)
+        after = wait_settled(base)
+        radio = after.get("radio", {})
+        checker.check("fm: the load runs every stage and then PARK, ending ACTIVE",
+                      status == 202 and stages == SWITCH_STAGES + ["PARK"] and isinstance(final, dict)
+                      and final.get("outcome") == "ok" and final.get("state") == "ACTIVE", f"got {status}, {stages}")
+        checker.check("fm: the load sets 30.72 MSPS and 22 MHz and parks the center on a spot within 1 MHz of 98.0 MHz",
+                      radio.get("sample_rate_sps") == FM_LOAD_RATE_SPS and radio.get("rf_bandwidth_hz") == FM_LOAD_BANDWIDTH_HZ
+                      and any(abs(radio.get("center_frequency_hz", 0) - spot) <= FREQUENCY_TOLERANCE_HZ for spot in FM_PARK_SPOTS)
+                      and (not synthetic or radio["center_frequency_hz"] == FAKE_FM_QUIET_HZ), f"got {radio}")
+        epochs = [event for event in others if event.get("type") == "epoch" and event.get("profile") == FM_PROFILE]
+        expected = {"station_hz": FM_STATION_HZ, **FM_DEFAULTS}
+        checker.check("fm: the epoch and the status carry the parameters, AUDIO_S32 and the input samples per frame",
+                      len(epochs) == 1 and epochs[0].get("payload_format") == "AUDIO_S32"
+                      and epochs[0].get("parameters") == expected
+                      and epochs[0].get("input_samples_per_frame") == 10 * FM_DECIMATION_AT_LOAD * FM_DEFAULTS["frame_samples"]
+                      and (after.get("module") or {}).get("parameters") == expected, f"epochs {epochs}")
+        client.close()
+        client = None
+        epoch = after.get("dfx", {}).get("stream_epoch")
+        check_fm_audio(checker, base, epoch, synthetic)
+        epoch = check_fm_live(checker, base, epoch)
+        check_fm_radio(checker, base, epoch, synthetic)
+    finally:
+        if client:
+            client.close()
+        post_mode(base, {"profile": "null-v1"})
+        wait_settled(base)
+        status, _, payload = request(base, "POST", "/api/v1/mode/park", {})
+        checker.check("fm: the park is refused with 409 when fm-v1 is not running",
+                      status == 409 and (parse(payload) or {}).get("error", {}).get("code") == "wrong_state", f"got {status}")
+        put_radio(base, {key: saved[key] for key in ("center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz")})
+
+
 def spectrum_problems(frames, epoch, size, synthetic, expected_type=WS_FRAME_TYPE_MODULE):
     """Check WebSocket frame headers and SPEC_AVG_PEAK_U16 payloads of N = size; returns a list of problems."""
     problems = []
@@ -1347,9 +1682,12 @@ def check_profiles(checker, base, status_body):
                   all(isinstance(parameter.get("name"), str) and isinstance(parameter.get("title"), str)
                       and parameter.get("type") in ("integer", "number", "boolean", "enum")
                       and "default" in parameter for parameter in parameters))
-    checker.check("profiles: numeric parameters have a default inside min to max",
-                  all(parameter["min"] <= parameter["default"] <= parameter["max"] for parameter in parameters
-                      if parameter.get("type") in ("integer", "number")))
+    checker.check("profiles: numeric parameters have a default inside min to max, none when required, or off",
+                  all(parameter["min"] <= parameter["default"] <= parameter["max"]
+                      if isinstance(parameter.get("default"), (int, float))
+                      else parameter.get("required") is True and parameter.get("default") is None
+                      or parameter.get("accepts_off") is True and parameter.get("default") == "off"
+                      for parameter in parameters if parameter.get("type") in ("integer", "number")))
     checker.check("profiles: null-v1 is listed, as the rollback target", "null-v1" in names, f"got {names}")
     schema = body.get("spectrum") if isinstance(body.get("spectrum"), dict) else {}
     checker.check("profiles: the static spectrum's title, payload format and parameter schema",
@@ -1404,6 +1742,7 @@ def run_checks(base, expect_ui, require_module, fake_faults, memory_kb=None):
     if status_body and status_body.get("module"):
         check_mode(checker, base, fake_faults)
         check_spectrum(checker, base, fake_faults)
+        check_fm(checker, base, fake_faults)
         check_static_spectrum(checker, base, fake_faults)
     else:
         checker.skip("mode checks", "no module is answering")
@@ -1774,7 +2113,9 @@ def check_captures(checker, base, status_body, synthetic):
     if not status_body.get("capabilities", {}).get("captures"):
         checker.skip("capture checks", "the board cannot record")
         return
-    checker.check("status: api version 1.5, with captures", status_body.get("api") == "1.5", f"got {status_body.get('api')}")
+    version = str(status_body.get("api", ""))
+    checker.check("status: api version 1.5 or later, with captures",
+                  re.fullmatch(r"1\.\d+", version) is not None and int(version.split(".")[1]) >= 5, f"got {version}")
     radio = read_radio(base)
     if synthetic:
         put_radio(base, {"sample_rate_sps": FAKE_CAPTURE_RATE_SPS})

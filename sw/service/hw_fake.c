@@ -1,7 +1,8 @@
 /*
  * Fake hardware layer for the build host
  * Imitates a board booted with the static design named in the DFX manifest and no module loaded;
- * a loaded spectrum-v1 produces a synthetic spectrum, any other module behaves as null-v1
+ * a loaded spectrum-v1 produces a synthetic spectrum, fm-v1 a 1 kHz tone at full modulation with its
+ * marks and readouts over a small fake band, any other module behaves as null-v1
  * The static spectrum is always present and produces the same synthetic spectrum
  * The capture path fills its ring in real time with the counting pattern of the board's loopback test
  * Faults can be injected through the environment
@@ -9,6 +10,7 @@
 #include "hw.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +30,20 @@
 #define SPECTRUM_V1_ROW_PERIOD_US 0x10Cu
 #define SPECTRUM_V1_AVG_COUNT 0x118u
 #define FRAME_HEADER_BYTES 32u
+#define FM_V1_MODULE_ID 4u
+#define FM_DECIMATION 0x104u
+#define FM_TUNE_STEP 0x108u
+#define FM_WIDTH 0x10Cu
+#define FM_DEEMPH_ALPHA 0x110u
+#define FM_FRAME_SAMPLES 0x114u
+#define FM_CHANNEL_POWER 0x118u
+#define FM_FREQ_TOTAL_LO 0x11Cu
+#define FM_FREQ_TOTAL_HI 0x120u
+#define FM_MEASUREMENTS 0x124u
+#define FM_SQUELCH_THRESHOLD 0x128u
+#define FM_SQUELCH_HYSTERESIS 0x12Cu
+#define FM_SETTLING_HOLD 0x130u
+#define FM_SWING_PEAK 0x134u
 #define MANUAL_GAIN_MODE "manual"
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
 #define REJECT_BANDWIDTH_VARIABLE "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
@@ -92,7 +108,9 @@ static struct {
 #define FRAME_MAGIC 0x594B5350u
 #define PAYLOAD_FORMAT_TEST_U64 1u
 #define PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 5u
+#define PAYLOAD_FORMAT_AUDIO_S32 6u
 #define SPECTRUM_ABI_MINOR 1u
+#define FM_ABI_MINOR 2u
 #define SPECTRUM_AVG_LOG2_MAX 13u
 #define SPECTRUM_AVG_COUNT_MAX 65535u
 #define PAYLOAD_WORDS_MAX 8188u
@@ -123,6 +141,39 @@ static struct {
 #define SPEC_DRAIN_CYCLES 21u
 // cycles the engine spends sending a row after its last block, beyond the N it needs
 #define SPEC_EMIT_EXTRA_CYCLES 3u
+
+// fm-v1: audio at 48 kHz, readout windows of 8192 samples at 240 kHz, 10 R input samples per audio sample
+#define FM_AUDIO_RATE 48000u
+#define FM_AUDIO_PER_DECIMATION 10u
+#define FM_WINDOW_SAMPLES 8192
+#define FM_HZ_PER_COUNT (240000.0 / 65536.0)
+#define FM_FULL_SCALE_POWER 11264.0
+#define FM_DB_PER_POWER_STEP 0.011758984205624
+// SETTLING marks: after RUN, after a TUNE_STEP write (5 ms held, 4 ms settling) and after a hold ends
+#define FM_START_MARK 192u
+#define FM_RETUNE_MARK 432u
+#define FM_HOLD_TAIL 192u
+#define FM_SAMPLE_SQUELCHED 1u
+#define FM_SAMPLE_SETTLING 2u
+#define FM_SWING_EMPTY 0x7FFF8000u
+// a 1 kHz tone at full modulation, 75 kHz: 20480 counts of 2^16, 48 samples a cycle
+#define FM_TONE_PEAK 20480.0
+#define FM_TONE_PERIOD 48u
+#define FM_MARK_SPANS 16
+// the fake band: a station's channel reaches 100 kHz either side, the radio's own bump 150 kHz from its center
+#define FM_CHANNEL_HALF_WIDTH_HZ 100000LL
+#define FM_BUMP_HALF_WIDTH_HZ 150000LL
+#define FM_BUMP_DBFS -52.0
+#define FM_QUIET_HZ 97400000LL
+#define FM_QUIET_DBFS -90.0
+#define FM_CRYSTAL_ERROR_HZ 250.0
+// swing of noise, where no station is tuned
+#define FM_NOISE_SWING 19000
+
+static const struct {
+	int64_t hz;
+	double dbfs;
+} fm_stations[] = {{99900000LL, -20.0}, {95100000LL, -48.0}, {101100000LL, -35.0}};
 
 // the board's loopback count: twice the prime 2^19 - 1, I in the low 12 bits and Q in the next 12
 #define CAPTURE_PATTERN_PERIOD 1048574u
@@ -185,10 +236,36 @@ static bool is_spectrum(void)
 	return fake.module && fake.module->module_id == SPECTRUM_V1_MODULE_ID;
 }
 
+static bool is_fm(void)
+{
+	return fake.module && fake.module->module_id == FM_V1_MODULE_ID;
+}
+
+// fm-v1's state while its stream runs
+static struct {
+	// audio sample spans marked SETTLING; end is UINT64_MAX while a hold lasts
+	struct {
+		uint64_t start, end;
+	} marks[FM_MARK_SPANS];
+	int mark_count;
+	bool hold, squelch_open;
+	// FREQ_TOTAL up to the end of window windows_counted, and the carrier's offset in counts since then
+	int64_t total;
+	uint64_t windows_counted;
+	double offset_counts;
+	int32_t tone[FM_TONE_PERIOD];
+} fm_fake;
+
 static void reset_extension(void)
 {
 	memset(fake.extension, 0, sizeof(fake.extension));
-	if (is_spectrum()) {
+	if (is_fm()) {
+		*extension(FM_DECIMATION) = 64;
+		*extension(FM_DEEMPH_ALPHA) = 3542;
+		*extension(FM_FRAME_SAMPLES) = 1920;
+		*extension(FM_SQUELCH_HYSTERESIS) = 255;
+		*extension(FM_SWING_PEAK) = FM_SWING_EMPTY;
+	} else if (is_spectrum()) {
 		*extension(SPECTRUM_V1_FFT_LOG2) = 10;
 		*extension(SPECTRUM_V1_AVG_LOG2) = 4;
 		*extension(SPECTRUM_V1_ROW_PERIOD_US) = 100000;
@@ -201,9 +278,179 @@ static void reset_extension(void)
 /* The loaded module's FRAME_BYTES register, from its extension registers as written */
 static unsigned module_frame_bytes(void)
 {
+	if (is_fm())
+		return FRAME_HEADER_BYTES + 4 * (*extension(FM_FRAME_SAMPLES) & 0xFFF);
 	if (is_spectrum())
 		return FRAME_HEADER_BYTES + (4u << (*extension(SPECTRUM_V1_FFT_LOG2) & 0xF));
 	return FRAME_HEADER_BYTES + 8 * (*extension(NULL_V1_PAYLOAD_WORDS) & 0xFFFF);
+}
+
+static uint64_t fm_audio_index(uint64_t at_ns)
+{
+	return (at_ns - fake.started_ns) * 6u / 125000u;
+}
+
+/* Readout windows ended since RUN: 240000 / 8192 a second */
+static uint64_t fm_windows(uint64_t at_ns)
+{
+	return (at_ns - fake.started_ns) * 15u / 512000000u;
+}
+
+static int64_t fm_tuned_hz(void)
+{
+	return fake.radio.center_frequency_hz +
+	       llround((double)(int32_t)*extension(FM_TUNE_STEP) * (double)fake.radio.sample_rate_sps / 4294967296.0);
+}
+
+/* The fake band's power in the channel tuned: a station, the radio's bump near its center, or a floor per spot */
+static double fm_band_dbfs(int64_t tuned_hz)
+{
+	int64_t spot = (tuned_hz + 50000) / 100000;
+
+	for (size_t i = 0; i < sizeof(fm_stations) / sizeof(fm_stations[0]); i++)
+		if (llabs(tuned_hz - fm_stations[i].hz) <= FM_CHANNEL_HALF_WIDTH_HZ)
+			return fm_stations[i].dbfs;
+	if (llabs(tuned_hz - fake.radio.center_frequency_hz) < FM_BUMP_HALF_WIDTH_HZ)
+		return FM_BUMP_DBFS;
+	if (spot * 100000 == FM_QUIET_HZ)
+		return FM_QUIET_DBFS;
+	return -70.0 - (double)(spot * 37 % 11);
+}
+
+static uint32_t fm_channel_power(void)
+{
+	unsigned decimation = *extension(FM_DECIMATION);
+	uint64_t gain = (uint64_t)decimation * decimation * decimation * decimation * decimation;
+	int shift = 0;
+	double value;
+
+	while ((UINT64_C(1) << shift) < gain)
+		shift++;
+	value = FM_FULL_SCALE_POWER + 512.0 * (log2((double)gain) - shift) + fm_band_dbfs(fm_tuned_hz()) / FM_DB_PER_POWER_STEP;
+	return value < 1 ? 1 : (uint32_t)lround(value);
+}
+
+/* Offset of the station's carrier from the tuned frequency, in counts per 240 kHz sample; 0 with no station */
+static double fm_offset_counts(void)
+{
+	int64_t tuned = fm_tuned_hz();
+
+	for (size_t i = 0; i < sizeof(fm_stations) / sizeof(fm_stations[0]); i++)
+		if (llabs(tuned - fm_stations[i].hz) <= FM_CHANNEL_HALF_WIDTH_HZ)
+			return ((double)(fm_stations[i].hz - tuned) + FM_CRYSTAL_ERROR_HZ) / FM_HZ_PER_COUNT;
+	return 0.0;
+}
+
+/* Bring FREQ_TOTAL up to the last window ended, at the offset tuned since the one before */
+static void fm_advance_total(uint64_t at_ns)
+{
+	uint64_t windows = fm_windows(at_ns);
+
+	fm_fake.total += llround((double)(windows - fm_fake.windows_counted) * FM_WINDOW_SAMPLES * fm_fake.offset_counts);
+	fm_fake.windows_counted = windows;
+}
+
+static void fm_add_mark(uint64_t start, uint64_t end)
+{
+	if (fm_fake.mark_count == FM_MARK_SPANS) {
+		memmove(fm_fake.marks, fm_fake.marks + 1, sizeof(fm_fake.marks[0]) * (FM_MARK_SPANS - 1));
+		fm_fake.mark_count--;
+	}
+	fm_fake.marks[fm_fake.mark_count].start = start;
+	fm_fake.marks[fm_fake.mark_count++].end = end;
+}
+
+static bool fm_settling(uint64_t index)
+{
+	if (index < FM_START_MARK)
+		return true;
+	for (int i = 0; i < fm_fake.mark_count; i++)
+		if (index >= fm_fake.marks[i].start && index < fm_fake.marks[i].end)
+			return true;
+	return false;
+}
+
+static void fm_start(void)
+{
+	memset(&fm_fake, 0, sizeof(fm_fake));
+	fm_fake.offset_counts = fm_offset_counts();
+	for (unsigned i = 0; i < FM_TONE_PERIOD; i++)
+		fm_fake.tone[i] = (int32_t)((uint32_t)(int32_t)lround(FM_TONE_PEAK * 65536.0 * sin(2 * M_PI * i / FM_TONE_PERIOD)) &
+					    ~0xFFu);
+}
+
+/* A register write while fm-v1 runs: a retune marks SETTLING and moves the carrier; the hold marks while it lasts */
+static void fm_write(uint32_t offset, uint32_t value)
+{
+	uint64_t now = now_ns(), index = fm_audio_index(now);
+
+	if (offset == FM_TUNE_STEP) {
+		fm_advance_total(now);
+		*extension(FM_TUNE_STEP) = value;
+		fm_fake.offset_counts = fm_offset_counts();
+		if (!fm_fake.hold)
+			fm_add_mark(index, index + FM_RETUNE_MARK);
+	} else if (offset == FM_SETTLING_HOLD) {
+		if ((value & 1) && !fm_fake.hold)
+			fm_add_mark(index, UINT64_MAX);
+		else if (!(value & 1) && fm_fake.hold && fm_fake.mark_count)
+			fm_fake.marks[fm_fake.mark_count - 1].end = index + FM_HOLD_TAIL;
+		fm_fake.hold = value & 1;
+	}
+}
+
+/* The readout registers, as the module would show them now */
+static bool fm_read(uint32_t offset, uint32_t *value)
+{
+	uint64_t now = now_ns(), windows = fm_windows(now);
+
+	switch (offset) {
+	case FM_MEASUREMENTS:
+		*value = (uint32_t)windows;
+		return true;
+	case FM_CHANNEL_POWER:
+		*value = windows ? fm_channel_power() : 0;
+		return true;
+	case FM_FREQ_TOTAL_LO:
+	case FM_FREQ_TOTAL_HI:
+		fm_advance_total(now);
+		*value = (uint32_t)((uint64_t)fm_fake.total >> (offset == FM_FREQ_TOTAL_HI ? 32 : 0));
+		return true;
+	case FM_SWING_PEAK: {
+		int centre = (int)lround(fm_fake.offset_counts);
+		int swing = fm_offset_counts() == 0.0 ? FM_NOISE_SWING : (int)FM_TONE_PEAK;
+		int highest = centre + swing > 32767 ? 32767 : centre + swing;
+		int lowest = centre - swing < -32768 ? -32768 : centre - swing;
+
+		*value = windows ? (uint32_t)(uint16_t)lowest << 16 | (uint16_t)highest : FM_SWING_EMPTY;
+		return true;
+	}
+	default:
+		return false;
+	}
+}
+
+/* Fill one AUDIO_S32 payload of frame number sequence, with its SETTLING and SQUELCHED bits */
+static void fill_audio(uint8_t *payload, uint32_t sequence, unsigned samples)
+{
+	uint64_t first = (uint64_t)sequence * samples;
+	uint32_t threshold = *extension(FM_SQUELCH_THRESHOLD), power = fm_channel_power();
+	uint32_t hysteresis = *extension(FM_SQUELCH_HYSTERESIS);
+
+	if (threshold == 0 || power >= threshold)
+		fm_fake.squelch_open = true;
+	else if ((int64_t)power < (int64_t)threshold - hysteresis)
+		fm_fake.squelch_open = false;
+	for (unsigned k = 0; k < samples; k++) {
+		uint64_t index = first + k;
+		uint32_t word = (uint32_t)fm_fake.tone[index % FM_TONE_PERIOD];
+
+		if (fm_settling(index))
+			word |= FM_SAMPLE_SETTLING;
+		if (!fm_fake.squelch_open)
+			word |= FM_SAMPLE_SQUELCHED;
+		put_le(payload + 4 * k, word, 4);
+	}
 }
 
 /* A random value with zero mean and a spread of SPEC_NOISE_UNIT, close to normal */
@@ -494,6 +741,8 @@ int hw_read_module_extension(uint32_t offset, uint32_t *value)
 		return -ENODEV;
 	if (offset < EXTENSION_BASE || offset % 4 != 0 || (offset - EXTENSION_BASE) / 4 >= EXTENSION_WORDS)
 		return -EINVAL;
+	if (is_fm() && fake.running && fm_read(offset, value))
+		return 0;
 	*value = fake.extension[(offset - EXTENSION_BASE) / 4];
 	return 0;
 }
@@ -504,6 +753,8 @@ int hw_write_module_extension(uint32_t offset, uint32_t value)
 		return -ENODEV;
 	if (offset < EXTENSION_BASE || offset % 4 != 0 || (offset - EXTENSION_BASE) / 4 >= EXTENSION_WORDS)
 		return -EINVAL;
+	if (is_fm() && fake.running)
+		fm_write(offset, value);
 	fake.extension[(offset - EXTENSION_BASE) / 4] = value;
 	return 0;
 }
@@ -539,7 +790,9 @@ static void put_frame_header(uint8_t *frame, unsigned module_id, unsigned payloa
 {
 	put_le(frame + 0, FRAME_MAGIC, 4);
 	frame[4] = 1;
-	frame[5] = payload_format == PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 ? SPECTRUM_ABI_MINOR : 0;
+	frame[5] = payload_format == PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 ? SPECTRUM_ABI_MINOR
+		   : payload_format == PAYLOAD_FORMAT_AUDIO_S32	  ? FM_ABI_MINOR
+								  : 0;
 	frame[6] = FRAME_HEADER_BYTES;
 	frame[7] = 0;
 	put_le(frame + 8, module_id, 2);
@@ -564,7 +817,13 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 	reset_extension();
 	for (int i = 0; i < setup->parameter_count; i++)
 		hw_write_module_extension(setup->offsets[i], setup->values[i]);
-	if (is_spectrum()) {
+	if (is_fm()) {
+		uint32_t decimation = *extension(FM_DECIMATION), samples = *extension(FM_FRAME_SAMPLES);
+
+		if (decimation < 5 || decimation > 128 || samples < 48 || samples > 2048 || samples % 4 || *extension(FM_WIDTH))
+			return -EINVAL;
+		fake.period_ns = (uint64_t)samples * 1000000000u / FM_AUDIO_RATE;
+	} else if (is_spectrum()) {
 		fake.fft_log2 = *extension(SPECTRUM_V1_FFT_LOG2) & 0xF;
 		fake.avg_count = spectrum_count(*extension(SPECTRUM_V1_AVG_LOG2) & 0xF, *extension(SPECTRUM_V1_AVG_COUNT));
 		fake.period_ns = spectrum_period_ns(fake.fft_log2, fake.avg_count, *extension(SPECTRUM_V1_ROW_PERIOD_US));
@@ -584,6 +843,11 @@ int hw_stream_start(const struct hw_stream_setup *setup, unsigned *frame_bytes)
 	fake.sequence = 0;
 	fake.frames_out = 0;
 	fake.frames_dropped = 0;
+	// an audio frame is sent once its last sample exists, so a mark written during it is in it
+	if (is_fm()) {
+		fm_start();
+		fake.next_frame_ns += fake.period_ns;
+	}
 	fake.running = true;
 	*frame_bytes = fake.frame_bytes;
 	return 0;
@@ -674,6 +938,18 @@ int hw_stream_next_frame(const uint8_t **frame)
 		fake.next_frame_ns += (behind - FRAMES_BEHIND_MAX) * fake.period_ns;
 	}
 	payload_bytes = fake.frame_bytes - FRAME_HEADER_BYTES;
+	if (is_fm()) {
+		uint64_t per_audio = FM_AUDIO_PER_DECIMATION * *extension(FM_DECIMATION);
+
+		put_frame_header(fake.frame, fake.module->module_id, PAYLOAD_FORMAT_AUDIO_S32, fake.sequence,
+				 (uint64_t)fake.sequence * (payload_bytes / 4) * per_audio + per_audio - 1, payload_bytes);
+		fill_audio(fake.frame + FRAME_HEADER_BYTES, fake.sequence, payload_bytes / 4);
+		fake.sequence++;
+		fake.frames_out++;
+		fake.next_frame_ns += fake.period_ns;
+		*frame = fake.frame;
+		return 1;
+	}
 	put_frame_header(fake.frame, fake.module->module_id, is_spectrum() ? PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 : PAYLOAD_FORMAT_TEST_U64,
 			 fake.sequence, samples_since(fake.started_ns, fake.next_frame_ns), payload_bytes);
 	if (is_spectrum()) {

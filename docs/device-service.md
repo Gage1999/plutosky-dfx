@@ -20,7 +20,7 @@ events over the WebSocket.
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
-| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `capture.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, runs the recorder, holds the profile table, reads the DFX manifest, hashes module files |
+| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `capture.c`, `fm.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, runs the recorder, runs `fm-v1`'s service side, holds the profile table, reads the DFX manifest, hashes module files |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
 | Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_spectrum.c`, `hw_board_module.c`, `hw_board_capture.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
@@ -39,6 +39,12 @@ Rules:
 - web handlers may block: CivetWeb runs each connection on its own thread.
   A recording's download holds one of the 8 worker threads for as long as
   it runs
+- the audio path runs at real-time priority, `SCHED_FIFO` 40: the hardware
+  thread, which takes the module's frames, and each WebSocket sender
+  thread.  The recorder's capture thread is above it at 50.  Without the
+  privilege, as on the build host, the service warns once and runs on.  A
+  slow job on the hardware thread still holds the frames back: the egress
+  ring keeps 16, and `counters.frame_wait_max_ms` shows the longest wait
 
 ## Hardware layer
 
@@ -72,8 +78,9 @@ Rules:
 Module loads are added by the step that needs them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
-in the DFX manifest.  A loaded `spectrum-v1` produces a synthetic spectrum;
-any other module behaves as `null-v1`.  Its radio imitates what the
+in the DFX manifest.  A loaded `spectrum-v1` produces a synthetic spectrum,
+`fm-v1` a tone with its marks and readouts; any other module behaves as
+`null-v1`.  Its radio imitates what the
 board's driver was seen to do: the same limits, a gain range that moves with
 the frequency band, a gain clamped by a frequency move, a gain write refused
 outside manual mode, and a frequency read back slightly off the request.
@@ -131,6 +138,21 @@ The fake's static spectrum is always present and makes the same rows, from
 its own state, whatever module is loaded.  The fault `spectrum_test` makes
 its self-test fail.
 
+With `fm-v1` loaded the fake has the module's extension registers, their
+reset values and the start checks on `DECIMATION`, `WIDTH` and
+`FRAME_SAMPLES`.  It sends a frame of `AUDIO_S32` once its last sample
+exists, every `FRAME_SAMPLES` / 48000 s:
+
+| Part | Shape |
+|---|---|
+| Audio | a 1 kHz tone at full modulation, 20480 counts of 2^16: -4.1 dBFS peak, -7.1 dBFS RMS |
+| `SETTLING` | the first 192 samples after `RUN`; 432 samples from a `TUNE_STEP` write; every sample while `SETTLING_HOLD` is 1 and 192 after it ends |
+| `SQUELCHED` | from `SQUELCH_THRESHOLD` and `SQUELCH_HYSTERESIS` against the channel power, decided per frame |
+| Band | the tuned frequency is the center plus `TUNE_STEP`.  Stations at 99.9 MHz (-20 dBFS), 101.1 MHz (-35) and 95.1 MHz (-48) fill 100 kHz either side; the radio's own bump reads -52 dBFS within 150 kHz of the center; elsewhere a floor of -70 to -80 dBFS per 100 kHz spot, and -90 at 97.4 MHz, the quietest spot near 98.0 MHz |
+| `CHANNEL_POWER` | the band's level in the module's units for the R set; 0 before the first window |
+| `FREQ_TOTAL`, `MEASUREMENTS` | windows of 8192 samples at 240 kHz since `RUN`; a station's carrier sits 250 Hz above its frequency |
+| `SWING_PEAK` | the carrier's offset plus and minus 75 kHz on a station, 69.6 kHz of noise elsewhere |
+
 ## Board hardware layer
 
 `hw_board.c` and `hw_board_radio.c`.  Devices are found by name, never by
@@ -177,7 +199,7 @@ thread.
 |---|---|
 | Start | find the loaded module in the manifest and profile table; `hw_stream_start` with the stored parameters; epoch + 1; `epoch` event |
 | Stop | `hw_stream_stop`; `stream_end` event with the reason |
-| Parameter change | check against the schema; stop if running; store and write the values; start again if it was running |
+| Parameter change | check against the schema.  A change of `live` parameters only goes to the running module (`fm.c`), same epoch; any other change stops the stream if running, stores and writes the values, and starts it again |
 | Sample-rate change | `radio.c` stops the stream before the write and starts it after, reason `radio_change` |
 | Egress fault | the stream is stopped with reason `fault` and `dma_errors` counts it.  Restarting is left to the client until the service has a recovery path |
 
@@ -185,11 +207,24 @@ Frames: between jobs the hardware thread calls `stream_poll`, every 2 ms
 while a stream runs and not at all otherwise.  Each finished frame is
 checked (`magic`, header size, payload length), given the WebSocket header
 from `api.md`, and handed to `ws.c` without its padding.  A frame that fails
-the check is dropped and counted in `dma_errors`.
+the check is dropped and counted in `dma_errors`.  `stream_poll` keeps the
+longest gap between two of its calls in the epoch, `frame_wait_max_ms`.
 
 Parameters are held by the service, because a module reset returns the
 registers to their defaults.  They are read from the module once, then
-written back at every start.
+written back at every start.  For most profiles each parameter is one
+register; `fm-v1`'s values are turned into registers by `fm.c`.
+
+`fm.c`, for `fm-v1` (`fm-v1.md`, "Service and browser"):
+
+| Part | Design |
+|---|---|
+| Start | `DECIMATION` from the rate, `TUNE_STEP` from the station and the center the radio reports, `DEEMPH_ALPHA` from the enum, the squelch dB values in `CHANNEL_POWER` units for that R |
+| Each frame | read `CHANNEL_POWER` and `SWING_PEAK` once, write them after the 32-byte header, mute the marked samples with a gain that moves by 1/240 per sample: down while marked, up while not |
+| Once a second | read `FREQ_TOTAL` and `MEASUREMENTS` together; average over the last 5 s; restart after any retune, from the second window after it |
+| Radio rules | `radio.c` asks `fm.c` to fit a rate to a whole R and to refuse a setting the station cannot follow; around the writes it sets `SETTLING_HOLD`, and after them rewrites `TUNE_STEP` from the new center before clearing it |
+| Park | a job on the hardware thread that calls `stream_poll` and `spectrum_poll` while it waits on each window, so frames keep flowing |
+
 
 Board specifics, in `hw_board_stream.c`:
 
@@ -253,7 +288,7 @@ Every change runs on the hardware thread.
 |---|---|
 | Frame buffers | a fixed pool of 64, each large enough for the largest frame; allocated once, about 4 MB |
 | Per client | a queue of at most 32 frames and 16 events, and a sender thread that does the blocking socket writes |
-| Publishing a frame | under one lock, for each client: skip if its next 50 ms slot for that frame type has not come, drop and count if its queue is full, otherwise queue a reference.  Module frames and spectrum rows have a slot schedule each.  Slots are paced from a schedule, not from the last frame's arrival, so a module producing exactly 20 frames per second has all of them forwarded despite timing jitter |
+| Publishing a frame | under one lock, for each client: skip if its next 50 ms slot for that frame type has not come, drop and count if its queue is full, otherwise queue a reference.  Module frames and spectrum rows have a slot schedule each.  Slots are paced from a schedule, not from the last frame's arrival, so a module producing exactly 20 frames per second has all of them forwarded despite timing jitter.  Audio frames are not paced: every one goes to every client |
 | Events | copied to each client's queue; a client with no room for one is marked failed and closed |
 | Late joiner | the latest `epoch` event and the latest `spectrum_epoch` event are kept and queued after `hello`, in that order |
 | Status event | a ticker thread builds it once a second while any client is connected |
@@ -358,7 +393,10 @@ A profile is a loadable module as the API presents it.
 | Title, payload format and parameter schema | the table in `sw/service/profiles.c`, keyed by module ID |
 
 Adding a module's parameters to the UI means adding one entry to that table.
-Each parameter names the extension register it maps to.
+Each parameter names the extension register it maps to, or none when the
+module's own code in the service turns its values into registers, as
+`fm.c` does.  A parameter has a type (integer, number, boolean, enum),
+and may be required (no default) or live (written while running).
 
 ## Build and test
 

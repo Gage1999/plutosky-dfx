@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "capture.h"
+#include "fm.h"
 #include "hwthread.h"
 #include "spectrum.h"
 #include "stream.h"
@@ -35,6 +36,8 @@ struct radio_job {
 	bool failed;
 	struct hw_radio result;
 	bool stream_paused, spectrum_paused;
+	// fm-v1 marks its audio SETTLING from the first write to the retune after the last
+	bool held;
 	// set when a frequency move left a manual gain different from the one asked for or held
 	bool gain_adjusted;
 	int gain_wanted;
@@ -133,7 +136,8 @@ static void refused(struct radio_job *job, const struct hw_radio *previous, unsi
 static void apply_request(void *argument)
 {
 	struct radio_job *job = argument;
-	const struct radio_request *request = job->request;
+	struct radio_request fitted = *job->request;
+	const struct radio_request *request = &fitted;
 	struct api_error *error = job->error;
 	struct hw_radio_limits limits;
 	struct hw_radio previous;
@@ -158,6 +162,13 @@ static void apply_request(void *argument)
 	    !check_range(request->has_rate, request->rate, limits.sample_rate_sps, "sample_rate_sps", error) ||
 	    !check_range(request->has_bandwidth, request->bandwidth, limits.rf_bandwidth_hz, "rf_bandwidth_hz", error))
 		return;
+	// while fm-v1 runs a rate moves to a whole multiple of 480 kHz, and the reply gives the rate set
+	if (fitted.has_rate)
+		fitted.rate = fm_fit_sample_rate(fitted.rate);
+	if (!fm_radio_allows(request->has_frequency ? request->frequency : previous.center_frequency_hz,
+			     request->has_rate ? request->rate : previous.sample_rate_sps,
+			     request->has_bandwidth ? request->bandwidth : previous.rf_bandwidth_hz, error))
+		return;
 	if (request->has_gain_mode && !in_choices(request->gain_mode, limits.gain_modes, limits.gain_mode_count)) {
 		api_error_set(error, 400, "invalid_value", "gain_mode", "gain_mode is not one of the supported modes");
 		return;
@@ -177,6 +188,8 @@ static void apply_request(void *argument)
 		return;
 
 	job->failed = false;
+	fm_radio_begin();
+	job->held = true;
 	if (request->has_rate && request->rate != previous.sample_rate_sps) {
 		// frame timing follows the sample rate, so a running stream ends here and a new one starts after
 		job->stream_paused = stream_pause("radio_change");
@@ -231,6 +244,8 @@ static void apply_and_resume(void *argument)
 	struct radio_job *job = argument;
 
 	apply_request(job);
+	if (job->held)
+		fm_radio_end();
 	if (job->stream_paused)
 		stream_resume();
 	if (job->spectrum_paused)
@@ -308,3 +323,21 @@ cJSON *radio_update(const cJSON *body, struct api_error *error)
 	cJSON_AddItemToObject(reply, "radio", radio);
 	return reply;
 }
+
+bool radio_set(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz, struct hw_radio *result,
+	       struct api_error *error)
+{
+	struct radio_request request = {
+		.has_frequency = center_hz != 0, .frequency = center_hz,
+		.has_rate = rate_sps != 0, .rate = rate_sps,
+		.has_bandwidth = bandwidth_hz != 0, .bandwidth = bandwidth_hz,
+	};
+	struct radio_job job = {.request = &request, .error = error};
+
+	apply_and_resume(&job);
+	if (job.failed)
+		return false;
+	*result = job.result;
+	return true;
+}
+

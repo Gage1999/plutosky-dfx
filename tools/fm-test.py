@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """On-board check of fm-v1: DDS tones through the AD9363 digital loopback must read as predicted.
 
-Loads fm-v1 through the device service at 30.72 MSPS (R = 64) with TX1 DDS
-tones fed back through the AD9363 digital loopback, reads the module's
-readouts over SSH and its audio frames from the WebSocket, and checks:
+Loads fm-v1 through the device service, which sets 30.72 MSPS (R = 64) and
+parks the center, then feeds TX1 DDS tones placed from the tuner's step back
+through the AD9363 digital loopback, reads the module's readouts over SSH
+and its audio frames from the WebSocket, and checks:
 one tone's offset from FREQ_TOTAL and its level in CHANNEL_POWER; the
 squelch opening at SQUELCH_THRESHOLD and closing SQUELCH_HYSTERESIS lower;
 a TUNE_STEP write marking 432 audio samples SETTLING; two tones making an
@@ -52,9 +53,11 @@ ADC_FULL_SCALE = 2048
 FULL_SCALE_POWER = 11264
 POWER_STEPS_PER_OCTAVE = 512
 
-STATION_OFFSET_HZ = 1900000
-TUNE_STEP = round(STATION_OFFSET_HZ * 2**32 / SAMPLE_RATE)
-RETUNE_STEP = round((STATION_OFFSET_HZ + 2000) * 2**32 / SAMPLE_RATE)
+STATION_HZ = 99900000
+RETUNE_HZ = 2000
+# the tuner's step as the service set it, read once fm-v1 is loaded and parked
+TUNE_STEP = 0
+RETUNE_STEP = 0
 TONE_ABOVE_STATION_HZ = 12000
 TONE_SCALE = 0.25
 SECOND_TONE_SCALE = 0.125
@@ -237,7 +240,7 @@ def predicted_swing(samples):
     the places the module's 240 kHz samples can fall.
     """
     count = len(samples)
-    station = TUNE_STEP * count / 2**32
+    station = signed(TUNE_STEP, 32) * count / 2**32
     center = round(station)
     # shifted down by center, content at bin b lies b - (station - center) steps from the station
     cycles = (np.fft.fftfreq(count, 1 / count) - (station - center)) / count
@@ -359,7 +362,7 @@ def nearest_odd(value):
 
 def check_one_tone(record, steps, ready_at):
     """Offset from FREQ_TOTAL and level in CHANNEL_POWER; returns the CHANNEL_POWER read."""
-    station_hz = TUNE_STEP * SAMPLE_RATE / 2**32
+    station_hz = signed(TUNE_STEP, 32) * SAMPLE_RATE / 2**32
     tone_hz = steps[(1, "I")] * SAMPLE_RATE / DDS_STEPS_PER_TURN
     samples, fits, snr_db = capture_fit([steps[(1, "I")]])
     amplitude, error_hz = fits[0]
@@ -467,7 +470,7 @@ def check_two_tones(record, base, dds_dir, dac_clock, dds, steps):
         detail = f"{len(sizes)} frames, {sum(sizes) / len(sizes):.2f} counts" if sizes else "no frames"
         record(name, problems, f"{detail}, expected {expected:.2f} ({20 * math.log10(expected / 32768):.1f} dBFS)")
 
-    station_hz = TUNE_STEP * SAMPLE_RATE / 2**32
+    station_hz = signed(TUNE_STEP, 32) * SAMPLE_RATE / 2**32
     offset_counts = (steps[(1, "I")] * SAMPLE_RATE / DDS_STEPS_PER_TURN - station_hz) / HZ_PER_COUNT
     check_swing(record, "swing, 2 tones", predicted_swing(samples), offset_counts, ready_at)
 
@@ -487,30 +490,32 @@ def check_health(record, base):
 
 
 def run_checks(record, base, dds_dir, dds, phy_debug):
-    """Set the radio rate and the first tone, load fm-v1 and run every check; stops early if either fails."""
-    status, reply = service.put_radio(base, {"sample_rate_sps": SAMPLE_RATE})
-    if status != 200 or (reply or {}).get("radio", {}).get("sample_rate_sps") != SAMPLE_RATE:
-        record("radio", [f"radio request answered {status} {reply}"])
-        return
-    dac_clock = int(smoke.read_attr(f"{dds_dir}/out_altvoltage_sampling_frequency"))
-    station_hz = TUNE_STEP * SAMPLE_RATE / 2**32
-    first = nearest_odd((station_hz + TONE_ABOVE_STATION_HZ) * DDS_STEPS_PER_TURN / SAMPLE_RATE)
-    set_tones(dds_dir, dac_clock, [(first, TONE_SCALE)])
-    steps = dds_steps(dds)
-    problems = [] if steps[(1, "I")] == steps[(1, "Q")] == first else [
-        f"tone at DDS steps {steps[(1, 'I')]} and {steps[(1, 'Q')]}, wanted {first}"]
+    """Load fm-v1, place the first tone from its tuner, and run every check; stops early if the load fails."""
+    global TUNE_STEP, RETUNE_STEP
+
     smoke.write_attr(f"{phy_debug}/loopback", 1)
     service.put_json(base, "/api/v1/stream", {"run": True})
-    body, took = switch(base, {"decimation": DECIMATION, "tune_step": TUNE_STEP, "deemph_alpha": 0,
-                               "frame_samples": FRAME_SAMPLES, "squelch_threshold": 0})
+    body, took = switch(base, {"station_hz": STATION_HZ, "deemphasis": "off", "frame_samples": FRAME_SAMPLES})
     if body is None:
         record("load", [took])
         return
-    module = body.get("module") or {}
+    radio = body.get("radio", {})
+    problems = [] if (radio.get("sample_rate_sps"), radio.get("rf_bandwidth_hz")) == (SAMPLE_RATE, 22000000) else [
+        f"the load set the radio to {radio}"]
+    TUNE_STEP, = read_words([RM_BASE + REG_TUNE_STEP])
+    RETUNE_STEP = (TUNE_STEP + round(RETUNE_HZ * 2**32 / SAMPLE_RATE)) % 2**32
+    station_hz = signed(TUNE_STEP, 32) * SAMPLE_RATE / 2**32
+    dac_clock = int(smoke.read_attr(f"{dds_dir}/out_altvoltage_sampling_frequency"))
+    first = nearest_odd((station_hz + TONE_ABOVE_STATION_HZ) * DDS_STEPS_PER_TURN / SAMPLE_RATE)
+    set_tones(dds_dir, dac_clock, [(first, TONE_SCALE)])
+    steps = dds_steps(dds)
+    if not steps[(1, "I")] == steps[(1, "Q")] == first:
+        problems.append(f"tone at DDS steps {steps[(1, 'I')]} and {steps[(1, 'Q')]}, wanted {first}")
     ready_at = swing_ready()
-    record("load", problems, f"{PROFILE} {module.get('version')}, build {module.get('build_id')}, "
-                             f"self-test passed, switch {took:.2f} s; station {station_hz:.3f} Hz above "
-                             f"the center, DDS clock {dac_clock}, step {first}")
+    module = body.get("module") or {}
+    record("load", problems, f"{PROFILE} {module.get('version')}, build {module.get('build_id')}, self-test passed, "
+                             f"switch and park {took:.2f} s; center {radio.get('center_frequency_hz')} Hz, station "
+                             f"{station_hz:.3f} Hz above it, DDS clock {dac_clock}, step {first}")
     time.sleep(SETTLE_SECONDS)
 
     power = check_one_tone(record, steps, ready_at)

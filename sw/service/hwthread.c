@@ -5,9 +5,12 @@
 #include "hwthread.h"
 
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 struct hw_job {
@@ -87,6 +90,7 @@ static void *worker_main(void *unused)
 	bool poll_again = false;
 
 	(void)unused;
+	hwthread_set_realtime("hardware thread");
 	pthread_mutex_lock(&lock);
 	while (queue_head || !stopping) {
 		struct hw_job *job = queue_head;
@@ -195,3 +199,15 @@ int hwthread_post(hw_job_fn run, void *argument)
 	pthread_mutex_unlock(&lock);
 	return 0;
 }
+
+void hwthread_set_realtime(const char *who)
+{
+	static bool warned;
+	struct sched_param priority = {.sched_priority = HWTHREAD_REALTIME_PRIORITY};
+	int result = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
+
+	// one warning for all threads: without the privilege every sender thread would repeat it
+	if (result != 0 && !__atomic_exchange_n(&warned, true, __ATOMIC_RELAXED))
+		fprintf(stderr, "%s: running without real-time priority: %s\n", who, strerror(result));
+}
+

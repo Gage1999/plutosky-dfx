@@ -32,6 +32,18 @@
       "partial_sha256": "9188f889ee605e7c3ba59329a6780873c301550849583a19dfeb59503a90d298",
       "overlay": "rm/spectrum_v1/spectrum_v1.dtbo",
       "overlay_sha256": "4f7b630b56f02c5b733d74462e5a9afb67ac7cf781ced3660d8a73092c4bc402"
+    },
+    "fm_v1": {
+      "name": "fm-v1",
+      "module_id": 4,
+      "module_version": "1.0.0",
+      "rm_abi": "1.2",
+      "build_id": "76543210",
+      "clean": true,
+      "partial": "rm/fm_v1/fm_v1_partial.bit.bin",
+      "partial_sha256": "0c79ca15a09b2202a5bd0733cbd2d2b0ced77828bd99747d3692da4384d08c7a",
+      "overlay": "rm/fm_v1/fm_v1.dtbo",
+      "overlay_sha256": "be8145d7db61dd3826ce8427a05d51902f4f44ba94d9478ece73bb43ce65b0d4"
     }
   }
 }

@@ -4,6 +4,9 @@
 #ifndef RADIO_H
 #define RADIO_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
 #include "api_error.h"
 #include "cJSON.h"
 #include "hw.h"
@@ -21,5 +24,12 @@ cJSON *radio_to_json(const struct hw_radio *radio);
  * Returns the reply body, or NULL with error filled in; a 400 error means the radio holds its earlier settings
  */
 cJSON *radio_update(const cJSON *request, struct api_error *error);
+
+/*
+ * Hardware thread only: set the center, sample rate and RF bandwidth as a PUT would, each left as it is when 0
+ * result holds the settings read back; false with error filled in
+ */
+bool radio_set(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz, struct hw_radio *result,
+	       struct api_error *error);
 
 #endif

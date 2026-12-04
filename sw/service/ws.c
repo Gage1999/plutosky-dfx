@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "api.h"
+#include "hwthread.h"
 #include "hw.h"
 #include "status.h"
 
@@ -123,6 +124,8 @@ static void *sender_main(void *argument)
 {
 	struct client *client = argument;
 
+	// a frame reaches the socket at the audio path's priority, ahead of a recording's download
+	hwthread_set_realtime("websocket sender");
 	pthread_mutex_lock(&lock);
 	for (;;) {
 		struct queue_item item;
@@ -414,7 +417,7 @@ struct ws_frame *ws_frame_alloc(uint8_t **data)
 	return frame;
 }
 
-void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
+void ws_frame_publish(struct ws_frame *frame, unsigned bytes, bool paced)
 {
 	int stream = frame->data[FRAME_TYPE_OFFSET] == WS_FRAME_TYPE_SPECTRUM ? 1 : 0;
 	int64_t now = now_ns();
@@ -427,7 +430,7 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 
 		if (!client->used || client->failed)
 			continue;
-		if (now < client->next_frame_ns[stream]) {
+		if (paced && now < client->next_frame_ns[stream]) {
 			client->limited_since_sent[stream] = true;
 			continue;
 		}
@@ -444,7 +447,8 @@ void ws_frame_publish(struct ws_frame *frame, unsigned bytes)
 		client->limited_since_sent[stream] = false;
 		// paced from the schedule, not the last arrival: frames arriving at exactly
 		// the limit would otherwise lose every one that timing jitter brings early
-		client->next_frame_ns[stream] += FRAME_INTERVAL_NS;
+		if (paced)
+			client->next_frame_ns[stream] += FRAME_INTERVAL_NS;
 		if (client->next_frame_ns[stream] < now)
 			client->next_frame_ns[stream] = now;
 		frame->references++;

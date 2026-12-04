@@ -18,6 +18,8 @@ struct stream_view {
 	unsigned epoch;
 	uint64_t dma_errors;
 	uint64_t recoverable_errors;
+	// the longest time between two looks for frames in this epoch: the most a finished frame can have waited
+	int64_t poll_gap_max_us;
 };
 
 void stream_init(const struct manifest *manifest);
@@ -46,17 +48,17 @@ void stream_resume(void);
 
 /*
  * Check the values of a request against a profile's parameter schema and write the accepted ones
- * over parameters, which holds one value per schema entry; false with error filled in on a bad one
- * Touches no hardware, so any thread may call it
+ * over parameters, which holds one value per schema entry in its kept form; false with error filled in on a bad one
+ * given, when not NULL, returns a bit per schema entry the request named. Touches no hardware, so any thread may call it
  */
 bool stream_parse_parameters(const struct profile_info *info, const char *profile_name, const cJSON *values,
-			     uint32_t *parameters, struct api_error *error);
+			     int64_t *parameters, unsigned *given, struct api_error *error);
 
 /* Hardware thread only: copy out the values the loaded module of this profile runs with */
-void stream_get_parameters(const struct profile_info *info, uint32_t *parameters);
+void stream_get_parameters(const struct profile_info *info, int64_t *parameters);
 
 /* Hardware thread only: make these the values the next start of this profile's module writes */
-void stream_set_parameters(const struct profile_info *info, const uint32_t *parameters);
+void stream_set_parameters(const struct profile_info *info, const int64_t *parameters);
 
 /* Hardware thread only: start the loaded module's stream under a new epoch; false with error filled in */
 bool stream_start(struct api_error *error);

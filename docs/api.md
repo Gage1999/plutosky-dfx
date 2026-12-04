@@ -5,8 +5,8 @@ The HTTP and WebSocket contract between the device service and the browser UI.
 Status: agreed 2026-11-14.  Every endpoint here is implemented, on the
 build host and on the board: `GET /api/v1/status`, `GET /api/v1/profiles`,
 `PUT /api/v1/radio`, `PUT /api/v1/stream`, `POST /api/v1/mode`,
-`PUT /api/v1/mode/parameters`, `PUT /api/v1/spectrum`, the capture
-endpoints, the WebSocket and static files.
+`PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park`,
+`PUT /api/v1/spectrum`, the capture endpoints, the WebSocket and static files.
 Version 1.1 (2026-11-16) added the static spectrum: the `spectrum` object,
 `PUT /api/v1/spectrum`, binary frame type 2 and the `spectrum_epoch` and
 `spectrum_end` events.  Nothing of 1.0 was removed or renamed.
@@ -29,6 +29,13 @@ Version 1.5 (2026-12-01) added the recorder: the capture endpoints,
 `recorder.md`.  `capabilities.captures` is true where the static design has
 the capture path.  A radio change is refused while a recording holds the
 radio.  Nothing was removed or renamed.
+Version 1.6 (2026-12-04) added what `fm-v1` needs (`fm-v1.md`, "Service and
+browser"): parameter schemas with `required`, `live` and `accepts_off`;
+live parameters, written without a new epoch; the `PARK` switch stage and
+`POST /api/v1/mode/park`; the radio rules while `fm-v1` runs;
+`module.readouts`; `counters.frame_wait_max_ms`; `module` in the `status`
+event; and audio frames with a 40-byte header, sent outside the frame rate
+limit.  Nothing was removed or renamed.
 The endpoint list comes from `project-definition.md`; the scenarios are in
 `concept-of-operations.md`.  The mock backend and the board must both pass the
 same contract test against this file.
@@ -88,7 +95,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.5",
+  "api": "1.6",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -193,8 +200,10 @@ Field notes:
 | `module.profile` | profile name; `null` with `module_id` still reported if the identity registers match no manifest entry |
 | `module.build_id`, `partial_sha256` | from the manifest entry for the loaded module |
 | `module.frame_bytes` | read from the module's control registers |
+| `module.parameters` | the values the module runs with, in the forms of its schema |
+| `module.readouts` | `fm-v1` only, `null` while its stream is stopped: `channel_power_dbfs` and `swing_hz` from the latest frame, `frequency_offset_hz` averaged over up to the last 5 s of `FREQ_TOTAL` and `offset_seconds`, the span averaged.  The average restarts after a retune; each value is `null` until it has a reading |
 | `dfx.state` | `IDLE`, `ACTIVE`, `SWITCHING` or `DEGRADED`; the system states in `concept-of-operations.md` |
-| `dfx.stage` | during `SWITCHING`, the stage from scenario S3: `STOP_INGRESS`, `DRAIN`, `QUIESCED`, `LOAD_RM`, `APPLY_OVERLAY`, `PROBE_AND_SELF_TEST`, `CONFIGURE` or `ROLLBACK`; otherwise `null` |
+| `dfx.stage` | during `SWITCHING`, the stage from scenario S3: `STOP_INGRESS`, `DRAIN`, `QUIESCED`, `LOAD_RM`, `APPLY_OVERLAY`, `PROBE_AND_SELF_TEST`, `CONFIGURE`, `PARK` or `ROLLBACK`; otherwise `null` |
 | `dfx.transition_id` | ID of the latest transition; 0 before the first |
 | `dfx.stream_epoch` | counts up each time the stream restarts; see "Stream epochs" |
 | `dfx.last_error` | `null`, or `{"transition_id", "stage", "code", "message", "log_reference", "profile", "restored"}` for the latest failed transition.  It stays after a later switch succeeds.  `log_reference` says where in the kernel log to look: the kernel uptime when the switch began.  `profile` is the profile that was asked for; `restored` is the profile running after the rollback, or `null` when no module could be restored |
@@ -230,6 +239,7 @@ Counters:
 | `framing_errors` | static `EGRESS_FRAMING_ERRORS` | service start |
 | `switch_failures` | transitions that ended in rollback | service start |
 | `recoverable_errors` | faults the service recovered from without a rollback | service start |
+| `frame_wait_max_ms` | the longest time between two looks for the module's frames: the most a finished frame can have waited.  A gauge, 0.1 ms steps | stream start |
 | `ws_clients` | connected WebSocket clients; a gauge, not a counter | n/a |
 | `ws_frames_sent` | binary frames sent, summed over clients | service start |
 | `ws_frames_dropped` | binary frames dropped for slow clients (SVC-09) | service start |
@@ -286,7 +296,7 @@ The list is the DFX manifest's module list; nothing else can be loaded
 | `spectrum` | beside `profiles`: `title`, `payload_format` and `parameters` of the static spectrum, in the same schema.  It is not a profile and cannot be named in a mode request |
 | `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
 | `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
-| `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one, and `fm-v1` until its service support is built: for now its parameters are its start registers |
+| `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one, and `fm-v1` until the UI plays its audio (step C6) |
 | `payload_format` | name from the payload format registry in `rm-interface.md` |
 | `parameters` | ordered list; the UI builds the mode's controls from it |
 
@@ -299,9 +309,14 @@ Parameter schema entry:
 | `type` | all | `integer`, `number`, `boolean` or `enum` |
 | `unit` | optional | display unit |
 | `min`, `max` | `integer`, `number` | inclusive limits |
-| `step` | optional | control step size |
+| `step` | optional | control step size; an `integer` must be `min` plus a whole number of steps |
 | `values` | `enum` | list of allowed strings |
-| `default` | all | value after a load |
+| `accepts_off` | optional | true when the string `"off"` is accepted in place of a number |
+| `default` | all | value after a load; `null` for a required parameter |
+| `required` | all | true when a load must give the value: it has no default |
+| `live` | all | true when a change is written to the running module with no new epoch |
+
+- A `number` is kept to 0.01 of its unit
 
 ## PUT /api/v1/radio
 
@@ -370,6 +385,20 @@ Rules:
   request is refused with 409 `wrong_state`: the recording's metadata holds
   one set of settings for the whole file (`recorder.md`, L3)
 
+While `fm-v1` runs (`fm-v1.md`, "Service and browser"):
+
+- A sample rate moves to the nearest whole multiple of 480 kHz from 2.4 to
+  61.44 MSPS: 20 MSPS gives 20.16 MSPS.  The reply gives the rate set, and
+  the stream restarts with a new epoch as for any rate change
+- A request that would put the station outside the usable band, more than
+  the smaller of half `rf_bandwidth_hz` and half `sample_rate_sps`, less
+  100 kHz, from the center, is refused with 409 `wrong_state` and changes
+  nothing: change the station first
+- Every other change is taken with the audio marked `SETTLING` from the
+  first write; a new center rewrites the tuner, so the station stays where
+  it was, with no new epoch
+- Unloading `fm-v1` leaves the radio as it is
+
 `warnings` lists every setting outside its guaranteed range (RAD-03, RAD-07).
 It stays in the status reply for as long as the setting holds.
 
@@ -423,7 +452,9 @@ Reply, 202:
 |---|---|
 | `profile` not in the profile list | 404 `not_found` |
 | a parameter fails the profile's schema | 400, nothing is changed |
+| a required parameter left out | 400 `invalid_value`, nothing is changed |
 | profile listed but `loadable` is false | 409 `wrong_state` |
+| `fm-v1` while a recording holds the radio | 409 `wrong_state`: its load sets the radio |
 | the partial bitstream or the overlay does not match its hash in the manifest | 409 `wrong_state`, nothing is changed and a running stream keeps running (DFX-07) |
 | the modules were built for another static design | 409 `wrong_state` (DFX-06) |
 | another transition is active | 409 `busy` (DFX-02) |
@@ -452,7 +483,8 @@ Stages and what can fail in each:
 | `LOAD_RM` | the old module is held in reset and its register device removed (DFX-04) | `remove_failed` |
 | `APPLY_OVERLAY` | the partial bitstream is programmed and the new module's register device added | `load_failed` |
 | `PROBE_AND_SELF_TEST` | the module is released; its ID, interface version and build ID are compared with the manifest; its self-test runs (DFX-15) | `no_answer`, `identity_mismatch`, `self_test_failed` |
-| `CONFIGURE` | parameters are written and the stream starts | `configure_failed` |
+| `CONFIGURE` | parameters are written and the stream starts.  For `fm-v1` the radio is set first: 30.72 MSPS, `rf_bandwidth_hz` 22 MHz, center 98.0 MHz | `configure_failed` |
+| `PARK` | `fm-v1` only: the center moves to the quietest spot within 1 MHz of 98.0 MHz, as `POST /api/v1/mode/park` does | `park_failed` |
 | `ROLLBACK` | after any failure: a module is restored, verified the same way and its stream started; see "After a failed switch" | none of its own |
 
 ### After a failed switch
@@ -510,10 +542,49 @@ Reply, 200: all current values.
 - A parameter the module samples only at start is applied by stopping and
   restarting the stream, which publishes a new epoch.  The stream ends with
   reason `parameter_change`
+- A request that changes only `live` parameters writes them to the running
+  module: same epoch, no gap.  A `live` change can be refused with 409
+  `wrong_state`, as a `station_hz` the radio cannot reach; nothing is changed
 - With the stream stopped the values are written and take effect at the next
   start
 - With no module loaded the reply is 409 `wrong_state`
 - During `SWITCHING` the request waits; see "Requests during a switch"
+
+## POST /api/v1/mode/park
+
+Moves the center to the quietest spot near 98.0 MHz while `fm-v1` runs
+(call F10).  The load of `fm-v1` does the same in its `PARK` stage.
+
+Request: an empty object.
+
+```json
+{}
+```
+
+The service sets the center to 98.0 MHz, steps the tuner across the 21
+spots 100 kHz apart from 97.0 to 99.0 MHz, reads `CHANNEL_POWER` over one
+whole window at each, and sets the center to the spot that reads lowest; on
+a tie the one nearer 98.0 MHz.  The audio is marked `SETTLING` throughout,
+and frames keep flowing.  About 1.5 s; the reply comes when it is done.
+
+Reply, 200: the radio as read back, and the spots.
+
+```json
+{
+  "radio": {"center_frequency_hz": 98599998, "sample_rate_sps": 30720000, "...": "..."},
+  "park": {
+    "center_frequency_hz": 98600000,
+    "spots": [{"frequency_hz": 97000000, "channel_power_dbfs": -46.99}, "..."]
+  }
+}
+```
+
+| Case | Reply |
+|---|---|
+| any field in the request | 400 `unknown_field` |
+| `fm-v1` is not running | 409 `wrong_state` |
+| a recording holds the radio | 409 `wrong_state` |
+| the station is out of reach from 98.0 MHz at the bandwidth set | 409 `wrong_state` |
 
 ## PUT /api/v1/stream
 
@@ -765,6 +836,19 @@ endian.
 - The header is 32 bytes so the payload starts on an 8-byte boundary; a
   browser can then view it as a typed array of any element size without
   copying
+- A frame of `fm-v1` has a 40-byte header, `header_bytes` 40, with its
+  readouts after the first 32 bytes, read once per frame (call F12).  The
+  payload starts at `header_bytes`
+
+| Offset | Type | Field | Meaning |
+|---|---|---|---|
+| 32 | i32 | `channel_power_cdbfs` | `CHANNEL_POWER` in 0.01 dBFS; -2^31 before the first window |
+| 36 | u32 | `swing_hz` | the peak swing in Hz over the last 1.09 s, measured from the carrier; 2^32 - 1 before the first window |
+
+- The service mutes the `fm-v1` audio marked `SETTLING`, and marked
+  `SQUELCHED` unless `monitor` is on.  The mute fades out over the first
+  240 samples (5 ms) of a marked run and back in over the 240 after it; the
+  flag bits stay as the module set them
 - A client ignores a frame whose `version` or `frame_type` it does not know
 - A type 2 frame has the same layout.  Its `module_id` is 3, its
   `payload_format` `SPEC_AVG_PEAK_U16`, and `sequence` and `first_sample_index` count
@@ -775,7 +859,7 @@ endian.
 
 | Limit | Provisional value |
 |---|---|
-| Binary frames forwarded per client | 20 per second of each frame type |
+| Binary frames forwarded per client | 20 per second of each frame type; every audio frame of `fm-v1` (call F9) |
 | Queue per client | 32 frames, plus 16 JSON events |
 | `status` event rate | 1 per second |
 | Clients | 4 |

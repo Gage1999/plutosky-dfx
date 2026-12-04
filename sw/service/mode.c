@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "capture.h"
+#include "fm.h"
 #include "hw.h"
 #include "hwthread.h"
 #include "profiles.h"
@@ -30,7 +32,7 @@ struct failure {
 static struct {
 	const struct manifest_module *target;
 	const struct profile_info *info;
-	uint32_t parameters[PROFILE_PARAMETER_MAX];
+	int64_t parameters[PROFILE_PARAMETER_MAX];
 	char profile[32];
 	bool refused;
 	struct failure refusal;
@@ -217,17 +219,12 @@ static bool replace_module(const struct manifest_module *module, bool announce, 
 	return true;
 }
 
-static void default_parameters(const struct profile_info *info, uint32_t *parameters)
-{
-	for (int i = 0; i < info->parameter_count; i++)
-		parameters[i] = (uint32_t)info->parameters[i].default_value;
-}
 
 /* A module to go back to after a failed switch, with the parameters to start it with */
 struct restore_point {
 	const struct manifest_module *module;
 	const struct profile_info *info;
-	uint32_t parameters[PROFILE_PARAMETER_MAX];
+	int64_t parameters[PROFILE_PARAMETER_MAX];
 };
 
 /* Note the module that is running now and its parameters; module stays NULL when none is, or it is not a known profile */
@@ -290,7 +287,7 @@ static void roll_back(const struct failure *failure, const struct restore_point 
 	fprintf(stderr, "mode: switch to %s failed at %s: %s\n", pending.profile, failure->stage, failure->message);
 
 	if (fallback.module && (fallback.info = profile_info_find(fallback.module->module_id)) != NULL)
-		default_parameters(fallback.info, fallback.parameters);
+		profile_defaults(fallback.info, fallback.parameters);
 	else
 		fallback.module = NULL;
 	for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !restored && !failure->unrecoverable; i++) {
@@ -359,10 +356,21 @@ static void run_transition(void *unused)
 		return;
 	}
 	if (replace_module(pending.target, true, &failure)) {
+		bool fm = pending.info->module_id == FM_MODULE_ID;
+		cJSON *park = NULL;
+
 		enter_stage("CONFIGURE");
 		stream_set_parameters(pending.info, pending.parameters);
-		if (!stream_start(&error))
+		if (fm && !fm_set_radio_for_load(&error))
 			fail(&failure, "CONFIGURE", "configure_failed", 0, error.message);
+		else if (!stream_start(&error))
+			fail(&failure, "CONFIGURE", "configure_failed", 0, error.message);
+		else if (fm) {
+			enter_stage("PARK");
+			if (!fm_park(&park, &error))
+				fail(&failure, "PARK", "park_failed", 0, error.message);
+			cJSON_Delete(park);
+		}
 	}
 	if (failure.stage) {
 		roll_back(&failure, &before, log_reference);
@@ -400,7 +408,8 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 	const cJSON *item, *profile = NULL, *values = NULL;
 	const struct manifest_module *module;
 	const struct profile_info *info;
-	uint32_t parameters[PROFILE_PARAMETER_MAX] = {0};
+	int64_t parameters[PROFILE_PARAMETER_MAX] = {0};
+	unsigned given = 0;
 	char reason[200];
 	unsigned id;
 	cJSON *reply;
@@ -430,9 +439,21 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 	}
 	info = profile_info_find(module->module_id);
 	if (info) {
-		default_parameters(info, parameters);
-		if (values && !stream_parse_parameters(info, module->name, values, parameters, error))
+		profile_defaults(info, parameters);
+		if (values && !stream_parse_parameters(info, module->name, values, parameters, &given, error))
 			return NULL;
+		for (int i = 0; i < info->parameter_count; i++) {
+			if (info->parameters[i].required && !(given & 1u << i)) {
+				api_error_set(error, 400, "invalid_value", info->parameters[i].name, "%s is required: it has no default",
+					      info->parameters[i].name);
+				return NULL;
+			}
+		}
+		// loading fm-v1 sets the radio, which a recording holds
+		if (info->module_id == FM_MODULE_ID && capture_holds_radio()) {
+			api_error_set(error, 409, "wrong_state", NULL, "%s sets the radio, which a recording holds", module->name);
+			return NULL;
+		}
 	}
 	// answered before the file hashes are computed, so a second request is refused at once
 	if (mode_switching()) {
@@ -478,7 +499,7 @@ void mode_load_default(const char *profile)
 	if (module && loadable(module, reason, sizeof(reason))) {
 		pending.target = module;
 		pending.info = profile_info_find(module->module_id);
-		default_parameters(pending.info, pending.parameters);
+		profile_defaults(pending.info, pending.parameters);
 	} else {
 		pending.refused = true;
 		pending.refusal.stage = "LOAD_RM";
