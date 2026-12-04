@@ -358,13 +358,14 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | mock only: the average in the waterfall follows the average floor, -80 dBFS, and the peak can be chosen again; the pointer on the fake's burst reads -30 dBFS in the peak and 12 dB less in the average of 16 blocks | |
 | a retune starts the waterfall again under a new spectrum epoch; mock only: the fake's tone then reads at its new frequency | UI-05 |
 | the eight spectrum counters are shown | |
-| the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-04 |
+| the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-08 |
 | Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
-| where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the stream card shows it in MHz | UI-04 |
+| where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the stream card shows it in MHz | UI-08 |
 | Play: mock only, the level meter reads the fake's tone at -4.1 dBFS peak and -7.1 dBFS RMS within 0.1 dB, signal -20.0 dBFS, swing 75.0 kHz, offset +250 Hz; on the board, all three meters read.  No underrun, the queue near 100 ms | NBFM-03 |
 | holding the page's thread 400 ms counts one underrun and raises the target to 140 ms | NBFM-03 |
-| Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | |
+| a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
+| Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
 | mock only: a 1 s recording meets the fault before the third block; the card names the samples lost, the cause and where the file ends, in red; the saved file ends there and the metadata places the gap | UI-10, IQ-08 |

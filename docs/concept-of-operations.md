@@ -397,7 +397,7 @@ The recording buffer is in the board's RAM, so a reboot ends a recording.
 
 ## Availability of scenarios by phase
 
-Updated 2026-12-01.
+Updated 2026-12-04.
 
 | Scenario | Phase | Status |
 |---|---|---|
@@ -405,12 +405,12 @@ Updated 2026-12-01.
 | S10 update or roll back boot files | 0 | works: `make bundle`, `make flash` |
 | S1 power up and connect | 0 | works through the build host: the service and UI start at boot.  The direct laptop run is not made yet |
 | S2 configure the radio | 2 | works: API and UI |
-| S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API.  From the page only "No decoder" is offered until the FM decoder exists |
+| S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API; the page offers "No decoder" and "FM broadcast" |
 | S9 develop and deploy a change | 2 | works: `make deploy`, `make ui-dev` |
 | S4 watch the spectrum | 4 | works: the static spectrum on the page since step A6 |
 | S6 record IQ | 4 | works through the build host: the recorder card saves the raw IQ and its metadata as it arrives, at every rate to 61.44 MSPS (`recorder.md`).  The direct laptop run is not made yet |
-| S5 listen to FM | 4 | not started: stage C |
-| S7 failed switch recovery | 5 | rollback and the failure message work, tested with injected faults on the build host and a damaged partial image on the board; Phase 5 hardens it |
+| S5 listen to FM | 4 | works through the build host: `fm-v1` plays in the page with its meters and presets, an hour with no underrun.  The direct laptop run is not made yet |
+| S7 failed switch recovery | 5 | rollback and the failure message work, tested with injected faults on the build host, and on the board with a partial image that fails its hash, a refused overlay and a partial image for another device (`make failed-switch-test`); Phase 5 hardens it |
 
 ## Open questions
 

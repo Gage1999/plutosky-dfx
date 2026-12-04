@@ -475,7 +475,7 @@ async function run(base) {
     const modeSummary = page.locator('.card.mode .summary');
     const listed = await modeSelect.locator('option:not([disabled])').evaluateAll((list) => list.map((option) => option.value));
     const offered = profiles.filter((profile) => profile.loadable && profile.offered).map((profile) => profile.name);
-    check('the decoder list offers every installed decoder and no test module (UI-04)',
+    check('the decoder list offers every installed decoder and no test module (UI-08)',
       offered.every((name) => listed.includes(name)) && listed.every((name) => offered.includes(name)) && !listed.includes('spectrum-v1'),
       `page ${listed}, API ${offered}`);
     check('the card is titled Decoder and starts on the loaded module',
@@ -543,7 +543,7 @@ async function run(base) {
     await modeButton.click();
     status = await statusWhen((latest) => latest.module?.profile === 'fm-v1' && latest.dfx.state === 'ACTIVE', 15000);
     await fmCard.waitFor();
-    const fmEpoch = status.dfx.stream_epoch;
+    let fmEpoch = status.dfx.stream_epoch;
     check('the decoder card loads fm-v1 at the station typed, and the FM card appears',
       status.module?.parameters.station_hz === 99900000 && (await fmCard.isVisible()), JSON.stringify(status.module?.parameters));
     check('the stream card shows the station in MHz', (await page.locator('#field-station').inputValue()) === '99.9',
@@ -579,6 +579,32 @@ async function run(base) {
     const afterHold = await fmText('fm-queue');
     check('a stall that empties the queue counts one underrun and raises the target by 40 ms',
       (await fmText('fm-underruns')) === '1' && afterHold.includes('target 140 ms'), `${await fmText('fm-underruns')}; ${afterHold}`);
+
+    // a non-live parameter restarts the stream under a new epoch while playing
+    await page.evaluate(() => {
+      const cell = document.querySelector('#fm-level');
+      window.levelCleared = false;
+      new MutationObserver((_, observer) => {
+        if (cell.textContent.includes('no audio yet')) {
+          window.levelCleared = true;
+          observer.disconnect();
+        }
+      }).observe(cell, { subtree: true, childList: true, characterData: true });
+    });
+    const setFrameSamples = (frameSamples) => fetch(`${base}/api/v1/mode/parameters`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parameters: { frame_samples: frameSamples } }),
+    });
+    await setFrameSamples(960);
+    status = await statusWhen((latest) => latest.dfx.stream_epoch > fmEpoch && latest.dfx.state === 'ACTIVE');
+    await sleep(2000);
+    const queueAfterEpoch = await fmText('fm-queue');
+    check('a new stream epoch drops the queued audio and plays on with no underrun counted (UI-05)',
+      (await page.evaluate(() => window.levelCleared)) && (await fmText('fm-underruns')) === '1'
+        && /^\d+ ms/.test(queueAfterEpoch) && (await fmText('fm-level')).startsWith('RMS'),
+      `level cleared ${await page.evaluate(() => window.levelCleared)}; underruns ${await fmText('fm-underruns')}; ${queueAfterEpoch}`);
+    await setFrameSamples(1920);
+    status = await statusWhen((latest) => latest.module?.parameters.frame_samples === 1920 && latest.dfx.state === 'ACTIVE');
+    fmEpoch = status.dfx.stream_epoch;
 
     await page.locator('.card.fm button', { hasText: 'Save as preset' }).click();
     const preset = page.locator('.card.fm .preset', { hasText: '99.9 MHz' });
