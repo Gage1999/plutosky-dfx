@@ -71,6 +71,9 @@ lists them.
 | `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size, then the same tone from the static spectrum; see `spectrum-v1.md` and `static-spectrum.md` |
 | `make fm-test` | none | loads `fm-v1` through the deployed service and checks its readouts, squelch, retune marks and audio against loopback tones; see `fm-v1.md` |
 | `make fm-audio-test` | none | plays `fm-v1` at 99.9 MHz while a 30.72 MSPS recording downloads at the link's full rate: every audio frame arrives, in time for the browser's 100 ms queue |
+| `make long-run` | `LONG_RUN_MINUTES` (60) | plays `fm-v1` in headless Chromium with the spectrum view open and checks the acceptance limits over the run (PRF-03); see `verification.md`, "Long runs" |
+| `make recorder-long-run` | `LONG_RUN_MINUTES` (60) | one recording of the loopback count at 4 MSPS for the run, every sample checked (PRF-03) |
+| `make failed-switch-test` | `FAILED_SWITCH_ARGS` | deploys the service with modules that cannot load, checks each switch to them rolls back cleanly, then deploys the normal manifest; `--partial` for the wrong-device bitstream, with someone at the board |
 | `make phase3-test` | none | the Phase 3 exit test (DFX-14): 100 switches between `null-v1` and `spectrum-v1` through the deployed service, with switch times and the service's CPU and memory use; see `verification.md`.  `PHASE3_TEST_ARGS="--switches N"` changes the count |
 | `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see `verification.md`.  `UI_PERF_ARGS` passes options |
 | `make capture-probe` | `build/capture/capture-probe` | the capture path probe for the board, linked against the root filesystem's libiio |

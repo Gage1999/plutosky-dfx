@@ -496,7 +496,8 @@ comes every 3.3 cycles of the 100 MHz clock.
 Everything after the CIC runs at fixed rates whatever the radio rate, so
 the shared stages have the same time at every rate.
 
-Latency, radio to speaker, against the 300 ms provisional limit:
+Latency, radio to speaker, as designed.  The limit, from the first long
+runs, is median 200 ms and worst 250 ms without the laptop's own output:
 
 | Part | Time |
 |---|---|

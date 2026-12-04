@@ -2238,6 +2238,16 @@ def check_fault_recovers(checker, base, name, stage, code):
                   and recovered["dfx"].get("last_error") == after["dfx"].get("last_error")
                   and (recovered.get("module") or {}).get("parameters") == NULL_V1_DEFAULTS,
                   f"got {status}, dfx {recovered.get('dfx')}")
+    return after
+
+
+def check_overlay_refused(checker, base):
+    """A refused overlay rolls back like a failed load, and its message blames the overlay, not the bitstream."""
+    name = "an overlay the kernel refuses"
+    after = check_fault_recovers(checker, base, name, "APPLY_OVERLAY", "load_failed")
+    message = (after.get("dfx", {}).get("last_error") or {}).get("message", "")
+    checker.check(f"{name}: the message names the overlay, not the bitstream",
+                  "did not apply the module's overlay" in message and "bitstream" not in message, message)
 
 
 def check_fallback(checker, base):
@@ -2359,6 +2369,7 @@ def run_fault_checks(binary, manifest):
     # fault numbers count calls since the service started, and the default profile's load is the first
     scenarios = [
         ("load:2", lambda base: check_fault_recovers(checker, base, "a failed load", "APPLY_OVERLAY", "load_failed")),
+        ("overlay:2", lambda base: check_overlay_refused(checker, base)),
         ("remove:2", lambda base: check_fault_recovers(checker, base, "a module that cannot be removed",
                                                          "LOAD_RM", "remove_failed")),
         ("identity:2", lambda base: check_fault_recovers(checker, base, "a module with the wrong build ID",

@@ -481,7 +481,7 @@ Stages and what can fail in each:
 |---|---|---|
 | `STOP_INGRESS`, `DRAIN`, `QUIESCED` | the running stream is stopped; a module that does not go idle within 1 s is reset, counted in `recoverable_errors`, and the switch goes on (DFX-03) | none |
 | `LOAD_RM` | the old module is held in reset and its register device removed (DFX-04) | `remove_failed` |
-| `APPLY_OVERLAY` | the partial bitstream is programmed and the new module's register device added | `load_failed` |
+| `APPLY_OVERLAY` | the partial bitstream is programmed and the new module's register device added | `load_failed`.  The message says whether the FPGA manager failed or the kernel did not apply the overlay |
 | `PROBE_AND_SELF_TEST` | the module is released; its ID, interface version and build ID are compared with the manifest; its self-test runs (DFX-15) | `no_answer`, `identity_mismatch`, `self_test_failed` |
 | `CONFIGURE` | parameters are written and the stream starts.  For `fm-v1` the radio is set first: 30.72 MSPS, `rf_bandwidth_hz` 22 MHz, center 98.0 MHz | `configure_failed` |
 | `PARK` | `fm-v1` only: the center moves to the quietest spot within 1 MHz of 98.0 MHz, as `POST /api/v1/mode/park` does | `park_failed` |

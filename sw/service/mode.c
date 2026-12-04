@@ -206,7 +206,10 @@ static bool replace_module(const struct manifest_module *module, bool announce, 
 		return fail(failure, "LOAD_RM", "remove_failed", result, "the previous module could not be removed");
 	if (announce)
 		enter_stage("APPLY_OVERLAY");
-	if ((result = hw_module_load(partial, overlay)) != 0)
+	if ((result = hw_module_load(partial, overlay)) == -ENODEV)
+		return fail(failure, "APPLY_OVERLAY", "load_failed", 0,
+			    "the kernel did not apply the module's overlay; the FPGA manager reports no error");
+	if (result != 0)
 		return fail(failure, "APPLY_OVERLAY", "load_failed", result, "the partial bitstream could not be loaded");
 	if (announce)
 		enter_stage("PROBE_AND_SELF_TEST");

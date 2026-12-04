@@ -123,7 +123,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test fm-audio-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test fm-audio-test long-run recorder-long-run failed-switch-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -167,6 +167,9 @@ help:
 	@echo "spectrum-test    check a loopback tone at every FFT size, from spectrum-v1 and from the static spectrum"
 	@echo "fm-test          check fm-v1's readouts, squelch, retune marks and audio against loopback tones"
 	@echo "fm-audio-test    check every fm-v1 audio frame arrives in time while a recording downloads"
+	@echo "long-run         play fm-v1 with the spectrum view open for LONG_RUN_MINUTES (60) and check the limits"
+	@echo "recorder-long-run record the loopback count at 4 MSPS for LONG_RUN_MINUTES, every sample checked"
+	@echo "failed-switch-test switch to modules that cannot load, and check the rollback; FAILED_SWITCH_ARGS=--partial for the wrong-device bitstream"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
 	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
 	@echo "recorder-test    record the loopback count through the deployed service: every rate, switches, ring setup, CPU"
@@ -435,6 +438,24 @@ fm-test:
 fm-audio-test:
 	@test -f $(SVC_BOARD_URL) || { echo "fm-audio-test: run make deploy first"; exit 1; }
 	tools/fm-audio-test.py --url $$(cat $(SVC_BOARD_URL))
+
+# PRF-03: fm-v1 playing in headless Chromium with the spectrum view open; the log goes to build/long-run
+LONG_RUN_MINUTES ?= 60
+long-run: $(UI_PACKAGES)
+	@test -f $(SVC_BOARD_URL) || { echo "long-run: run make deploy first"; exit 1; }
+	node $(UI_SRC)/test/long-run.mjs --url $$(cat $(SVC_BOARD_URL)) --minutes $(LONG_RUN_MINUTES) \
+		--log $(BUILD)/long-run/fm-spectrum-$$(date -u +%Y%m%dT%H%M%SZ).csv
+
+# PRF-03 for the recorder: one recording at 4 MSPS, under the link's rate, to its limit
+recorder-long-run: $(CAPTURE_PROBE)
+	@test -f $(SVC_BOARD_URL) || { echo "recorder-long-run: run make deploy first"; exit 1; }
+	tools/recorder-test.py --url $$(cat $(SVC_BOARD_URL)) --probe $(CAPTURE_PROBE) --long --rates 4000000 \
+		--seconds $$(( $(LONG_RUN_MINUTES) * 60 ))
+
+# S7 on the board: deploys with a test manifest of broken modules, then the normal one again
+failed-switch-test: $(SVC_TARGET) $(UI_BUNDLE)
+	tools/failed-switch-test.py --dfx-manifest $(DFX)/manifest.json --binary $(SVC_TARGET) --ui-dir $(UI_OUT) \
+		--port $(SVC_PORT) --url-file $(SVC_BOARD_URL) $(FAILED_SWITCH_ARGS)
 
 svc-host: $(SVC_HOST)
 

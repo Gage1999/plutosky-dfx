@@ -131,6 +131,7 @@ int hw_module_remove(void);
 /*
  * Program the partition with the partial bitstream and add the module's register device from its overlay
  * The module is left in reset. After any failure the partition's contents are unknown
+ * -ENODEV when the FPGA manager reports no error but the register device did not appear: the overlay was not applied
  */
 int hw_module_load(const char *partial_path, const char *overlay_path);
 

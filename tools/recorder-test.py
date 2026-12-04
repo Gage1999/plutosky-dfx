@@ -7,6 +7,8 @@ Checks: a recording at each sample rate to 61.44 MSPS, ending at its sample limi
 with no sample lost or out of order; decoder switches during a recording at 4 MSPS, which the link
 keeps up with, and at 30.72 MSPS until its ring fills; the ring's setup time over many tries, with the
 memory pool idle and with it lent out; and the board's CPU and memory while recording.
+With --long it makes one long recording instead (PRF-03): at the first of --rates for --seconds, which
+must end at its limit with every sample in order, and reports its progress once a minute.
 With --gap it checks a real gap instead, on the forced-gap build of the service, which lets a recording
 run until its ring runs out: the file must end at the gap, and the jump in the count across the gap
 must match the length the capture counters report.
@@ -47,6 +49,10 @@ SAMPLE_MASK = 0xFFF
 READ_CHUNK = 4 << 20
 DOWNLOAD_TIMEOUT = 60
 DONE_TIMEOUT = 120
+# the probe's pattern stage stops itself after this long; a long recording asks for its own length and a margin
+PATTERN_SECONDS = 3600
+PATTERN_MARGIN_SECONDS = 300
+LONG_PROGRESS_SECONDS = 60
 POLL_SECONDS = 0.2
 SLOW_SWITCH_RATE = 4000000
 SLOW_SWITCHES = 100
@@ -229,9 +235,12 @@ class BoardSampler:
 class PatternSource:
     """The probe's pattern stage on the board: the loopback count runs from enter to exit."""
 
+    def __init__(self, seconds=PATTERN_SECONDS):
+        self.seconds = seconds
+
     def __enter__(self):
         self.result = {}
-        self.process = subprocess.Popen(list(smoke.SSH) + [f"{REMOTE_PROBE} --stage pattern --seconds 3600"],
+        self.process = subprocess.Popen(list(smoke.SSH) + [f"{REMOTE_PROBE} --stage pattern --seconds {self.seconds:.0f}"],
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         said = []
         while True:
@@ -262,8 +271,10 @@ class PatternSource:
 class Recording:
     """One recording: POSTed, downloaded with every sample checked, and its state followed to the end."""
 
-    def __init__(self, base, max_samples):
+    def __init__(self, base, max_samples, seconds=0.0):
         self.base = base
+        # a long recording is waited on for its own length beyond the usual allowance
+        self.allow = seconds
         self.capture = self.meta = None
         self.recording_began = self.recording_ended = None
         status, reply = service.post_capture(base, {"client_time": utc_now(), "max_samples": max_samples,
@@ -279,7 +290,7 @@ class Recording:
 
     def watch(self):
         """Note when the capture starts and stops recording, and keep its final object."""
-        deadline = time.monotonic() + DONE_TIMEOUT + 600
+        deadline = time.monotonic() + DONE_TIMEOUT + 600 + self.allow
         while time.monotonic() < deadline:
             capture = service.get_capture(self.base, self.capture_id)
             state = (capture or {}).get("state")
@@ -306,7 +317,7 @@ class Recording:
         return service.request(self.base, "DELETE", f"/api/v1/captures/{self.capture_id}")[0]
 
     def finish(self):
-        self.download.join(timeout=DONE_TIMEOUT + 600)
+        self.download.join(timeout=DONE_TIMEOUT + 600 + self.allow)
         self.watcher.join(timeout=DONE_TIMEOUT)
         status, _, payload = service.request(self.base, "GET", f"/api/v1/captures/{self.capture_id}/meta")
         self.meta = service.parse(payload) if status == 200 else None
@@ -453,6 +464,27 @@ def sweep(base, args, record):
                f"at least {MEMORY_FREE_MIN_KB // 1024} MiB required")
 
 
+def long_run(base, args, record):
+    """One recording of args.seconds at the first rate, which the link must keep up with to its limit."""
+    rate = set_rate(base, args.rates[0])
+    with BoardSampler() as sampler:
+        with PatternSource(args.seconds + PATTERN_MARGIN_SECONDS) as pattern:
+            recording = Recording(base, int(rate * args.seconds), args.seconds)
+            began = time.monotonic()
+            while recording.recording() and time.monotonic() < began + args.seconds + DONE_TIMEOUT:
+                time.sleep(LONG_PROGRESS_SECONDS)
+                capture = service.get_capture(base, recording.capture_id) or {}
+                print(f"  {(time.monotonic() - began) / 60:5.0f} min: {capture.get('samples', 0) / rate:7.0f} s of signal, "
+                      f"{capture.get('sent_bytes', 0) / 1e9:6.1f} GB sent, ring {capture.get('ring_used_bytes', 0) / 1048576:4.0f} MiB, "
+                      f"{capture.get('lost_samples', 0)} lost, {recording.download.check.errors} count breaks", flush=True)
+            recording.finish()
+    load = None
+    if recording.recording_began and recording.recording_ended:
+        load = sampler.window(recording.recording_began, recording.recording_ended)
+    record(f"long {rate / 1e6:g} MSPS", recording.problems(rate, ("limit",)) + pattern.problems(), recording.describe(rate))
+    record(f"long {rate / 1e6:g} MSPS load", [], describe_load(load), required=False)
+
+
 def switches(base, args, record):
     """Decoder switches during a recording the link keeps up with, then during one that fills its ring."""
     rate = set_rate(base, SLOW_SWITCH_RATE)
@@ -539,6 +571,8 @@ def main():
     parser.add_argument("--skip", nargs="+", default=[], choices=["sweep", "switch", "setup"], help="parts to leave out")
     parser.add_argument("--setup-tries", type=int, default=SETUP_TRIES, help="ring setups with the pool idle, and lent")
     parser.add_argument("--gap", action="store_true", help="only the forced-gap check, on the forced-gap build")
+    parser.add_argument("--long", action="store_true",
+                        help="only one long recording at the first rate for --seconds, which must end at its limit")
     args = parser.parse_args()
     base = args.url.rstrip("/")
     results = []
@@ -565,7 +599,7 @@ def main():
               f"{start['firmware'].get('static_commit', '')[:8]}" + (", forced-gap check" if args.gap else ""),
               flush=True)
         try:
-            parts = [("forced gap", gap_check)] if args.gap else [
+            parts = [("forced gap", gap_check)] if args.gap else [("long", long_run)] if args.long else [
                 (name, check) for name, check in (("sweep", sweep), ("switch", switches), ("setup", ring_setup))
                 if name not in args.skip]
             for name, check in parts:
@@ -577,6 +611,8 @@ def main():
             for channel, value in enumerate(saved_select):
                 smoke.remote(f"iio_reg cf-ad9361-lpc {0x80000418 + 0x40 * channel:#x} {value}")
             restore = {key: radio[key] for key in ("center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz", "gain_mode")}
+            if args.long:
+                print(f"recorder-test: {smoke.HOST}, long recording at {args.rates[0]} SPS for {args.seconds:.0f} s", flush=True)
             if radio["gain_mode"] == "manual":
                 restore["gain_db"] = radio["gain_db"]
             service.put_radio(base, restore)

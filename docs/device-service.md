@@ -94,6 +94,7 @@ makes the nth call of that kind since the service started fail:
 |---|---|
 | `remove` | the old module cannot be removed |
 | `load` | the load fails and can be retried |
+| `overlay` | the load fails as a refused overlay does: the FPGA manager reports no error, but no register device appears |
 | `stuck_load` | the load fails and every later load or removal is refused, as after a failed overlay on the board |
 | `slow_load` | the load takes 6.5 s |
 | `identity` | the loaded module reports a wrong build ID |

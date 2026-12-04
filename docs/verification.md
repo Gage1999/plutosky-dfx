@@ -973,6 +973,152 @@ Passband at 61.44 MSPS, level against the band centre in dB:
   50 MHz land on the same divider, so on the same filter; the driver limits
   the baseband filter to 28 MHz, half of 56 MHz, so 3 is the widest
 
+## Long runs
+
+PRF-03: long runs of the spectrum, the FM decoder and the recorder must meet
+the acceptance limits in `requirements.md`.  Two runs cover the three modes,
+since the static spectrum runs beside whatever module is loaded:
+
+| Run | Command | What runs |
+|---|---|---|
+| FM and spectrum | `make long-run`, `LONG_RUN_MINUTES` 60 by default | `fm-v1` at 99.9 MHz playing in headless Chromium, with the spectrum view open at its defaults, 10 rows per second (`sw/ui/test/long-run.mjs`).  A line of progress each minute; a CSV log in `build/long-run` |
+| Recorder | `make recorder-long-run`, the same variable | one recording of the loopback count at 4 MSPS, 16 MB/s, under the link's 24.5 MB/s, every sample checked against the count (`tools/recorder-test.py --long`) |
+
+`make long-run` checks, over the counted span, which starts after its
+settings and holds one stream epoch and one spectrum epoch:
+
+| Check | Limit |
+|---|---|
+| module and spectrum overruns, dropped frames, DMA and framing errors | 0 |
+| spectrum rows reaching the page against the rows the spectrum produced | at most 0.1 % short |
+| audio frames: sequence numbers skipped on the page | 0 |
+| audio underruns on the page | at most 1 per hour |
+| spectrum latency, a gain step to the animation frame that shows it, 20 steps at the start and 20 at the end, 400 to 800 ms apart at random, at 16 FFTs per row as `make ui-perf` measures | median 100 ms, worst 250 ms |
+| spectrum latency, the same steps at the default automatic averaging, the view a user sees | worst 250 ms; the median is not judged |
+| audio latency: from Apply of a squelch above the signal in the page's form to the FM card showing muted audio playing, both timed in the page; ten at the start, one every 10 minutes, ten at the end | median 200 ms, worst 250 ms.  The audio device's own output latency is not included |
+
+- The two spectrum checks see different things.  At 16 FFTs a row holds
+  0.53 ms of signal at 30.72 MSPS, so a step waits only for the next row:
+  the readings measure the command and the delivery, where faults show.
+  At the default a row averages its whole 100 ms in linear power: a step
+  up shows in the row in progress, a step down only in the next full row.
+  The readings fall in two groups by direction, so only the worst is
+  judged: about one row plus the command and the delivery
+- A fixed wait between steps would send each at the same point of the
+  100 ms row period and sample one wait, not the range
+- The service's longest frame wait is reported with every progress line
+- Each audio reading waits 0.5 s after it opens the squelch again.  Its
+  muted frames stay queued for up to 200 ms, and a reading started before
+  they play would see one of them and read short
+
+`make recorder-long-run` checks that the recording ends at its sample
+limit, not with a full buffer, with no sample lost and every sample in
+order, and reports the board's CPU and memory over it.
+
+## Long run measurements
+
+2026-12-04, static `f75aeb4d`, service built from `f316f7e` with the step
+C6 changes (committed as `445156a`).  One hour each.  Every limit met.
+
+FM and spectrum, `make long-run`, `fm-v1` at 99.9 MHz:
+
+| Check | Result | Limit |
+|---|---|---|
+| loss on the board, module and spectrum | 0 | 0 |
+| spectrum rows reaching the page | 35999 of 35999 | at most 0.1 % short |
+| audio frames reaching the page | 89999, none skipped | none skipped |
+| audio underruns | 0 in 60 min | 1 per hour |
+| spectrum latency at 16 FFTs per row, 10 min run | median 69, 10 to 112 ms | median 100, worst 250 ms |
+| spectrum latency at the default averaging, 10 min run | median 119, 20 to 188 ms | worst 250 ms |
+| audio latency, two 10 min runs | median 158, 127 to 178 ms; median 129, 124 to 173 ms | median 200, worst 250 ms |
+
+- One stream epoch and one spectrum epoch throughout.  The audio queue
+  stayed at 92 to 107 ms against its 100 ms target, the play rate within
+  +-0.016 % of 48 kHz; the service's longest frame wait 10.7 ms
+- The latencies come from 10 min runs the same day, after two faults in
+  the test were fixed.  The audio readings ran back to back, so a reading
+  could see the last one's muted frames still queued; and the spectrum
+  steps were a fixed 500 ms apart, which sampled one point of the row
+  period.  The hour read 77 to 97 ms at 16 FFTs and 88 to 253 ms for the
+  audio.  Every other limit was met in both 10 min runs: 6000 of 6000
+  rows, 15000 audio frames, no underrun, no loss
+- 40 steps per spectrum check, 23 audio readings per run.  The two audio
+  medians differ by 29 ms, cause not measured
+
+Recorder, `make recorder-long-run`, the loopback count at 4 MSPS:
+
+| Check | Result |
+|---|---|
+| end | at its limit: 14400 M samples, 3600.00 s of signal, in 3600.3 s |
+| samples lost, count breaks | 0, 0 |
+| download | 57.6 GB at 16.0 MB/s |
+| board CPU, service CPU | 35 % of both cores, 20 % of one |
+| service resident memory | 2.9 MiB |
+| lowest MemAvailable, CmaFree | 441 MiB, 121 MiB |
+
+## Failed switch on the board
+
+`make failed-switch-test` (`tools/failed-switch-test.py`), scenario S7 and
+DFX-09.  It deploys the service with a test manifest,
+`build/dfx/manifest-faults.json`, that adds two modules that cannot load,
+and deploys the normal manifest again at the end:
+
+| Module | How it fails |
+|---|---|
+| `broken-overlay` | its overlay targets a node that does not exist, so the kernel refuses it before it loads anything |
+| `broken-partial` | `null-v1`'s partial bitstream with the XC7Z010's IDCODE in place of the XC7Z020's, cut after its first frame data packet and ended with a desync command.  The configuration logic refuses frame data after a failed ID check (UG470, `ID_ERROR`), so nothing reaches the partition; the cut leaves no multi-frame write that could copy a stale frame.  The test manifest holds the hash of this copy, so the service passes it to the kernel |
+
+Both carry a build ID that no module reports, so a load the kernel lets
+pass in silence is still caught by the identity check.
+
+| Case | Start |
+|---|---|
+| `broken-overlay` from `null-v1` | `frame_period_us` 50000 |
+| `broken-overlay` from `spectrum-v1` | `fft_log2` 12 |
+| `broken-overlay` from `fm-v1` | 99.9 MHz, de-emphasis 50 us, playing |
+| `broken-overlay` from `null-v1` during a recording | 4 MSPS, drained by the test |
+| `broken-partial` from `null-v1`, only with `FAILED_SWITCH_ARGS=--partial` | `frame_period_us` 50000 |
+
+Pass, each case: the switch ends `rolled_back` in `ACTIVE`; the error names
+the profile asked for, the stage and a kernel log reference, and `restored`
+is the module that ran; that module runs with its parameters under a new
+stream epoch and its frames arrive; the static spectrum keeps its epoch;
+`switch_failures` counts it; the kernel logs no fault; a switch back
+succeeds; a recording ends `stopped` with no sample lost.
+
+The wrong-device partial runs alone, with someone at the board: if the load
+leaves the kernel unable to load another module, the service reports it
+and the board needs a power cycle (scenario S7, "If nothing can be
+restored").
+
+Results, 2026-12-04, static `f75aeb4d`, service built from `445156a`:
+the four `broken-overlay` cases and `broken-partial` passed.
+
+| Case | Stages | Back under epoch |
+|---|---|---|
+| from `null-v1` | STOP_INGRESS, DRAIN, QUIESCED, LOAD_RM, APPLY_OVERLAY, ROLLBACK | 3 |
+| from `spectrum-v1` | the same | 6 |
+| from `fm-v1` | the same | 9 |
+| from `null-v1` during a recording | the same | 12; 201 MB recorded, none lost |
+
+- Each error read `APPLY_OVERLAY`, `load_failed`, "the kernel did not
+  apply the module's overlay; the FPGA manager reports no error".  The
+  first run read "the partial bitstream could not be loaded: Input/output
+  error", which blamed the bitstream; the service now tells the two apart
+  by which of its checks failed, and the test checks the wording.  Second
+  run: the same stages and epochs, the recording 193 MB, none lost
+- `broken-partial` from `null-v1`, with `--partial`, 11 s in all: the
+  kernel reported the load as done ("writing broken_partial_partial.bit.bin
+  to Xilinx Zynq FPGA Manager", no error; the FPGA manager's state stayed
+  `operating`).  The partition still held `null-v1`, so the identity check
+  caught it: PROBE_AND_SELF_TEST, `identity_mismatch`, "the module reports
+  ID 1, interface 1.0, build f75aeb4d; the manifest has 1, 1.0, 08a514b2".
+  The rollback loaded `null-v1` and it ran under epoch 3: the configuration
+  logic took the next bitstream after the ID error, with no power cycle
+- So the kernel does not report a bitstream the configuration logic
+  refused.  The identity check is what stops such a switch; reloading the
+  module that already runs would not be caught, and would leave it running
+
 ## Planned
 
 - on-board checks of the shell's interrupts and of a forced close inside a

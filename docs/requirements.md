@@ -119,7 +119,7 @@ Scenario S3 in `concept-of-operations.md`.
 | DFX-06 | The service shall load a bundle only if its static build ID equals the ID reported by the booted shell's `axi_sysid` | 1 | T | met 2026-11-15: the service compares the manifest's static build ID with `axi_sysid` before every load.  The refusal is tested on the build host only |
 | DFX-07 | Before programming, the service shall check the partial image and overlay hashes against the manifest and refuse a mismatch with the PL unchanged | 1 | T | met 2026-11-15: both hashes are checked before the load; a damaged partial bitstream is refused on the board with the state unchanged (`make exit-test`).  A damaged overlay file has not been tested |
 | DFX-08 | A completed switch shall apply user settings, re-arm DMA, open the ingress gate and publish a new stream epoch; the previous stream shall be marked discontinuous | 2 | T | met 2026-11-15: contract test on the board: the old stream ends with reason `switch`, the request's parameters are applied, a new epoch follows |
-| DFX-09 | On any failure the service shall gate the stream, report the failing stage and a kernel log reference, and load `null-v1` or the prior known-good module | 5 | T | open |
+| DFX-09 | On any failure the service shall gate the stream, report the failing stage and a kernel log reference, and load `null-v1` or the prior known-good module | 5 | T | open: a refused overlay rolls back to the prior module from `null-v1`, `spectrum-v1`, `fm-v1` and during a recording on the board, 2026-12-04 (`make failed-switch-test`); so does a partial bitstream for another device, which the kernel reports as loaded and the identity check refuses.  A load that writes damaged frames is not tested |
 | DFX-10 | DMA shall never run against an unknown PL configuration | 1 | T, I | met 2026-11-15: the stream is stopped before a load and restarts only after the identity check and self-test.  That the stream cannot start in `DEGRADED` is tested on the build host only |
 | DFX-11 | Linux, networking, the web service, AD9363 control and the static shell shall stay operational through a switch | 1 | T | met 2026-11-15: `make exit-test` through the service: no ping lost in any switch, status answered during the switch, smoke and contract tests pass afterwards |
 | DFX-12 | Before the PL is reprogrammed, every driver bound to an address in the logic being replaced shall be unbound: every PL driver for a full load, the RM's drivers for a partial load.  The PL shall never be programmed over JTAG while Linux runs | 1 | I | met 2026-11-14: `tools/load-rm.py` removes the RM overlay, and with it the RM device, before each partial load; full loads and JTAG follow `hardware-design.md` |
@@ -227,8 +227,8 @@ before.  Until then the values below are TBD and the provisional limits apply.
 | ID | Requirement | Phase | Ver | Status |
 |---|---|---|---|---|
 | PRF-01 | Each phase shall record the measurements listed in `project-definition.md`, with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in `verification.md` |
-| PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two NBFM limits are provisional until that module first runs |
-| PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | open |
+| PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two FM limits were set 2026-12-04 from the FM decoder's first long runs |
+| PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | open: the 1 hour runs met every limit, 2026-12-04 ("Long run measurements" in `verification.md`); the 8 hour runs at the Phase 4 exit remain |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in `verification.md` |
 | PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in `verification.md`; while recording at every rate, 2026-12-01: "Recorder measurements" |
 
@@ -243,9 +243,10 @@ over the long runs below.
 | Loss on the board, every mode: input overruns, module frames dropped, DMA errors, framing errors | 0 over the whole run | none seen so far; the service uses under 2 % of one core, so a loss is a fault |
 | Recorder: samples lost inside a recording | 0; a recording that ends early is marked as such | a recording must be a true record |
 | Spectrum rows dropped between the service and the browser | at most 0.1 % of the rows of a run: 36 of the 36000 of an hour at 10 rows per second | a missing row is not visible |
-| FM audio underruns in the browser | at most 1 per 10 minutes, after the first second.  Provisional | not measured: no FM decoder yet |
-| Spectrum latency, radio to screen, at 10 rows per second | median 100 ms, worst 250 ms | measured: median 70 ms, worst 131 ms |
-| FM audio latency, radio to speaker | 300 ms.  Provisional | not measured: no FM decoder yet |
+| FM audio underruns in the browser | at most 1 per hour, after the first second | measured 2026-12-04: 0 in 1 hour and in two 10 minute runs |
+| Spectrum latency, radio to screen, at 10 rows per second and 16 FFTs per row | median 100 ms, worst 250 ms | measured: median 70 ms, worst 131 ms |
+| Spectrum latency at the default automatic averaging, the view a user sees | worst 250 ms; the median is not judged | added 2026-12-04: a step down waits for a full row, so the readings fall in two groups by direction |
+| FM audio latency, request to the speaker | median 200 ms, worst 250 ms, without the audio device's own latency | measured 2026-12-04 from a squelch request to the page showing it: medians 129 and 158 ms, worst 178 ms.  The worst limit leaves room for one underrun, which raises the browser's queue by 40 ms |
 
 | Long run | Duration | When |
 |---|---|---|
@@ -255,7 +256,11 @@ over the long runs below.
 - The latency measurements are from headless Chromium on the build host,
   not from a laptop
 - Spectrum latency is measured as `make ui-perf` does: from a gain step to
-  the animation frame that shows it
+  the animation frame that shows it, the steps at random points of the row
+  period
+- 16 FFTs per row makes a row 0.53 ms of signal, so its latency is the
+  command and the delivery, where faults show; the page itself always
+  uses automatic averaging, where a row spans its whole 100 ms
 
 ## Limits
 
@@ -278,7 +283,6 @@ documents.
 
 | Item | Blocks | Resolve by |
 |---|---|---|
-| FM underrun and audio latency limits are provisional | PRF-02, PRF-03 | the first run of the FM decoder |
 | Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
 | Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
 | TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |

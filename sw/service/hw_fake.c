@@ -892,6 +892,8 @@ int hw_module_load(const char *partial_path, const char *overlay_path)
 	}
 	if (fault("load"))
 		return -EIO;
+	if (fault("overlay"))
+		return -ENODEV;
 	for (int i = 0; i < manifest.module_count; i++) {
 		const char *partial = strrchr(manifest.modules[i].partial, '/');
 
