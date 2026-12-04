@@ -6,6 +6,8 @@ import { ApiError, getStatus, putParameters, putStream } from './api';
 import { card, el, setText, valueTable } from './dom';
 import { Field } from './field';
 import { formatCount, formatHz } from './format';
+import { displayValue, parameterControl, parameterHint, parameterTitle, parameterUnit, readValue } from './parameters';
+import { rememberValue } from './remember';
 import { changed, loadedProfile, setStatus, state } from './state';
 import type { ParameterSchema, ParameterValues, Profile } from './types';
 
@@ -16,55 +18,6 @@ const END_REASONS: Record<string, string> = {
   parameter_change: 'restarted for a parameter change',
   fault: 'stopped by a fault',
 };
-
-const LOG2_SUFFIX = ', log2';
-const LOG2_CHOICES_MAX = 16;
-
-/* True for an integer parameter that holds the log2 of a size or count: it is shown as a list of the real numbers */
-function isLog2(schema: ParameterSchema): boolean {
-  return (
-    schema.type === 'integer' &&
-    schema.name.endsWith('_log2') &&
-    schema.min !== undefined &&
-    schema.max !== undefined &&
-    schema.min >= 0 &&
-    schema.max - schema.min < LOG2_CHOICES_MAX
-  );
-}
-
-function parameterTitle(schema: ParameterSchema): string {
-  return isLog2(schema) && schema.title.endsWith(LOG2_SUFFIX) ? schema.title.slice(0, -LOG2_SUFFIX.length) : schema.title;
-}
-
-function parameterControl(schema: ParameterSchema): HTMLInputElement | HTMLSelectElement {
-  if (isLog2(schema)) {
-    const select = el('select');
-    // the option value stays the log2 the service takes; only the text is the real number
-    for (let value = schema.min!; value <= schema.max!; value++) select.append(new Option(String(2 ** value), String(value)));
-    return select;
-  }
-  if (schema.type === 'enum') {
-    const select = el('select');
-    select.append(...(schema.values ?? []).map((value) => new Option(value, value)));
-    return select;
-  }
-  const input = el('input');
-  if (schema.type === 'boolean') {
-    input.type = 'checkbox';
-  } else {
-    input.type = 'text';
-    input.inputMode = schema.type === 'integer' ? 'numeric' : 'decimal';
-    input.autocomplete = 'off';
-  }
-  return input;
-}
-
-function parameterHint(schema: ParameterSchema): string {
-  if (isLog2(schema)) return `${2 ** schema.min!} to ${2 ** schema.max!}; default ${2 ** Number(schema.default)}`;
-  const unit = schema.unit ? ` ${schema.unit}` : '';
-  const range = schema.min !== undefined && schema.max !== undefined ? `${schema.min} to ${schema.max}${unit}; ` : '';
-  return `${range}default ${schema.default}${unit}`;
-}
 
 /* Builds the stream card and returns it with its redraw function */
 export function streamView(): { panel: HTMLElement; update(): void } {
@@ -114,7 +67,7 @@ export function streamView(): { panel: HTMLElement; update(): void } {
   const buildFields = (profile: Profile | null) => {
     builtFor = profile?.name ?? null;
     fields = (profile?.parameters ?? []).map((schema) => {
-      const field = new Field(parameterTitle(schema), parameterControl(schema), schema.unit ?? '', refreshControls);
+      const field = new Field(parameterTitle(schema), parameterControl(schema), parameterUnit(schema), refreshControls);
       field.setHint(parameterHint(schema));
       return { schema, field };
     });
@@ -131,7 +84,7 @@ export function streamView(): { panel: HTMLElement; update(): void } {
     const values = status.module?.parameters ?? {};
     for (const { schema, field } of fields) {
       const value = values[schema.name];
-      if (value !== undefined) field.setLive(String(value));
+      if (value !== undefined) field.setLive(displayValue(schema, value));
     }
 
     const running = status.dfx.state === 'ACTIVE';
@@ -190,21 +143,18 @@ export function streamView(): { panel: HTMLElement; update(): void } {
     for (const { schema, field } of fields) {
       field.setError(null);
       if (!field.dirty) continue;
-      if (schema.type === 'boolean') {
-        request[schema.name] = field.value === 'true';
-      } else if (schema.type === 'enum') {
-        request[schema.name] = field.value;
+      const read = readValue(schema, field.value);
+      if ('error' in read) {
+        field.setError(read.error);
+        valid = false;
       } else {
-        const number = Number(field.value);
-        if (field.value.trim() === '' || !Number.isFinite(number)) {
-          field.setError('enter a number');
-          valid = false;
-        } else {
-          request[schema.name] = number;
-        }
+        request[schema.name] = read.value;
       }
     }
     if (!valid || Object.keys(request).length === 0) return;
+    // a change of live parameters only reaches the running module with no restart
+    const live = fields.every(({ schema }) => !(schema.name in request) || schema.live === true);
+    const profileName = loadedProfile()?.name;
     busy = true;
     refreshControls();
     try {
@@ -214,7 +164,12 @@ export function streamView(): { panel: HTMLElement; update(): void } {
         state.status.module.parameters = parameters;
         changed();
       }
-      report(result, 'ok', state.status?.dfx.state === 'ACTIVE' ? 'Applied. The stream restarted under a new epoch.' : 'Applied. Takes effect at the next start.');
+      // the value a load of this profile must give is filled in from the last one used
+      for (const { schema } of fields) {
+        if (schema.required && profileName && parameters[schema.name] !== undefined) rememberValue(profileName, schema.name, parameters[schema.name]!);
+      }
+      const running = state.status?.dfx.state === 'ACTIVE';
+      report(result, 'ok', !running ? 'Applied. Takes effect at the next start.' : live ? 'Applied to the running stream.' : 'Applied. The stream restarted under a new epoch.');
       setStatus(await getStatus());
     } catch (error) {
       const failure = error instanceof ApiError ? error : new ApiError(0, 'internal', String(error));

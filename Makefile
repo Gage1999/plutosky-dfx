@@ -123,7 +123,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
-	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
+	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test fm-audio-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -166,6 +166,7 @@ help:
 	@echo "svc-board-test   run the API contract test against the service make deploy or make svc-attach recorded"
 	@echo "spectrum-test    check a loopback tone at every FFT size, from spectrum-v1 and from the static spectrum"
 	@echo "fm-test          check fm-v1's readouts, squelch, retune marks and audio against loopback tones"
+	@echo "fm-audio-test    check every fm-v1 audio frame arrives in time while a recording downloads"
 	@echo "phase2-test      Phase 2 exit test: mock, board and dev server checks against the service the board booted"
 	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
 	@echo "recorder-test    record the loopback count through the deployed service: every rate, switches, ring setup, CPU"
@@ -429,6 +430,11 @@ spectrum-test:
 fm-test:
 	@test -f $(SVC_BOARD_URL) || { echo "fm-test: run make deploy first"; exit 1; }
 	tools/fm-test.py --url $$(cat $(SVC_BOARD_URL))
+
+# fm-v1's audio frames while a 30.72 MSPS recording downloads at the link's full rate
+fm-audio-test:
+	@test -f $(SVC_BOARD_URL) || { echo "fm-audio-test: run make deploy first"; exit 1; }
+	tools/fm-audio-test.py --url $$(cat $(SVC_BOARD_URL))
 
 svc-host: $(SVC_HOST)
 

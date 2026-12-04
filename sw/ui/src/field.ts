@@ -16,8 +16,9 @@ export class Field {
     readonly control: HTMLInputElement | HTMLSelectElement,
     unit = '',
     onEdit: () => void = () => {},
+    idPrefix = 'field',
   ) {
-    const id = `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    const id = `${idPrefix}-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
     control.id = id;
     const labelElement = el('label', '', label);
     labelElement.htmlFor = id;

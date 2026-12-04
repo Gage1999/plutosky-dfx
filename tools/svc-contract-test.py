@@ -1063,9 +1063,9 @@ def fm_put(base, parameters):
 def check_fm_schema(checker, profile):
     schema = {parameter.get("name"): parameter for parameter in profile.get("parameters", [])}
     station, deemphasis, squelch = schema.get("station_hz", {}), schema.get("deemphasis", {}), schema.get("squelch_dbfs", {})
-    checker.check("fm: the profile lists its seven parameters in order, test only until its UI exists",
+    checker.check("fm: the profile lists its seven parameters in order, and is offered",
                   [parameter.get("name") for parameter in profile.get("parameters", [])]
-                  == ["station_hz", *FM_DEFAULTS] and profile.get("offered") is False
+                  == ["station_hz", *FM_DEFAULTS] and profile.get("offered") is True
                   and profile.get("payload_format") == "AUDIO_S32" and profile.get("module_id") == FM_MODULE_ID,
                   f"got {list(schema)}, offered {profile.get('offered')}")
     checker.check("fm: station_hz is required, with no default, live, 88.1 to 107.9 MHz",

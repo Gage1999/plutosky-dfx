@@ -408,3 +408,32 @@ table.values td {
 [hidden] {
   display: none !important;
 }
+
+.card.fm .presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.4rem 0;
+}
+
+.card.fm .preset-entry {
+  display: inline-flex;
+}
+
+.card.fm .preset.current {
+  font-weight: 600;
+}
+
+.card.fm .preset-remove {
+  padding-left: 0.4rem;
+  padding-right: 0.4rem;
+}
+
+.card.fm table.meters meter {
+  width: 9rem;
+}
+
+.card.fm input[type='range'] {
+  width: 9rem;
+}
+

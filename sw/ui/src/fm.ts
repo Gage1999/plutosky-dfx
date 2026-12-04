@@ -1,0 +1,362 @@
+/*
+ * The FM card, shown while fm-v1 is loaded: playback, the station with presets kept in this browser,
+ * the park of the center, and three meters, each shown when the audio it describes plays
+ */
+import { ApiError, getStatus, postPark, putParameters } from './api';
+import { card, el, setText } from './dom';
+import { Field } from './field';
+import { formatHz, trimmed } from './format';
+import { Player } from './player';
+import { rememberValue } from './remember';
+import { changed, loadedProfile, setStatus, state } from './state';
+import type { FrameHeader } from './types';
+
+const PROFILE = 'fm-v1';
+const FULL_SWING_HZ = 75000;
+const FULL_SCALE = 2 ** 31;
+const FLAG_BITS = 0xff;
+const SAMPLE_SQUELCHED = 1;
+const SAMPLE_SETTLING = 2;
+const RMS_WINDOW_S = 0.3;
+const PEAK_WINDOW_S = 1;
+const HISTORY_S = 2;
+const PRESETS_KEY = 'plutosky.fm.presets';
+const VOLUME_KEY = 'plutosky.fm.volume';
+const DEFAULT_VOLUME = 80;
+// meter ranges: the signal in dBFS, the swing in kHz, the level in dBFS
+const SIGNAL_RANGE = [-100, 0] as const;
+const SWING_RANGE_KHZ = [0, 100] as const;
+const LEVEL_RANGE = [-60, 0] as const;
+
+/* One frame as it was heard: its play time in the player's time base, or its arrival while stopped */
+interface Heard {
+  at: number;
+  duration: number;
+  peak: number;
+  sumSquares: number;
+  count: number;
+  power: number | null;
+  swing: number | null;
+  squelched: boolean;
+  settling: boolean;
+}
+
+const player = new Player();
+let heard: Heard[] = [];
+
+const clock = () => player.now ?? performance.now() / 1000;
+
+/* Takes one AUDIO_S32 frame of the current epoch: plays it and keeps what the meters need */
+export function fmFrame(header: FrameHeader, payload: DataView): void {
+  const count = Math.floor(payload.byteLength / 4);
+  const samples = new Float32Array(count);
+  let peak = 0;
+  let sumSquares = 0;
+  let squelched = false;
+  let settling = false;
+  for (let i = 0; i < count; i++) {
+    const word = payload.getInt32(i * 4, true);
+    const value = (word & ~FLAG_BITS) / FULL_SCALE;
+    samples[i] = value;
+    peak = Math.max(peak, Math.abs(value));
+    sumSquares += value * value;
+    squelched ||= (word & SAMPLE_SQUELCHED) !== 0;
+    settling ||= (word & SAMPLE_SETTLING) !== 0;
+  }
+  const at = player.push(samples) ?? performance.now() / 1000;
+  heard.push({
+    at,
+    duration: count / 48000,
+    peak,
+    sumSquares,
+    count,
+    power: header.readouts?.channelPowerDbfs ?? null,
+    swing: header.readouts?.swingHz ?? null,
+    squelched,
+    settling,
+  });
+  heard = heard.filter((entry) => entry.at > at - HISTORY_S);
+}
+
+/* Empties the queue and the meters, for a new stream epoch */
+export function fmReset(): void {
+  player.reset();
+  heard = [];
+}
+
+function loadPresets(): number[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(PRESETS_KEY) ?? '[]') as unknown;
+    return Array.isArray(list) ? list.filter((value): value is number => typeof value === 'number') : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePresets(list: number[]): void {
+  localStorage.setItem(PRESETS_KEY, JSON.stringify([...new Set(list)].sort((a, b) => a - b)));
+}
+
+const dbfs = (ratio: number) => (ratio > 0 ? 20 * Math.log10(ratio) : -Infinity);
+
+function meterRow(label: string, id: string, range: readonly [number, number]): { row: HTMLElement; meter: HTMLMeterElement; text: HTMLElement } {
+  const meter = el('meter');
+  meter.min = range[0];
+  meter.max = range[1];
+  const text = el('td', 'value');
+  text.id = id;
+  return { row: el('tr', '', el('th', '', label), el('td', 'meter-cell', meter), text), meter, text };
+}
+
+/* Builds the FM card and returns it with its redraw function */
+export function fmView(): { panel: HTMLElement; update(): void } {
+  const { panel, content } = card('FM radio', 'fm');
+  const summary = el('p', 'summary');
+  const play = el('button', 'primary', 'Play');
+  play.type = 'button';
+  play.id = 'fm-play';
+  const volume = el('input');
+  volume.type = 'range';
+  volume.min = '0';
+  volume.max = '100';
+  volume.id = 'fm-volume';
+  volume.value = localStorage.getItem(VOLUME_KEY) ?? String(DEFAULT_VOLUME);
+  const volumeLabel = el('label', '', 'Volume');
+  volumeLabel.htmlFor = volume.id;
+
+  const stationInput = el('input');
+  stationInput.type = 'text';
+  stationInput.inputMode = 'decimal';
+  stationInput.autocomplete = 'off';
+  const station = new Field('Station', stationInput, 'MHz', () => changed(), 'fm');
+  const tune = el('button', 'primary', 'Tune');
+  tune.type = 'button';
+  const savePreset = el('button', '', 'Save as preset');
+  savePreset.type = 'button';
+  const presets = el('div', 'presets');
+  const park = el('button', '', 'Auto center');
+  park.type = 'button';
+  park.title = 'Move the radio center to the quietest spot within 1 MHz of 98.0 MHz';
+  const result = el('p', 'result');
+
+  const signal = meterRow('Signal', 'fm-signal', SIGNAL_RANGE);
+  const swing = meterRow('Swing', 'fm-swing', SWING_RANGE_KHZ);
+  const level = meterRow('Level', 'fm-level', LEVEL_RANGE);
+  swing.meter.high = FULL_SWING_HZ / 1000;
+  level.meter.high = -3;
+  const value = (label: string, id: string) => {
+    const cell = el('td', 'value');
+    cell.id = id;
+    return { row: el('tr', '', el('th', '', label), el('td'), cell), cell };
+  };
+  const squelch = value('Squelch', 'fm-squelch');
+  const offset = value('Frequency offset', 'fm-offset');
+  const underruns = value('Underruns since Play', 'fm-underruns');
+  const queue = value('Audio queued', 'fm-queue');
+  const meters = el('table', 'values meters', el('tbody', '', signal.row, swing.row, level.row, squelch.row, offset.row, underruns.row, queue.row));
+
+  content.append(
+    summary,
+    el('div', 'actions', play, volumeLabel, volume),
+    station.row,
+    el('div', 'actions', tune, savePreset, park),
+    presets,
+    result,
+    meters,
+  );
+
+  let busy = false;
+  let shownPresets = '';
+  player.setVolume(Number(volume.value) / 100);
+
+  const report = (kind: 'ok' | 'error', text: string) => {
+    setText(result, text);
+    result.className = `result ${kind}`;
+  };
+
+  const tuneTo = async (hz: number) => {
+    busy = true;
+    changed();
+    station.setError(null);
+    try {
+      const parameters = await putParameters({ station_hz: hz });
+      rememberValue(PROFILE, 'station_hz', parameters.station_hz ?? hz);
+      station.revert();
+      if (state.status?.module) state.status.module.parameters = parameters;
+      report('ok', `Tuned to ${formatHz(hz)}.`);
+      setStatus(await getStatus());
+    } catch (error) {
+      const message = error instanceof ApiError ? error.message : String(error);
+      station.setError(message);
+      report('error', `Not tuned: ${message}.`);
+    } finally {
+      busy = false;
+      changed();
+    }
+  };
+
+  const typedStation = (): number | null => {
+    const megahertz = Number(station.value);
+    if (station.value.trim() === '' || !Number.isFinite(megahertz)) {
+      station.setError('enter a frequency in MHz');
+      return null;
+    }
+    return Math.round(megahertz * 1e6);
+  };
+
+  play.addEventListener('click', async () => {
+    if (player.playing) {
+      player.stop();
+    } else {
+      try {
+        await player.play();
+      } catch (error) {
+        report('error', `Sound did not start: ${String(error)}.`);
+      }
+    }
+    heard = [];
+    changed();
+  });
+
+  volume.addEventListener('input', () => {
+    player.setVolume(Number(volume.value) / 100);
+    localStorage.setItem(VOLUME_KEY, volume.value);
+  });
+
+  tune.addEventListener('click', () => {
+    const hz = typedStation();
+    if (hz !== null && !busy) void tuneTo(hz);
+  });
+
+  savePreset.addEventListener('click', () => {
+    const current = state.status?.module?.parameters.station_hz;
+    if (typeof current === 'number') savePresets([...loadPresets(), current]);
+    changed();
+  });
+
+  park.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    changed();
+    try {
+      const reply = await postPark();
+      const chosen = reply.park.spots.find((spot) => spot.frequency_hz === reply.park.center_frequency_hz);
+      report('ok', `Center moved to ${formatHz(reply.park.center_frequency_hz)}: the quietest of ${reply.park.spots.length} spots` +
+        (chosen ? `, ${chosen.channel_power_dbfs.toFixed(1)} dBFS.` : '.'));
+      setStatus(await getStatus());
+    } catch (error) {
+      report('error', `Not moved: ${error instanceof ApiError ? error.message : String(error)}.`);
+    } finally {
+      busy = false;
+      changed();
+    }
+  });
+
+  const drawPresets = (current: unknown) => {
+    const list = loadPresets();
+    const signature = `${list.join(',')}:${String(current)}:${busy}`;
+    if (signature === shownPresets) return;
+    shownPresets = signature;
+    presets.replaceChildren(
+      ...list.map((hz) => {
+        const choose = el('button', `preset${hz === current ? ' current' : ''}`, formatHz(hz));
+        choose.type = 'button';
+        choose.disabled = busy;
+        choose.addEventListener('click', () => void tuneTo(hz));
+        const remove = el('button', 'preset-remove', 'x');
+        remove.type = 'button';
+        remove.title = `Remove ${formatHz(hz)} from the presets`;
+        remove.addEventListener('click', () => {
+          savePresets(loadPresets().filter((entry) => entry !== hz));
+          changed();
+        });
+        return el('span', 'preset-entry', choose, remove);
+      }),
+    );
+  };
+
+  const update = () => {
+    const status = state.status;
+    const loaded = loadedProfile()?.name === PROFILE && status?.module;
+    panel.hidden = !loaded;
+    if (!loaded || !status?.module) {
+      if (player.playing) player.stop();
+      return;
+    }
+    const parameters = status.module.parameters;
+    const current = parameters.station_hz;
+    if (typeof current === 'number') station.setLive(trimmed(current / 1e6, 6));
+    drawPresets(current);
+    const running = status.dfx.state === 'ACTIVE';
+    setText(play, player.playing ? 'Stop' : 'Play');
+    play.disabled = !running && !player.playing;
+    tune.disabled = savePreset.disabled = park.disabled = busy || !running;
+    setText(
+      summary,
+      !running
+        ? 'The stream is stopped; start it on the stream card to listen.'
+        : `${player.playing ? 'Playing' : 'Receiving'} ${typeof current === 'number' ? formatHz(current) : 'the station'}` +
+          `${player.playing ? '' : '. Press Play to listen'}.`,
+    );
+
+    const now = clock();
+    const played = heard.filter((entry) => entry.at <= now);
+    const latest = played[played.length - 1];
+    const ended = (window: number) => played.filter((entry) => entry.at + entry.duration <= now && entry.at + entry.duration > now - window);
+    if (latest?.power !== null && latest?.power !== undefined) {
+      signal.meter.value = Math.max(SIGNAL_RANGE[0], latest.power);
+      setText(signal.text, `${latest.power.toFixed(1)} dBFS`);
+    } else {
+      signal.meter.value = SIGNAL_RANGE[0];
+      setText(signal.text, 'no reading');
+    }
+    if (latest?.swing !== null && latest?.swing !== undefined) {
+      swing.meter.value = Math.min(SWING_RANGE_KHZ[1], latest.swing / 1000);
+      setText(swing.text, `${(latest.swing / 1000).toFixed(1)} kHz, ${Math.round((100 * latest.swing) / FULL_SWING_HZ)} % of 75 kHz`);
+    } else {
+      swing.meter.value = 0;
+      setText(swing.text, 'no reading');
+    }
+    const recent = ended(RMS_WINDOW_S);
+    const second = ended(PEAK_WINDOW_S);
+    const samples = recent.reduce((sum, entry) => sum + entry.count, 0);
+    if (samples > 0) {
+      const rms = dbfs(Math.sqrt(recent.reduce((sum, entry) => sum + entry.sumSquares, 0) / samples));
+      const peak = dbfs(Math.max(...second.map((entry) => entry.peak)));
+      level.meter.value = Number.isFinite(peak) ? Math.max(LEVEL_RANGE[0], peak) : LEVEL_RANGE[0];
+      setText(level.text, Number.isFinite(peak) ? `RMS ${rms.toFixed(1)} dBFS, peak ${peak.toFixed(1)} dBFS` : 'silent');
+    } else {
+      level.meter.value = LEVEL_RANGE[0];
+      setText(level.text, 'no audio yet');
+    }
+    const squelchText =
+      parameters.squelch_dbfs === 'off'
+        ? 'off'
+        : !latest
+          ? 'no audio yet'
+          : latest.squelched
+            ? parameters.monitor
+              ? 'closed, played under it'
+              : 'closed: muted'
+            : 'open';
+    setText(squelch.cell, `${squelchText}${latest?.settling ? '; retuning' : ''}`);
+    const readouts = status.module.readouts;
+    const offsetHz = readouts?.frequency_offset_hz;
+    setText(
+      offset.cell,
+      offsetHz === null || offsetHz === undefined
+        ? 'measuring'
+        : `${offsetHz >= 0 ? '+' : ''}${offsetHz.toFixed(0)} Hz over ${readouts?.offset_seconds ?? 0} s`,
+    );
+    setText(underruns.cell, player.playing ? String(player.underruns) : 'not playing');
+    setText(
+      queue.cell,
+      player.playing
+        ? `${Math.round(player.queuedS * 1000)} ms, target ${Math.round(player.targetS * 1000)} ms, ` +
+            `rate ${player.ratio >= 1 ? '+' : ''}${((player.ratio - 1) * 100).toFixed(3)} %`
+        : 'not playing',
+    );
+  };
+
+  return { panel, update };
+}

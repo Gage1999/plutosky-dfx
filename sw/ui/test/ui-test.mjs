@@ -2,7 +2,7 @@
  * Browser test of the built UI against a running service
  * Loads the page in headless Chromium, compares what it shows with the API,
  * and drives the radio form, the stream button, the parameter form,
- * the spectrum view and its settings, the decoder card and the recorder
+ * the spectrum view and its settings, the decoder card, the FM card and the recorder
  * Usage: ui-test.mjs --url <base-url>
  *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
  * Settings it changes are put back before it ends
@@ -517,6 +517,109 @@ async function run(base) {
     status = await getStatus();
     check('the module and the stream state are as before', status.module?.profile === before.module.profile
       && status.dfx.state === before.dfx.state, `${status.module?.profile}, ${status.dfx.state}`);
+  }
+
+  // FM radio: fm-v1 loaded from the decoder card, playback, the meters, presets and the park
+  if (!profiles.some((profile) => profile.name === 'fm-v1' && profile.loadable) || !before.module?.profile) {
+    console.log('skip  FM card: fm-v1 is not installed');
+  } else {
+    const modeSelect = page.locator('#mode-select');
+    const modeButton = page.locator('.card.mode button.primary');
+    const fmCard = page.locator('.card.fm');
+    const fmText = (id) => page.locator(`#${id}`).innerText();
+    const radioBefore = (await getStatus()).radio;
+    const profileBefore = before.module.profile;
+    check('the FM card is hidden while fm-v1 is not loaded', !(await fmCard.isVisible()));
+    await modeSelect.selectOption('fm-v1');
+    const stationField = page.locator('#mode-field-station');
+    await stationField.waitFor();
+    await stationField.fill('');
+    await modeButton.click();
+    const modeError = page.locator('.card.mode .field.invalid .field-error');
+    await modeError.waitFor();
+    check('loading fm-v1 asks for the station, its one required parameter', (await modeError.innerText()) === 'enter a number',
+      await modeError.innerText());
+    await stationField.fill('99.9');
+    await modeButton.click();
+    status = await statusWhen((latest) => latest.module?.profile === 'fm-v1' && latest.dfx.state === 'ACTIVE', 15000);
+    await fmCard.waitFor();
+    const fmEpoch = status.dfx.stream_epoch;
+    check('the decoder card loads fm-v1 at the station typed, and the FM card appears',
+      status.module?.parameters.station_hz === 99900000 && (await fmCard.isVisible()), JSON.stringify(status.module?.parameters));
+    check('the stream card shows the station in MHz', (await page.locator('#field-station').inputValue()) === '99.9',
+      await page.locator('#field-station').inputValue());
+
+    await page.locator('#fm-play').click();
+    await sleep(3000);
+    const level = await fmText('fm-level');
+    const levelMatch = /RMS (-?[\d.]+) dBFS, peak (-?[\d.]+) dBFS/.exec(level);
+    if (mock) {
+      check('the level meter reads the mock tone at full modulation: -4.1 dBFS peak and -7.1 dBFS RMS (F12)',
+        levelMatch !== null && Math.abs(Number(levelMatch[2]) + 4.08) <= 0.1 && Math.abs(Number(levelMatch[1]) + 7.09) <= 0.1, level);
+      check('the signal and swing meters read the frame readouts: -20.0 dBFS and 75.0 kHz',
+        (await fmText('fm-signal')) === '-20.0 dBFS' && (await fmText('fm-swing')).startsWith('75.0 kHz, 100 %'),
+        `${await fmText('fm-signal')}; ${await fmText('fm-swing')}`);
+      check('the frequency offset comes from the status', (await fmText('fm-offset')).startsWith('+250 Hz'), await fmText('fm-offset'));
+    } else {
+      check('the three meters show readings while playing', levelMatch !== null && (await fmText('fm-signal')).endsWith('dBFS')
+        && (await fmText('fm-swing')).includes('kHz'), `${level}; ${await fmText('fm-signal')}; ${await fmText('fm-swing')}`);
+    }
+    const queueText = await fmText('fm-queue');
+    const queued = Number(/^(\d+) ms/.exec(queueText)?.[1]);
+    check('playback runs with no underrun and the queue near its 100 ms target (F11)',
+      (await fmText('fm-underruns')) === '0' && queued >= 60 && queued <= 140, `${await fmText('fm-underruns')}; ${queueText}`);
+    // holding the page's thread keeps frames from being queued while the speaker plays on, as a late network would
+    await page.evaluate(() => {
+      const until = performance.now() + 400;
+      while (performance.now() < until) {
+        // waiting on purpose
+      }
+    });
+    await sleep(1500);
+    const afterHold = await fmText('fm-queue');
+    check('a stall that empties the queue counts one underrun and raises the target by 40 ms',
+      (await fmText('fm-underruns')) === '1' && afterHold.includes('target 140 ms'), `${await fmText('fm-underruns')}; ${afterHold}`);
+
+    await page.locator('.card.fm button', { hasText: 'Save as preset' }).click();
+    const preset = page.locator('.card.fm .preset', { hasText: '99.9 MHz' });
+    await preset.waitFor();
+    await page.locator('#fm-station').fill('99.7');
+    await page.locator('.card.fm button', { hasText: 'Tune' }).click();
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99700000);
+    check('Tune sets the station without a new epoch', status.module?.parameters.station_hz === 99700000
+      && status.dfx.stream_epoch === fmEpoch, `${status.module?.parameters.station_hz}, epoch ${status.dfx.stream_epoch}`);
+    await preset.click();
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
+    check('a saved preset tunes back to its station', status.module?.parameters.station_hz === 99900000);
+
+    await page.locator('.card.fm button', { hasText: 'Auto center' }).click();
+    const parkResult = page.locator('.card.fm .result.ok', { hasText: 'Center moved' });
+    await parkResult.waitFor({ timeout: 10000 });
+    status = await getStatus();
+    check('Auto center moves the center to the quietest spot near 98.0 MHz',
+      mock ? status.radio.center_frequency_hz === 97400000 : (await parkResult.innerText()).includes('quietest of 21 spots'),
+      await parkResult.innerText());
+
+    await page.locator('#fm-play').click();
+    await page.locator('#fm-underruns', { hasText: 'not playing' }).waitFor();
+    check('Stop ends playback', true);
+    await page.locator('.card.fm .preset-remove').first().click();
+    await preset.waitFor({ state: 'detached' });
+
+    await modeSelect.selectOption(profileBefore);
+    await modeButton.click();
+    status = await statusWhen((latest) => latest.module?.profile === profileBefore && latest.dfx.state === 'ACTIVE', 15000);
+    await fmCard.waitFor({ state: 'hidden' });
+    check('the FM card hides again once another decoder is loaded', !(await fmCard.isVisible()));
+    await modeSelect.selectOption('fm-v1');
+    check('choosing fm-v1 again fills in the last station used',
+      (await page.locator('#mode-field-station').inputValue()) === '99.9', await page.locator('#mode-field-station').inputValue());
+    await modeSelect.selectOption(profileBefore);
+    await fetch(`${base}/api/v1/radio`, {
+      method: 'PUT',
+      body: JSON.stringify({ center_frequency_hz: radioBefore.center_frequency_hz, sample_rate_sps: radioBefore.sample_rate_sps,
+        rf_bandwidth_hz: radioBefore.rf_bandwidth_hz }),
+    });
   }
 
   // recorder card (UI-10, IQ-02, IQ-03)

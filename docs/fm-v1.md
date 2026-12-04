@@ -7,8 +7,10 @@ Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
 and test bench, done 2026-12-04: equal to the model word for word in
 `make sim`.  Step C4, built and checked on the board 2026-12-04
 (`make fm-test`).  Step C5, the service and the mock, done 2026-12-04: the
-contract test passes on both.  Until the UI plays audio (C6) the profile is
-not offered.
+contract test passes on both.  Step C6, the browser side, done 2026-12-04:
+the FM card plays the audio (`ui.md`, "FM card"), and the profile is
+offered.  Left for the user and the long runs: listening to an underrun's
+fades and a center change, and 30 minutes of drift.
 The text follows the decisions in "Decided at review"; "Calls" keeps the
 options as first put.  Widths, rounding and
 coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
@@ -611,8 +613,8 @@ routed in the partition), against the estimate made before the RTL:
 ## Service and browser
 
 Built in steps C5 and C6; listed here so the module's registers fit them.
-The service side is built (C5, `sw/service/fm.c`, `api.md`); the browser
-side is C6.
+The service side is in `sw/service/fm.c` and `api.md`, the browser side in
+`sw/ui/src/fm.ts` and `player.ts` (`ui.md`, "FM card").
 
 Parameters of the profile:
 
@@ -728,6 +730,11 @@ Browser:
     300 ms and the highest peak of the last second, in dBFS.  A 1 kHz
     tone at full modulation reads -4.1 dBFS peak and -7.1 dBFS RMS
 - A new epoch empties the buffer (UI-05)
+- As built (C6): the interpolator blends the two nearest of 512 phases of
+  its 32 taps, about 3 million multiplies a second.  The target eases back
+  10 ms every 10 s after 30 s without an underrun.  The queue shown is the
+  audio ahead when a frame comes, before it is added, which the steering
+  holds at the target
 
 ## Later versions
 
@@ -746,8 +753,9 @@ The structure takes these as additions, not rework:
 | C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
 | C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1`.  Passed 2026-12-04 in `make sim`: five cases at R = 5, 8, 16, 64 and 128, all 5184 audio words of 91 frames equal to the model, every header field, with retunes, a retune under `SETTLING_HOLD`, de-emphasis changes, the squelch opening and closing, readouts at two window ends, random output back-pressure, frames dropped while the output stalled, quiesce with a frame held, clipping and `SATURATED`, seven invalid settings, and the self-test signature |
 | C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle.  Passed 2026-12-04 in `make fm-test`, see "Board test": the offset within 0.0001 Hz, `CHANNEL_POWER` within 0.003 dB, the squelch, 432 samples `SETTLING`, the audio tone within 0.01 % flat and with de-emphasis.  At df = 2812.5 Hz, the DDS step nearest 3 kHz, the audio tone is exactly 384 counts.  `SWING_PEAK` is predicted from a capture through the module's own filters, not from the ideal tones: see "Readouts" |
-| C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays.  C5 part passed 2026-12-04 in `make svc-test`: the tone at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, readouts in every frame, the park on the mock's quietest spot, live writes, retune marks of 432 samples muted after a 5 ms fade, squelch and monitor, the radio rules.  The meters are C6 |
+| C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays.  C5 part passed 2026-12-04 in `make svc-test`: the tone at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, readouts in every frame, the park on the mock's quietest spot, live writes, retune marks of 432 samples muted after a 5 ms fade, squelch and monitor, the radio rules.  The meters passed 2026-12-04 in `make ui-test`: the level meter at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, signal and swing from the frames, the offset |
 | C5, board | the same contract test against the board, real air at 99.9 MHz: passed 2026-12-04 in `make svc-board-test`, and `make fm-test` through the service |
+| C6, board | `make ui-board-test` and `make fm-audio-test` passed 2026-12-04.  While a 30.72 MSPS recording downloaded at 24.5 MB/s for 20 s, all 670 audio frames arrived, none flagged, at most 27 ms behind their own 40 ms clock (3 ms before and after), against the 100 ms queue; the service's longest frame wait was 10.7 ms.  A held page thread made one counted underrun.  Still open: hearing that underrun's fades and a center change, and the 30-minute run |
 | C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |
 
 ### Board test

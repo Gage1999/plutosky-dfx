@@ -1,10 +1,14 @@
 /*
- * The decoder card: the profiles the service offers, a request to switch to one,
- * and the progress of a switch
+ * The decoder card: the profiles the service offers, a request to switch to one with the
+ * parameters a load must give, and the progress of a switch
  */
 import { ApiError, postMode } from './api';
 import { card, el, setText } from './dom';
+import { Field } from './field';
+import { displayValue, parameterControl, parameterHint, parameterTitle, parameterUnit, readValue } from './parameters';
+import { rememberedValue, rememberValue } from './remember';
 import { changed, loadedProfile, state } from './state';
+import type { ParameterSchema, ParameterValues } from './types';
 
 const STAGE_TEXT: Record<string, string> = {
   STOP_INGRESS: 'stopping the input',
@@ -14,6 +18,7 @@ const STAGE_TEXT: Record<string, string> = {
   APPLY_OVERLAY: 'adding the module to Linux',
   PROBE_AND_SELF_TEST: 'checking the module',
   CONFIGURE: 'starting the stream',
+  PARK: 'moving the center to a quiet spot',
 };
 
 /* Builds the decoder card and returns it with its redraw function */
@@ -27,7 +32,26 @@ export function modeView(): { panel: HTMLElement; update(): void } {
   const button = el('button', 'primary', 'Switch');
   button.type = 'button';
   const result = el('p', 'result');
-  content.append(summary, el('div', 'field', label, el('div', 'control', select)), el('div', 'actions', button), result);
+  // the parameters a load of the chosen profile must give, which have no default
+  const required = el('div');
+  content.append(summary, el('div', 'field', label, el('div', 'control', select)), required, el('div', 'actions', button), result);
+  let requiredFor: string | null = null;
+  let fields: { schema: ParameterSchema; field: Field }[] = [];
+
+  const buildRequired = (name: string) => {
+    requiredFor = name;
+    const profile = state.profiles.find((entry) => entry.name === name);
+    const loaded = loadedProfile()?.name === name ? state.status?.module?.parameters : undefined;
+    fields = (profile?.parameters ?? [])
+      .filter((schema) => schema.required)
+      .map((schema) => {
+        const field = new Field(parameterTitle(schema), parameterControl(schema), parameterUnit(schema), () => {}, 'mode-field');
+        field.setHint(parameterHint(schema));
+        field.setLive(displayValue(schema, loaded?.[schema.name] ?? rememberedValue(name, schema.name)));
+        return { schema, field };
+      });
+    required.replaceChildren(...fields.map(({ field }) => field.row));
+  };
 
   let busy = false;
   let listed = '';
@@ -41,14 +65,28 @@ export function modeView(): { panel: HTMLElement; update(): void } {
 
   button.addEventListener('click', async () => {
     if (busy || !select.value) return;
+    const profile = select.value;
+    const parameters: ParameterValues = {};
+    let valid = true;
+    for (const { schema, field } of fields) {
+      const read = readValue(schema, field.value);
+      field.setError('error' in read ? read.error : null);
+      if ('error' in read) valid = false;
+      else parameters[schema.name] = read.value;
+    }
+    if (!valid) return;
     busy = true;
     setText(result, '');
     changed();
     try {
-      await postMode(select.value);
+      await postMode(profile, parameters);
+      for (const [name, value] of Object.entries(parameters)) rememberValue(profile, name, value);
       picked = false;
     } catch (error) {
-      setText(result, `Not switched: ${error instanceof ApiError ? error.message : String(error)}.`);
+      const failure = error instanceof ApiError ? error : null;
+      const named = fields.find(({ schema }) => schema.name === failure?.field);
+      if (named && failure) named.field.setError(failure.message);
+      setText(result, `Not switched: ${failure ? failure.message : String(error)}.`);
       result.className = 'result error';
     } finally {
       busy = false;
@@ -77,6 +115,7 @@ export function modeView(): { panel: HTMLElement; update(): void } {
       select.value = chosen;
     }
     if (!picked && loaded) select.value = loaded.name;
+    if (select.value !== requiredFor) buildRequired(select.value);
 
     const switching = status.dfx.state === 'SWITCHING';
     if (switching) {
@@ -94,6 +133,7 @@ export function modeView(): { panel: HTMLElement; update(): void } {
     setText(button, select.value && select.value === loaded?.name ? 'Reload' : 'Switch');
     button.disabled = busy || switching || !select.value;
     select.disabled = busy || switching;
+    for (const { field } of fields) field.control.disabled = busy || switching;
   };
 
   return { panel, update };

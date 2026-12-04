@@ -6,11 +6,12 @@ import './style.css';
 import { getProfiles, getStatus } from './api';
 import { el, setText } from './dom';
 import { formatHz } from './format';
+import { fmFrame, fmReset, fmView } from './fm';
 import { countFrame, resetFrames } from './frames';
 import { modeView } from './mode';
 import { radioView } from './radio';
 import { recorderView } from './recorder';
-import { connectSocket, FRAME_TYPE_SPECTRUM_ROW } from './socket';
+import { connectSocket, FRAME_TYPE_SPECTRUM_ROW, PAYLOAD_FORMAT_AUDIO_S32 } from './socket';
 import { addSpectrumRow, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
 import type { Link } from './state';
@@ -56,6 +57,7 @@ function handleEvent(event: ServerEvent): void {
       state.spectrumEnd = null;
       resetFrames();
       resetSpectrum();
+      fmReset();
       setStatus(event.status);
       void refreshProfiles();
       break;
@@ -63,6 +65,7 @@ function handleEvent(event: ServerEvent): void {
       if (state.status) {
         Object.assign(state.status, {
           dfx: event.dfx,
+          module: event.module,
           radio: event.radio,
           counters: event.counters,
           fpga_manager: event.fpga_manager,
@@ -96,11 +99,13 @@ function handleEvent(event: ServerEvent): void {
       state.epoch = event;
       state.streamEnd = null;
       resetFrames();
+      fmReset();
       void refreshStatus();
       break;
     case 'stream_end':
       state.streamEnd = event;
       state.epoch = null;
+      fmReset();
       void refreshStatus();
       break;
     case 'spectrum_epoch':
@@ -132,6 +137,7 @@ function buildPage(root: HTMLElement): void {
   spectrumFailure.id = 'spectrum-failure';
   spectrumFailure.hidden = true;
   const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
+  const fm = fmView();
   const mode = modeView();
   const recorder = recorderView();
   const spectrum = spectrumView();
@@ -139,7 +145,7 @@ function buildPage(root: HTMLElement): void {
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, failure, spectrumFailure, el('main', '', spectrum.panel, mode.panel, recorder.panel, radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(header, mock, failure, spectrumFailure, el('main', '', fm.panel, spectrum.panel, mode.panel, recorder.panel, radio.panel, stream.panel, counters.panel, system.panel));
 
   subscribe(() => {
     const status = state.status;
@@ -167,6 +173,7 @@ function buildPage(root: HTMLElement): void {
         setText(spectrumFailure, `The spectrum is off: ${spectrumState.error ?? 'no reason given'}. It is checked again when the service restarts; decoders still work.`);
       }
     }
+    fm.update();
     mode.update();
     recorder.update();
     spectrum.update();
@@ -185,7 +192,7 @@ function start(): void {
     onEvent: handleEvent,
     onFrame(header, payload) {
       if (header.frameType === FRAME_TYPE_SPECTRUM_ROW) addSpectrumRow(header, payload);
-      else countFrame(header, payload);
+      else if (countFrame(header, payload) && header.payloadFormat === PAYLOAD_FORMAT_AUDIO_S32) fmFrame(header, payload);
       changed();
     },
     onClose() {

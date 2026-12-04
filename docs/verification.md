@@ -361,6 +361,11 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-04 |
 | Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
+| where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the stream card shows it in MHz | UI-04 |
+| Play: mock only, the level meter reads the fake's tone at -4.1 dBFS peak and -7.1 dBFS RMS within 0.1 dB, signal -20.0 dBFS, swing 75.0 kHz, offset +250 Hz; on the board, all three meters read.  No underrun, the queue near 100 ms | NBFM-03 |
+| holding the page's thread 400 ms counts one underrun and raises the target to 140 ms | NBFM-03 |
+| Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | |
+| loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
 | mock only: a 1 s recording meets the fault before the third block; the card names the samples lost, the cause and where the file ends, in red; the saved file ends there and the metadata places the gap | UI-10, IQ-08 |
 | a recording of 0.25 s: the browser saves the data under the capture's file name; it ends at its length and the card says so; the file holds every sample | UI-10, IQ-02 |
@@ -370,7 +375,8 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 
 - The script puts back the frequency, the parameter, the module and the
   stream state it found, and leaves the static spectrum at its service
-  defaults
+  defaults.  After the `fm-v1` checks it puts the radio back too: loading
+  `fm-v1` sets it
 - The spectrum checks are skipped where the static spectrum is not
   running; where it failed, the banner naming the reason is checked instead
 - The mock the script starts takes 0.8 s per module load, so the switching

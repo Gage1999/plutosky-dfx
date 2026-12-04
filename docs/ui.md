@@ -4,15 +4,16 @@ Structure, build and test of the single-page UI the device service serves.
 
 ## Status
 
-Phase 4, step B4: a status page, the radio form, the static spectrum with
-its settings, the decoder card, the recorder, stream start and stop and
-the loaded module's parameters.  Audio arrives with the FM decoder.
+Phase 4, step C6: a status page, the radio form, the static spectrum with
+its settings, the decoder card, the recorder, stream start and stop, the
+loaded module's parameters, and the FM card that plays `fm-v1`'s audio.
 
 ## What the page shows
 
 | Card | Contents | Source |
 |---|---|---|
 | Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
+| FM radio | while `fm-v1` is loaded: Play and Stop, volume, the station with presets, Auto center, the signal, swing and level meters, squelch state, frequency offset, underruns and the audio queued | audio frames (type 1, `AUDIO_S32`) with their readouts, `module.readouts` in status; `PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park` |
 | Spectrum | the static spectrum, whatever module is loaded: its settings, the share of the signal it uses, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
 | Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Recorder | Record and Stop, an optional length and note, the progress of the latest recording, how it ended and what was lost | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
@@ -76,6 +77,14 @@ real numbers: `fft_log2` 8 to 12 becomes the choices 256 to 4096.  The
 request still carries the log2 value.  A trailing ", log2" is dropped from
 the title.
 
+- A parameter in Hz is shown and typed in MHz, as on the radio card, and
+  sent in Hz
+- A `number` that `accepts_off` takes the word off in place of a number
+- A required parameter's hint says "required" in place of a default
+- A change of `live` parameters only says "Applied to the running stream":
+  it makes no new epoch.  Any other change on a running stream restarts it
+- The rules are in `src/parameters.ts`, shared with the decoder card
+
 ## Decoder card
 
 The list holds the profiles of `GET /api/v1/profiles` whose `offered` is
@@ -85,16 +94,60 @@ true; one that is not `loadable` is shown disabled.  `null-v1` is listed as
 test module, so the list can show what runs.  The list follows the loaded
 module until another entry is chosen.
 
-- Switch sends `POST /api/v1/mode` with the profile name only, so the
-  module starts with its default parameters.  Choosing the loaded module
-  reloads it
+- Switch sends `POST /api/v1/mode` with the profile name and the profile's
+  required parameters, so the module starts with defaults for the rest.
+  Choosing the loaded module reloads it
+- A required parameter, such as `fm-v1`'s station, is a field under the
+  list.  It is filled in with the loaded module's value, or else the last
+  value this browser used for that profile, kept in local storage
+- The `PARK` stage of an `fm-v1` load reads "moving the center to a quiet
+  spot"
 - During a switch the card names the stage in plain words and its controls
   are off, as is the stream button (UI-05).  The header badge shows the
   same state.  The spectrum keeps running through it
 - A request the service refuses is reported in the card.  A switch that
   fails later is reported by the red banner
 
-## Recorder card
+## FM card
+
+Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
+`fm-v1.md`, "Service and browser".
+
+- Play starts the sound; browsers refuse it before a click.  Stop ends it,
+  and the frames still arrive and feed the meters
+- Volume scales the sound after the level meter; it is kept in local
+  storage
+- Station: typed in MHz and sent by Tune, a live change with no new
+  epoch.  "Save as preset" keeps the current station in local storage; a
+  preset's button tunes to it, its x removes it.  The station is also
+  remembered for the next load
+- Auto center sends `POST /api/v1/mode/park` and says where the center went
+- A new stream epoch, a stream end or a new connection empties the queue
+
+Meters, each shown when the audio it describes plays, from the play time
+the player gives each frame; while stopped, when the frame arrives:
+
+| Row | Source |
+|---|---|
+| Signal | the frame's channel power, dBFS |
+| Swing | the frame's peak swing, kHz and the share of 75 kHz |
+| Level | the samples as received, after the service's mute, before the volume: RMS over the last 300 ms and the highest peak of the last second, dBFS |
+| Squelch | off, open, or closed (muted, or played under it with `monitor`), from the frame's flag bits; "retuning" while `SETTLING` |
+| Frequency offset | `module.readouts.frequency_offset_hz` and the span it averages |
+| Underruns since Play | counted from 1 s after Play (NBFM-03) |
+| Audio queued | the audio ahead of the speaker when the latest frame came, the target, and the play rate's deviation |
+
+The player (`src/player.ts`, F11) is the only part that touches Web Audio,
+so an AudioWorklet could replace it:
+
+| Part | Design |
+|---|---|
+| Output | an `AudioContext` at 48 kHz; each frame one buffer, scheduled to start where the one before ends |
+| Queue target | 100 ms; 40 ms more after each underrun, up to 200 ms; after 30 s with none, 10 ms less every 10 s back to 100 ms |
+| Steering | the page resamples each frame so the queue moves toward its target: within 0.1 %, the whole 0.1 % at 50 ms off target |
+| Resampler | 32-tap windowed sinc (Blackman, cut at 0.9 of Nyquist), 512 phases with the two nearest blended: flat past 15 kHz |
+| Underrun | a frame that comes with less than 5 ms queued: the queue starts again at the target, with a 5 ms fade in |
+| Fades | each frame moves a 5 ms fade to 0 at the end of the queued audio, so a gap starts with a fade, not a click |
 
 The recorder is in `src/recorder.ts`; the API and the file format are in
 `recorder.md`.
@@ -215,6 +268,9 @@ counted there.
 | Frames from an old epoch, discarded | frames whose header `epoch` is not the latest `epoch` event's |
 | Frames with a wrong test pattern | `TEST_U64` frames where a payload word is not `(sequence << 32) or k`; "not checked" for other formats |
 
+A header longer than 32 bytes, as `fm-v1`'s 40, is read: the payload
+starts at `header_bytes`.
+
 The counts start again at every `epoch` event (UI-05).
 
 ## Source layout
@@ -232,6 +288,8 @@ internet.
 | `src/socket.ts` | the WebSocket, reconnection, binary frame header parsing |
 | `src/state.ts` | the shared state and the redraw queue |
 | `src/frames.ts` | per-epoch frame counts and the `TEST_U64` payload check |
+| `src/fm.ts`, `src/player.ts` | the FM card and its meters; the audio player |
+| `src/parameters.ts`, `src/remember.ts` | how a parameter is shown and read in a form; the values kept for the next load |
 | `src/field.ts` | one form control that follows a live value until edited |
 | `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the form and status cards |
 | `src/spectrum.ts` | the spectrum card: settings, share used, the line and the waterfall |

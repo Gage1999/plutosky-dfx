@@ -40,7 +40,6 @@ static const struct profile_info profile_table[] = {
 		.module_id = 4,
 		.title = "FM broadcast",
 		.payload_format = "AUDIO_S32",
-		.test_only = true,
 		.parameter_count = 7,
 		.parameters = {
 			{.name = "station_hz", .title = "Station", .unit = "Hz", .type = PROFILE_INTEGER,

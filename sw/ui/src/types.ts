@@ -41,6 +41,15 @@ export interface Module {
   partial_sha256: string | null;
   frame_bytes: number;
   parameters: ParameterValues;
+  /* fm-v1 only, null while its stream is stopped; each value null until it has a reading */
+  readouts?: FmReadouts | null;
+}
+
+export interface FmReadouts {
+  channel_power_dbfs: number | null;
+  swing_hz: number | null;
+  frequency_offset_hz: number | null;
+  offset_seconds: number | null;
 }
 
 export type DfxState = 'IDLE' | 'ACTIVE' | 'SWITCHING' | 'DEGRADED';
@@ -88,6 +97,8 @@ export interface Counters {
   ws_clients: number;
   ws_frames_sent: number;
   ws_frames_dropped: number;
+  /* the longest a finished frame can have waited in this stream epoch, in ms */
+  frame_wait_max_ms: number;
 }
 
 export type SpectrumState = 'RUNNING' | 'STOPPED' | 'FAILED';
@@ -179,7 +190,13 @@ export interface ParameterSchema {
   max?: number;
   step?: number;
   values?: string[];
-  default: ParameterValue;
+  /* true when the string "off" is accepted in place of a number */
+  accepts_off?: boolean;
+  /* null for a required parameter: a load must give it */
+  default: ParameterValue | null;
+  required?: boolean;
+  /* written to the running module with no new epoch */
+  live?: boolean;
 }
 
 export interface Profile {
@@ -247,7 +264,7 @@ export interface SpectrumEndEvent {
 }
 export type ServerEvent =
   | { type: 'hello'; status: Status }
-  | ({ type: 'status' } & Pick<Status, 'dfx' | 'radio' | 'counters' | 'fpga_manager' | 'spectrum' | 'capture'>)
+  | ({ type: 'status' } & Pick<Status, 'dfx' | 'module' | 'radio' | 'counters' | 'fpga_manager' | 'spectrum' | 'capture'>)
   | { type: 'capture'; capture: Capture | null }
   | { type: 'transition'; transition_id: number; state: DfxState; stage: string | null; outcome?: string }
   | EpochEvent
@@ -267,4 +284,13 @@ export interface FrameHeader {
   firstSampleIndex: number;
   payloadBytes: number;
   moduleFlags: number;
+  headerBytes: number;
+  /* the readouts after the 32-byte header of an fm-v1 frame; null for frames without them */
+  readouts: FrameReadouts | null;
+}
+
+/* Channel power and peak swing as an fm-v1 frame carries them; null before the module's first window */
+export interface FrameReadouts {
+  channelPowerDbfs: number | null;
+  swingHz: number | null;
 }

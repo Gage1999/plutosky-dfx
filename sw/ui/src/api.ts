@@ -54,9 +54,18 @@ export const putRadio = async (settings: RadioRequest) =>
 
 export const putStream = (run: boolean) => request<StreamReply>('PUT', '/stream', { run });
 
-/* Asks for a switch to a profile with its default parameters; the switch itself is followed through events */
-export const postMode = (profile: string) =>
-  request<{ transition_id: number; state: string }>('POST', '/mode', { profile });
+/* Asks for a switch to a profile, with the parameters given and defaults for the rest; the switch is followed through events */
+export const postMode = (profile: string, parameters: ParameterValues = {}) =>
+  request<{ transition_id: number; state: string }>('POST', '/mode', Object.keys(parameters).length ? { profile, parameters } : { profile });
+
+export interface ParkSpot {
+  frequency_hz: number;
+  channel_power_dbfs: number;
+}
+
+/* Moves the center to the quietest spot near 98.0 MHz while fm-v1 runs; answers when done */
+export const postPark = () =>
+  request<{ radio: Radio; park: { center_frequency_hz: number; spots: ParkSpot[] } }>('POST', '/mode/park', {});
 
 export const putParameters = async (parameters: ParameterValues) =>
   (await request<{ parameters: ParameterValues }>('PUT', '/mode/parameters', { parameters })).parameters;
