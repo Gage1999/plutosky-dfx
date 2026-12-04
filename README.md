@@ -49,7 +49,7 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 ## Building
 
 Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
-`curl`, Python 3, and Node.js 22 with npm for the UI.
+`curl`, Python 3 with numpy, and Node.js 22 with npm for the UI.
 
     git clone --recurse-submodules <repo-url>
     cd plutosky-dfx

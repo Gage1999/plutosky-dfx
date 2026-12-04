@@ -666,6 +666,7 @@ so run in Vivado's simulator, xsim.  No board needed.  Logs go to
 | `hw/ip/shell/tb/shell_tb.sv` | `shell_top` (`shell_ctrl`, `rm_decoupler`, `ingress_gate` and `egress_gate`) around a real `null_v1` |
 | `hw/ip/shell/tb/ingress_cdc_tb.sv` | `ingress_cdc` with the real XPM FIFO, two unrelated clocks |
 | `hw/ip/spectrum_v1/tb/spectrum_v1_tb.sv` | `spectrum_v1` against its integer model, see `spectrum-v1.md` |
+| `hw/ip/fm_v1/tb/fm_v1_tb.sv` | `fm_v1` against its integer model, every audio word of every frame, see `fm-v1.md` |
 | `hw/ip/shell/tb/spectrum_static_tb.sv` | `spectrum_static` behind a `shell_top` of its own, beside a second `shell_top` on the same sample stream, see `static-spectrum.md` |
 | `hw/ip/capture/tb/capture_counters_tb.sv` | `capture_counters` on ADI's own `axi_dmac_transfer`, two clocks as on the board: a clean run, no transfer, memory stalled across a block boundary, refusals before the first transfer, snapshots back to back; every count against the words that reached memory, see `recorder.md` |
 
@@ -726,8 +727,8 @@ itself is covered by the XPM macro's built-in synchronizers and constraints,
 and by the timing and CDC reports of the build.
 
 Requires `verilator` and `iverilog` on the build host (Verilator 5.020 and
-Icarus Verilog 12.0 used), and Vivado on `PATH` or `VIVADO_SETTINGS` set for
-the xsim run.
+Icarus Verilog 12.0 used), Python 3 with numpy for the `fm_v1` model, and
+Vivado on `PATH` or `VIVADO_SETTINGS` set for the xsim run.
 
 `ingress_cdc.v` is not linted: Verilator cannot read the XPM sources.
 

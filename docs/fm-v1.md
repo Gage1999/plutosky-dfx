@@ -3,7 +3,9 @@
 FM broadcast receiver module: tuner, filters, discriminator and audio; registers, scales, payload and timing.
 
 Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
-2026-12-03).  Step C2, the integer model, done 2026-12-03.  No RTL yet.
+2026-12-03).  Step C2, the integer model, done 2026-12-03.  Step C3, RTL
+and test bench, done 2026-12-04: equal to the model word for word in
+`make sim`; not yet built (C4).
 The text follows the decisions in "Decided at review"; "Calls" keeps the
 options as first put.  Widths, rounding and
 coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
@@ -433,7 +435,7 @@ Peak swing:
 
 - `DECIMATION`, `WIDTH` and `FRAME_SAMPLES` are sampled at `RUN` 0 -> 1.  A
   value outside its range gives `ERROR_CODE` 0x0001 and the module stays
-  idle
+  idle.  `ERROR_CODE` 0x0002 is an internal overflow, see "Implementation"
 - Live registers (F8, decided) may be written while the module runs.
   Every live write takes effect at the next audio-sample boundary, every
   10 x R input beats (C2), so the module and the model agree sample for
@@ -514,6 +516,37 @@ Frame header fields:
 
 - 25 frames per second at 1920 samples: 192.8 kB/s
 - Frames are always full, except one cut short by a quiesce
+
+## Implementation
+
+Step C3.  Source `hw/ip/fm_v1/fm_v1.v`.  Its tables are in
+`hw/ip/fm_v1/fm_v1_rom.v`, written by the model (`--write-rom`); `make
+sim` fails if the committed file differs.  Test bench
+`hw/ip/fm_v1/tb/fm_v1_tb.sv`.
+
+| Unit | Runs | Cycles at 100 MHz |
+|---|---|---|
+| Input stage: live settings, oscillator, mixer, integrators | each input beat, pipelined, up to one per cycle | 13 stages |
+| Combs and shift | each 480 kHz sample | 8 stages |
+| Channel filter | every second 480 kHz sample: 32 steps, each two samples added, then times a coefficient, I and Q together | about 38 |
+| 240 kHz unit | each 240 kHz sample: squares, CORDIC, discriminator, total and swing, squelch and readouts at window ends, de-emphasis | about 24; 29 at a squelch window's end, 68 at a readout window's |
+| Audio filter and DC removal | every fifth 240 kHz sample: 128 steps, then the DC removal | about 136 |
+| Output | frames from two buffers in one block RAM | 2 per payload beat |
+
+- The input stage takes `TUNE_STEP`, `SETTLING_HOLD`, `DEEMPH_ALPHA` and
+  the squelch registers at the first beat of each audio sample.  Each
+  audio sample's settings and `SETTLING` mark travel with it in a
+  4-entry queue, so a write never reaches a sample already in the
+  pipeline, and the module agrees with the model word for word
+- Each filter job keeps the count of samples written since `RUN` as it
+  stood when the job started, and reads older history as 0, as the
+  model's empty history: the next sample can arrive while a job runs
+- A sample that reaches a unit still busy with the one before sets
+  `ERROR_CODE` 0x0002, internal overflow.  Each unit needs well under
+  its sample period, 417 cycles at 240 kHz, so this marks a fault, not
+  load
+- The test bench feeds beats faster than the radio, R = 64 at one beat
+  per cycle, so every unit runs near its budget
 
 ## Size
 
@@ -682,7 +715,7 @@ The structure takes these as additions, not rework:
 | Step | Check |
 |---|---|
 | C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
-| C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1` |
+| C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1`.  Passed 2026-12-04 in `make sim`: five cases at R = 5, 8, 16, 64 and 128, all 5184 audio words of 91 frames equal to the model, every header field, with retunes, a retune under `SETTLING_HOLD`, de-emphasis changes, the squelch opening and closing, readouts at two window ends, random output back-pressure, frames dropped while the output stalled, quiesce with a frame held, clipping and `SATURATED`, seven invalid settings, and the self-test signature |
 | C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle |
 | C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays |
 | C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |

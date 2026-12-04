@@ -10,6 +10,8 @@ contents, and the step C2 check of the design.
   --check             check the design and the integer model against floating point
   --decode FILE       decode stations of a SigMF recording to 24-bit WAV files
   --retune FILE       retune between two stations of a recording and check the marks
+  --write-rom FILE    write the tables as the fm_v1_rom Verilog module
+  --vectors DIR       write the test bench's input, expected words and case script
 """
 
 import argparse
@@ -217,6 +219,7 @@ class FmModel:
         self.freq_total, self.swing_ring = 0, deque(maxlen=SWING_RING)
         self.readouts, self.squelch_powers = [], []
         self.channel_saturated = self.audio_saturated = 0
+        self.clipped = []
         self.keep, self.kept = keep, {"disc": [], "channel_i": [], "channel_q": [], "audio_filtered": []}
 
     def write_tune_step(self, step):
@@ -392,7 +395,9 @@ class FmModel:
             out[index] = (state + (1 << (DCR_FRACTION_BITS - 1))) >> DCR_FRACTION_BITS
         self.dcr_input, self.dcr = previous, state
         limit = (1 << (AUDIO_BITS - 1)) - 1
-        self.audio_saturated += int(np.count_nonzero((out > limit) | (out < -limit - 1)))
+        clipped = (out > limit) | (out < -limit - 1)
+        self.audio_saturated += int(np.count_nonzero(clipped))
+        self.clipped.append(clipped)
         return np.clip(out, -limit - 1, limit)
 
 
@@ -836,6 +841,208 @@ def check_retune(path, first, second, at_seconds, report, seconds=None):
                f"{offsets[1]:+.0f} Hz off, {abs(offsets[0] - offsets[1]):.0f} Hz apart")
 
 
+LIVE_REGISTERS = {"TUNE_STEP": 0x108, "DEEMPH_ALPHA": 0x110, "SQUELCH_THRESHOLD": 0x128,
+                  "SQUELCH_HYSTERESIS": 0x12C, "SETTLING_HOLD": 0x130}
+OUTPUT_ALWAYS, OUTPUT_RANDOM, OUTPUT_STALL = 0, 1, 2
+
+# events are (period, register, value), applied before that audio period's first beat; "check" reads the readouts.
+# spacing is cycles per beat: faster than the radio but inside each unit's budget, and R = 64 at one beat per cycle
+TB_CASES = [
+    {"decimation": 5, "spacing": (8, 8), "frame_samples": 48, "periods": 3300, "output": OUTPUT_ALWAYS,
+     "tune_hz": 0.5e6, "noise": 6.0, "seed": 11,
+     "stations": [(0.5e6, 700, 1000.0, 75000.0), (-0.7e6, 30, 2500.0, 40000.0)],
+     "events": [(60, "SQUELCH_THRESHOLD", 9000), (100, "TUNE_STEP", -0.7e6), (900, "DEEMPH_ALPHA", 5240),
+                (1300, "DEEMPH_ALPHA", 0), (1500, "TUNE_STEP", 0.5e6), (1700, "check", 0),
+                (2500, "SQUELCH_THRESHOLD", 0), (3300, "check", 0)]},
+    {"decimation": 16, "spacing": (3, 3), "frame_samples": 96, "periods": 1100, "output": OUTPUT_ALWAYS,
+     "tune_hz": 1.9e6, "noise": 4.0, "seed": 12,
+     "stations": [(1.9e6, 1500, 1000.0, 60000.0), (1.9e6, 0, 19000.0, 7500.0)],
+     "events": [(250, "SETTLING_HOLD", 1), (280, "TUNE_STEP", 1.95e6), (300, "SETTLING_HOLD", 0),
+                (560, "SQUELCH_HYSTERESIS", 100), (600, "TUNE_STEP", 1.9e6), (610, "TUNE_STEP", 1.91e6)]},
+    {"decimation": 64, "spacing": (1, 1), "frame_samples": 192, "periods": 500, "output": OUTPUT_RANDOM,
+     "tune_hz": -10.9e6, "noise": 20.0, "seed": 13,
+     "stations": [(-10.9e6, 2000, 3000.0, 75000.0)], "events": []},
+    {"decimation": 128, "spacing": (1, 2), "frame_samples": 48, "periods": 260, "output": OUTPUT_STALL,
+     "tune_hz": 10.0e6, "noise": 10.0, "seed": 14,
+     "stations": [(10.0e6, 1800, 1500.0, 75000.0)], "events": []},
+    {"decimation": 8, "spacing": (6, 6), "frame_samples": 48, "periods": 300, "output": OUTPUT_ALWAYS,
+     "tune_hz": 0.3e6, "noise": 3.0, "seed": 15,
+     "stations": [(0.3e6, 1500, 1200.0, 118000.0, "square")], "events": [(0, "DEEMPH_ALPHA", 0)]},
+]
+
+
+def case_input(case):
+    """12-bit input of a test bench case: its stations, each FM by a tone (sine, or square for a clipping test),
+    with stations at one offset sharing a carrier, plus noise."""
+    rate = case["decimation"] * CHANNEL_RATE
+    count = case["periods"] * AUDIO_PER_CHANNEL * case["decimation"]
+    rng = np.random.default_rng(case["seed"])
+    t = np.arange(count) / rate
+    phases, amplitudes = {}, {}
+    for offset, amplitude, tone, deviation, *shape in case["stations"]:
+        if shape and shape[0] == "square":
+            phase = 2 * np.pi * np.cumsum(deviation * np.sign(np.sin(2 * np.pi * tone * t))) / rate
+        else:
+            phase = deviation / tone * np.sin(2 * np.pi * tone * t)
+        phases[offset] = phases.get(offset, 0) + phase
+        amplitudes[offset] = max(amplitudes.get(offset, 0), amplitude)
+    values = sum(amplitudes[offset] * np.exp(1j * (2 * np.pi * offset * t + phases[offset])) for offset in phases)
+    values = values + rng.normal(scale=case["noise"], size=count) + 1j * rng.normal(scale=case["noise"], size=count)
+    limit = 1 << (SAMPLE_BITS - 1)
+    return (np.clip(np.round(values.real), -limit, limit - 1).astype(np.int64),
+            np.clip(np.round(values.imag), -limit, limit - 1).astype(np.int64))
+
+
+def run_case(case, i, q):
+    """The model over a case, period by period with its events; returns the words, the clipping and the checks."""
+    rate = case["decimation"] * CHANNEL_RATE
+    model = FmModel(case["decimation"], tune_step(case["tune_hz"], rate))
+    period = model.period
+    words, clipped, checks, position = [], [], [], 0
+    events = sorted(case["events"], key=lambda event: event[0])
+    stops = sorted({event[0] for event in events} | {case["periods"]})
+    for stop in stops:
+        if stop > position:
+            words.append(model.process(i[position * period:stop * period], q[position * period:stop * period]))
+            position = stop
+        for at, register, value in events:
+            if at != stop:
+                continue
+            if register == "check":
+                latest = model.readouts[-1]
+                checks.append((at, latest["measurements"], latest["channel_power"],
+                               latest["freq_total"] & ((1 << 64) - 1), latest["swing_peak"]))
+            elif register == "TUNE_STEP":
+                model.write_tune_step(tune_step(value, rate))
+            elif register == "SETTLING_HOLD":
+                model.write_settling_hold(bool(value))
+            elif register == "DEEMPH_ALPHA":
+                model.deemph_alpha = value
+            elif register == "SQUELCH_THRESHOLD":
+                model.squelch_threshold = value
+            elif register == "SQUELCH_HYSTERESIS":
+                model.squelch_hysteresis = value
+    return np.concatenate(words), np.concatenate(model.clipped), checks
+
+
+def write_vectors(directory):
+    """Write input.hex, expected.hex, cases.svh and sizes.svh for the test bench."""
+    directory.mkdir(parents=True, exist_ok=True)
+    inputs, expected, script = [], [], []
+    for number, case in enumerate(TB_CASES):
+        rate = case["decimation"] * CHANNEL_RATE
+        i, q = case_input(case)
+        words, clipped, checks = run_case(case, i, q)
+        script.append(f"    begin_case({number}, {case['decimation']}, 32'h{tune_step(case['tune_hz'], rate):08X}, "
+                      f"{case['frame_samples']}, {sum(len(part) for part in inputs)}, {len(expected)}, "
+                      f"{case['spacing'][0]}, {case['spacing'][1]}, {case['output']});")
+        position = 0
+        events = sorted(case["events"], key=lambda event: event[0])
+        for at, register, value in events + [(case["periods"], "end", 0)]:
+            if at > position:
+                script.append(f"    send_periods({at - position});")
+                position = at
+            if register == "check":
+                _, measurements, power, total, swing = next(c for c in checks if c[0] == at)
+                script.append(f"    check_readout({measurements}, {power}, 64'h{total:016X}, 32'h{swing:08X});")
+            elif register == "TUNE_STEP":
+                script.append(f"    write_live(16'h{LIVE_REGISTERS[register]:03X}, 32'h{tune_step(value, rate):08X});")
+            elif register in LIVE_REGISTERS:
+                script.append(f"    write_live(16'h{LIVE_REGISTERS[register]:03X}, 32'd{value});")
+        script.append(f"    end_case({case['periods']});")
+        inputs.append(np.stack([i, q], 1))
+        expected += [((int(c) << 32) | (int(w) & 0xFFFFFFFF)) for w, c in zip(words, clipped)]
+        print(f"case {number}: R = {case['decimation']}, {case['periods']} periods, {len(words)} audio samples, "
+              f"{int(np.count_nonzero(np.asarray(words) & SQUELCHED))} squelched, "
+              f"{int(np.count_nonzero(np.asarray(words) & SETTLING))} settling, {int(clipped.sum())} clipped")
+    beats = np.concatenate(inputs)
+    with open(directory / "input.hex", "w") as out:
+        out.writelines(f"{(int(b) & 0xFFFF) << 16 | (int(a) & 0xFFFF):08X}\n" for a, b in beats.tolist())
+    with open(directory / "expected.hex", "w") as out:
+        out.writelines(f"{word:09X}\n" for word in expected)
+    (directory / "cases.svh").write_text("\n".join(script) + "\n")
+    (directory / "sizes.svh").write_text(f"  localparam integer INPUT_BEATS = {len(beats)};\n"
+                                         f"  localparam integer EXPECTED_WORDS = {len(expected)};\n"
+                                         f"  localparam [31:0] SELFTEST_EXPECTED = 32'h{selftest_signature():08X};\n")
+    print(f"vectors: {len(beats)} input beats, {len(expected)} audio words in {directory}")
+
+
+def write_rom(path):
+    """Write the oscillator, coefficient, log2 and arctangent tables and the CIC shift as a Verilog module."""
+    def bits18(value):
+        return value & 0x3FFFF
+    lines = [
+        "/*",
+        " * Tables of fm-v1: oscillator quarter wave, channel and audio filter coefficients, log2 fraction,",
+        " * CORDIC arctangents and the CIC's output shift for each decimation",
+        " * Generated by tb/fm_model.py --write-rom: do not edit",
+        " */",
+        "",
+        "`timescale 1ns/100ps",
+        "",
+        "// keep_hierarchy: flattened, synthesis moves the output registers away and builds the tables from LUTs",
+        '(* keep_hierarchy = "yes" *)',
+        "module fm_v1_rom (",
+        "  input             clk,",
+        "  input      [ 9:0] sine_addr_a,",
+        "  output reg [17:0] sine_a,",
+        "  input      [ 9:0] sine_addr_b,",
+        "  output reg [17:0] sine_b,",
+        "  input      [ 4:0] channel_addr,",
+        "  output reg [17:0] channel_coef,",
+        "  input      [ 6:0] audio_addr,",
+        "  output reg [17:0] audio_coef,",
+        "  input      [ 9:0] log_addr,",
+        "  output reg [ 7:0] log_data,",
+        "  input      [ 3:0] atan_index,",
+        "  output reg [21:0] atan_value,",
+        "  input      [ 7:0] decimation,",
+        "  output reg [ 5:0] cic_shift",
+        ");",
+        "",
+        '  (* rom_style = "block" *)',
+        "  reg [17:0] sine [0:1023];",
+        '  (* rom_style = "distributed" *)',
+        "  reg [17:0] channel [0:31];",
+        '  (* rom_style = "distributed" *)',
+        "  reg [17:0] audio [0:127];",
+        '  (* rom_style = "block" *)',
+        "  reg [ 7:0] log2_fraction [0:1023];",
+        "",
+        "  always @(posedge clk) begin",
+        "    sine_a <= sine[sine_addr_a];",
+        "  end",
+        "",
+        "  always @(posedge clk) begin",
+        "    sine_b <= sine[sine_addr_b];",
+        "  end",
+        "",
+        "  always @(posedge clk) begin",
+        "    channel_coef <= channel[channel_addr];",
+        "    audio_coef <= audio[audio_addr];",
+        "  end",
+        "",
+        "  always @(posedge clk) begin",
+        "    log_data <= log2_fraction[log_addr];",
+        "  end",
+        "",
+        "  always @(*) begin",
+        "    case (atan_index)",
+    ]
+    lines += [f"      4'd{k}: atan_value = 22'd{value};" for k, value in enumerate(CORDIC_ATAN)]
+    lines += ["      default: atan_value = 22'd0;", "    endcase", "  end", "",
+              "  always @(*) begin", "    case (decimation)"]
+    lines += [f"      8'd{r}: cic_shift = 6'd{cic_shift(r)};" for r in range(MIN_DECIMATION, MAX_DECIMATION + 1)]
+    lines += ["      default: cic_shift = 6'd0;", "    endcase", "  end", "", "  initial begin"]
+    lines += [f"    sine[{m}] = 18'h{bits18(v):05X};" for m, v in enumerate(SINE_TABLE)]
+    lines += [f"    channel[{k}] = 18'h{bits18(v):05X};" for k, v in enumerate(CHANNEL_HALF)]
+    lines += [f"    audio[{k}] = 18'h{bits18(v):05X};" for k, v in enumerate(AUDIO_HALF)]
+    lines += [f"    log2_fraction[{m}] = 8'h{v:02X};" for m, v in enumerate(LOG_ROM)]
+    lines += ["  end", "", "endmodule", ""]
+    path.write_text("\n".join(lines))
+    print(f"rom: {path}")
+
+
 def print_design():
     """Print freshly designed, quantized coefficient tables in the form this file keeps them."""
     for name, design in (("CHANNEL", channel_design()), ("AUDIO", audio_design())):
@@ -863,9 +1070,15 @@ def main():
     parser.add_argument("--out", metavar="DIR", type=Path, default=Path("."), help="directory for WAV files")
     parser.add_argument("--seconds", type=float, help="decode at most this much of the recording")
     parser.add_argument("--at", type=float, default=1.0, help="seconds into the recording to retune")
+    parser.add_argument("--write-rom", metavar="FILE", type=Path, help="write the ROM module")
+    parser.add_argument("--vectors", metavar="DIR", type=Path, help="write the test bench vectors")
     args = parser.parse_args()
-    if not (args.design or args.check or args.decode or args.retune):
+    if not (args.design or args.check or args.decode or args.retune or args.write_rom or args.vectors):
         parser.error("nothing to do")
+    if args.write_rom:
+        write_rom(args.write_rom)
+    if args.vectors:
+        write_vectors(args.vectors)
     if args.design:
         print_design()
     report = Report()

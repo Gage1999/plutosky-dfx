@@ -10,6 +10,8 @@ RM_COMMON := rm_common/rm_ctrl.v $(AXIL)
 NULL_V1 := null_v1/null_v1.v $(RM_COMMON)
 SPECTRUM_V1 := spectrum_v1/spectrum_v1.v spectrum_v1/spectrum_v1_rom.v common/sdp_ram.v $(RM_COMMON)
 SPECTRUM_MODEL := spectrum_v1/tb/spectrum_model.py
+FM_V1 := fm_v1/fm_v1.v fm_v1/fm_v1_rom.v common/sdp_ram.v $(RM_COMMON)
+FM_MODEL := fm_v1/tb/fm_model.py
 SHELL_RTL := shell/shell_top.v shell/shell_ctrl.v shell/rm_decoupler.v shell/ingress_gate.v shell/egress_gate.v
 LINT := verilator --lint-only -Wall -Wno-DECLFILENAME
 
@@ -27,13 +29,15 @@ XPM := $(XILINX_VIVADO)/data/ip/xpm
 XPM_SOURCES := $(XPM)/xpm_cdc/hdl/xpm_cdc.sv $(XPM)/xpm_memory/hdl/xpm_memory.sv \
 	$(XPM)/xpm_fifo/hdl/xpm_fifo.sv $(XILINX_VIVADO)/data/verilog/src/glbl.v
 
-.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc sim-capture_counters
+.PHONY: sim lint sim-null_v1 sim-spectrum_v1 sim-fm_v1 sim-shell sim-spectrum_static sim-ingress_cdc \
+	sim-capture_counters
 
-sim: lint sim-null_v1 sim-spectrum_v1 sim-shell sim-spectrum_static sim-ingress_cdc sim-capture_counters
+sim: lint sim-null_v1 sim-spectrum_v1 sim-fm_v1 sim-shell sim-spectrum_static sim-ingress_cdc sim-capture_counters
 
 lint:
 	$(LINT) --top-module null_v1 $(NULL_V1)
 	$(LINT) --top-module spectrum_v1 $(SPECTRUM_V1)
+	$(LINT) --top-module fm_v1 $(FM_V1)
 	$(LINT) --top-module shell_ctrl shell/shell_ctrl.v $(AXIL)
 	$(LINT) --top-module rm_decoupler shell/rm_decoupler.v $(AXIL)
 	$(LINT) --top-module ingress_gate shell/ingress_gate.v
@@ -60,6 +64,17 @@ sim-spectrum_v1:
 	cd $(SIM_BUILD)/spectrum_v1 && vvp -n ../spectrum_v1_tb.vvp | tee ../spectrum_v1_tb.log
 	grep -qx PASS $(SIM_BUILD)/spectrum_v1_tb.log
 	$(SPECTRUM_MODEL) --check-run $(SIM_BUILD)/spectrum_v1
+
+# the model checks itself against floating point, the committed ROM against the model, and supplies the
+# vectors and case script the test bench compares word for word
+sim-fm_v1:
+	mkdir -p $(SIM_BUILD)/fm_v1
+	$(FM_MODEL) --check --write-rom $(SIM_BUILD)/fm_v1/rom.v --vectors $(SIM_BUILD)/fm_v1
+	cmp $(SIM_BUILD)/fm_v1/rom.v fm_v1/fm_v1_rom.v
+	iverilog -g2012 -Wall -I $(SIM_BUILD)/fm_v1 -o $(SIM_BUILD)/fm_v1_tb.vvp \
+		fm_v1/tb/fm_v1_tb.sv common/tb/axil_master_bfm.sv $(FM_V1)
+	cd $(SIM_BUILD)/fm_v1 && vvp -n ../fm_v1_tb.vvp | tee ../fm_v1_tb.log
+	grep -qx PASS $(SIM_BUILD)/fm_v1_tb.log
 
 sim-shell:
 	mkdir -p $(SIM_BUILD)
