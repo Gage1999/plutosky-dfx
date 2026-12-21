@@ -23,7 +23,9 @@ sources and hash-checked vendor binaries.
 | Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; `make phase2-test` passes; the laptop run of the exit criterion remains |
 | First DFX UI: `spectrum-v1` as a module, waterfall | done: 100 of 100 switches between `null-v1` and `spectrum-v1` with no kernel fault or DMA hang (`make phase3-test`) |
 | Always-on spectrum in the static design | done: on the page whatever decoder is loaded, with average and peak per bin and about half of the signal used at 30.72 MSPS, all of each row's FFTs at 14 MSPS and below.  Any number of FFTs per row, so rows keep the row time chosen |
-| Streamed IQ recorder, FM decoder | planned |
+| Streamed IQ recorder | done: raw IQ of the whole band, at every rate to 61.44 MSPS, saved by the browser as it arrives; one hour at 4 MSPS with every sample checked and none lost (`make recorder-long-run`) |
+| FM decoder `fm-v1` | done: broadcast FM plays in the page with meters and presets; one hour with no audio underrun (`make long-run`).  8 hour runs of the decoder and the recorder remain |
+| Hardening: power-cycle, invalid-artifact and interrupted-client tests | not started; failed module switches already roll back on the board (`make failed-switch-test`) |
 
 The full plan and exit criteria are in `docs/project-definition.md`.
 
@@ -37,13 +39,14 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 |---|---|
 | `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
 | `hw/dfx/` | DFX build: partition floorplan, module synthesis, static and module implementation scripts |
-| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
+| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, `fm-v1`, the capture counters, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
 | `sw/linux/` | kernel configuration |
 | `sw/devicetree/` | device tree source and its pristine vendor decompilation |
-| `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum and module control |
+| `sw/rootfs/` | Buildroot configuration of the root filesystem |
+| `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum, recorder and module control |
 | `sw/ui/` | the browser UI the service serves |
 | `tools/` | fetch, boot packaging, manifest, SD backup and flash, the board test scripts and the capture probe |
-| `third_party/` | ADI HDL, ADI Linux, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
+| `third_party/` | ADI HDL, ADI Linux, ADI Buildroot, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
 | `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
 
 ## Building
@@ -72,6 +75,8 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 - `docs/static-shell.md`: static shell registers, stream gates and decoupler
 - `docs/spectrum-v1.md`: spectrum module registers, arithmetic, payload scale and size
 - `docs/static-spectrum.md`: the always-on spectrum in the static design
+- `docs/fm-v1.md`: FM decoder registers, arithmetic, audio frames and browser playback
+- `docs/recorder.md`: the streamed IQ recorder: buffer, capture counters, file format
 - `docs/api.md`: the HTTP and WebSocket API of the device service
 - `docs/device-service.md`: the device service's structure and hardware layer
 - `docs/ui.md`: the browser UI

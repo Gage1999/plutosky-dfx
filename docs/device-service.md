@@ -7,11 +7,12 @@ The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
 
 ## Status
 
-Phase 2, step 8: the service runs on the build host with a fake hardware
-layer and on the board with the real one, where the root filesystem starts
-it at boot on port 80.  It serves status, profiles and
-the UI bundle (`ui.md`), sets the radio, loads modules into the partition,
-starts and stops the loaded module's stream, and sends its frames and JSON
+API 1.6, release `8dddcbd`: the service runs on the build host with a fake
+hardware layer and on the board with the real one, where the root filesystem
+starts it at boot on port 80.  It serves status, profiles and the UI bundle
+(`ui.md`), sets the radio, loads modules into the partition, starts and
+stops the loaded module's stream, runs the static spectrum, records raw IQ
+as a download, runs the service side of `fm-v1`, and sends frames and JSON
 events over the WebSocket.
 
 ## Layers

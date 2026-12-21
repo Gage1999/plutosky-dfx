@@ -78,22 +78,23 @@ bandwidth to 20 MHz.  Measured on this board with `make radio-limits`
 | Temperature at 61.44 MSPS | AD9363 about 31 C, Zynq about 56 C, flat after 15 minutes |
 
 Not yet measured: sensitivity, image rejection and spurs across the wide
-band, which need a tone from TX through an attenuator.
+band, which need a tone from TX to RX through a cable; see "Planned" in
+`verification.md`.
 
 ### TX state at boot
 
-Version 1 is receive only, but the TX chain is not off.  State after a cold
-boot with the current device tree:
+Version 1 is receive only, but the TX chain is not off when the kernel comes
+up.  State after a cold boot, and once the device service has started:
 
 | Item | State | Set by |
 |---|---|---|
 | ENSM | `fdd`, so the TX chain stays powered | `adi,frequency-division-duplex-mode-enable` |
-| TX LO | 2400 MHz, powered | driver default; nothing powers it down yet |
+| TX LO | 2400 MHz, powered by the driver default, then powered down | the device service at start (`sw/service/hw_board_radio.c`), which refuses to start if it does not read back as down |
 | TX attenuation | 89.75 dB on both outputs, the driver maximum | `adi,tx-attenuation-mdB` |
 | TX1 DDS | silent | `adi,axi-dds-default-scale = <0x00>` |
 
-The LO leaks at that attenuation; output power has not been measured.
-Powering the LO down at boot is open under RAD-05.  See `bring-up-log.md`,
+Until the service starts, the LO leaks at that attenuation; output power has
+not been measured.  RAD-05 is met by the service.  See `bring-up-log.md`,
 2026-10-04.
 
 ### TX power amplifier variant
@@ -488,4 +489,5 @@ ARM debug port, which cannot accept a bitstream.
 - No device tree is generated from this project's XSA.  The hand-edited vendor
   tree works; a generated one would carry node coverage and interrupt numbering
   by construction.
-- TX LO stays powered after boot; see "TX state at boot".
+- TX LO is powered from kernel start until the device service powers it down;
+  see "TX state at boot".

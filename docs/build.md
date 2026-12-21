@@ -163,6 +163,19 @@ build therefore left both unset, like the original.
 builds are identical: a forced relink reproduced `uImage-plutosky` SHA-256
 `71d150ec...` exactly.
 
+### Second build host
+
+`make bitstream` at commit `8dddcbd` on a second build host (2026-12-10),
+against the release built from the same commit on the first:
+
+| Artifact | Result |
+|---|---|
+| `null-v1` partial bitstream | Byte identical to the copy on the board, SHA-256 `abb72eb0...` |
+| Static design | Same timing (WNS +0.407 ns, WHS +0.016 ns) and 16943 LUTs; the bitstreams themselves were not compared |
+
+`fm-v1`, `spectrum-v1`, the kernel and the root filesystem have not been
+built on the second host.
+
 ### Kernel toolchain: Linaro GCC 7.3 -> Arm GCC 13.3
 
 The results above were measured with Linaro GCC 7.3.  That compiler lacks

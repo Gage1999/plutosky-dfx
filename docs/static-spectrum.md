@@ -3,12 +3,13 @@
 The spectrum as part of the static design: always running, beside whatever
 module the partition holds.
 
-Status: with `spectrum_v1` 1.1.0 (average and peak, two data memories, one
-butterfly per cycle): simulated (`make sim`), implemented with timing met,
-and on the board since 2026-11-20, static build `f2c0d908`.  `spectrum_v1`
-1.0.0 was on the board from 2026-11-16, static build `39920693`.  The service
-proves it at start and streams its rows beside the loaded module's frames;
-the API, version 1.3, is in `api.md`.  Since step A6 (2026-11-26) the UI
+Status: with `spectrum_v1` 1.2.0 (average and peak, two data memories, one
+butterfly per cycle, any count of FFTs per row): simulated (`make sim`),
+implemented with timing met, and on the board since 2026-11-30, now in
+static build `8dddcbd5`.  Before it, 1.1.0 was on the board from 2026-11-20
+(static build `f2c0d908`) and 1.0.0 from 2026-11-16 (`39920693`).  The
+service proves it at start and streams its rows beside the loaded module's
+frames; the API is in `api.md`.  Since step A6 (2026-11-26) the UI
 shows it at all times, with its settings (`ui.md`, "Spectrum view"), and
 no longer offers the module `spectrum-v1` as a mode.
 
