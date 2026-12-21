@@ -99,19 +99,39 @@ async function run(base) {
   const cell = (card, label) =>
     page.locator(`.card.${card} tr`, { has: page.getByRole('rowheader', { name: label, exact: true }) }).locator('td');
   const cellNumber = async (card, label) => Number((await cell(card, label).innerText()).replace(/,/g, ''));
+  /* Reads the status until the test passes or the time runs out; returns the last status read */
+  const statusWhen = async (test, timeoutMs = 8000) => {
+    const ends = Date.now() + timeoutMs;
+    let latest = await getStatus();
+    while (!test(latest) && Date.now() < ends) {
+      await sleep(200);
+      latest = await getStatus();
+    }
+    return latest;
+  };
+  // where a frequency is on the spectrum line: its plot area has margins of 46 and 10 pixels
+  const plotPoint = async (hz) => {
+    const { radio } = await getStatus();
+    const box = await page.locator('canvas.spectrum-line').boundingBox();
+    return { x: box.x + 46 + ((hz - radio.center_frequency_hz) / radio.sample_rate_sps + 0.5) * (box.width - 56), y: box.y + 100 };
+  };
   const frequency = page.locator('#field-center-frequency');
   const radioResult = page.locator('.card.radio .result');
   const radioApply = page.locator('.card.radio button.primary');
   const streamButton = page.locator('.card.stream .actions button.primary').first();
   const period = page.locator('#field-frame-period');
-  const parameterApply = page.locator('.card.stream form button.primary');
-  const parameterResult = page.locator('.card.stream form .result');
+  const parameterApply = page.locator('.card.settings form button.primary');
+  const parameterResult = page.locator('.card.settings form .result');
 
   const before = await getStatus();
   await page.goto(`${base}/`);
   try {
     await page.locator('header .badge.ok', { hasText: 'Live' }).waitFor();
     check('the page loads and its live link opens (UI-01)', true);
+    // the stream, counters and system cards are in the diagnostics section, closed until opened
+    if (!(await page.locator('details.diagnostics').evaluate((section) => section.open))) {
+      await page.locator('details.diagnostics > summary').click();
+    }
   } catch {
     check('the page loads and its live link opens (UI-01)', false, 'no Live badge');
     await browser.close();
@@ -188,6 +208,27 @@ async function run(base) {
   await page.locator('.card.radio button', { hasText: 'Revert' }).click();
   check('Revert brings back the device value', (await frequency.inputValue()) === mega(status.radio.center_frequency_hz));
 
+  // with no station to tune, a click on the spectrum centers the radio on a round frequency near the pointer
+  if (before.module?.profile !== 'fm-v1') {
+    const pointerHz = (await getStatus()).radio.center_frequency_hz + 5.02e6;
+    const point = await plotPoint(pointerHz);
+    await page.mouse.move(point.x, point.y);
+    const offer = page.locator('#spectrum-pointer', { hasText: 'Click to center the radio on' });
+    await offer.waitFor();
+    const offeredHz = Math.round(Number((await offer.innerText()).match(/center the radio on ([\d.]+) MHz/)[1]) * 1e6);
+    await page.mouse.click(point.x, point.y);
+    await page.mouse.move(0, 0);
+    status = await statusWhen((latest) => latest.radio.center_frequency_hz === offeredHz);
+    check('a click on the spectrum centers the radio on the round frequency it offers, near the pointer',
+      status.radio.center_frequency_hz === offeredHz && Math.abs(offeredHz - pointerHz) <= status.radio.sample_rate_sps / 256,
+      `offered ${offeredHz}, radio at ${status.radio.center_frequency_hz}`);
+    const nextMhz = (Math.floor(offeredHz / 1e6 + 1e-6) + 1) * 1e6;
+    await page.locator('.card.radio .field.prominent button.step', { hasText: '+' }).click();
+    status = await statusWhen((latest) => latest.radio.center_frequency_hz === nextMhz);
+    check('+ beside the center steps it up to the next whole MHz and sends it', status.radio.center_frequency_hz === nextMhz,
+      `radio at ${status.radio.center_frequency_hz}`);
+  }
+
   await frequency.fill(mega(originalHz));
   await radioApply.click();
   await radioResult.filter({ hasText: 'Applied' }).waitFor();
@@ -226,7 +267,7 @@ async function run(base) {
 
     await period.fill('0');
     await parameterApply.click();
-    const parameterError = page.locator('.card.stream .field.invalid .field-error');
+    const parameterError = page.locator('.card.settings .field.invalid .field-error');
     await parameterError.waitFor();
     check('an out-of-range parameter shows the service error at its field', (await parameterError.innerText()).includes('frame_period_us'));
     check('and the parameter is not changed', (await getStatus()).module.parameters.frame_period_us === fastPeriod);
@@ -278,16 +319,6 @@ async function run(base) {
   }, [rows, columns ?? null], { timeout: 15000 });
   const putSpectrum = async (parameters) =>
     (await fetch(`${base}/api/v1/spectrum`, { method: 'PUT', body: JSON.stringify({ parameters }) })).json();
-  /* Reads the status until the test passes or the time runs out; returns the last status read */
-  const statusWhen = async (test, timeoutMs = 8000) => {
-    const ends = Date.now() + timeoutMs;
-    let latest = await getStatus();
-    while (!test(latest) && Date.now() < ends) {
-      await sleep(200);
-      latest = await getStatus();
-    }
-    return latest;
-  };
   // the page's text for a frequency, as src/format.ts writes it
   const hzText = (hz) => (hz >= 1e6 ? `${mega(hz)} MHz` : hz >= 1e3 ? `${(hz / 1e3).toFixed(3).replace(/\.?0+$/, '')} kHz` : `${hz} Hz`);
   const staticDefaults = { fft_log2: 10, avg_auto: true, row_period_us: 100000 };
@@ -364,6 +395,12 @@ async function run(base) {
     check('averaging fixed through the API is shown as fixed', (await averaging.innerText()).startsWith('16 FFTs per row'),
       await averaging.innerText());
     await rowsAtLeast(30, 1024);
+    const fit = await page.evaluate(() => {
+      const canvas = document.querySelector('canvas.waterfall');
+      return [canvas.height, Math.round(canvas.clientHeight)];
+    });
+    check('the waterfall has one row per pixel of its height, taller than 256 in a 1000 pixel window', fit[0] === fit[1] && fit[0] > 256,
+      `rows ${fit[0]}, height ${fit[1]}`);
     const size = 1024;
     const summary = await spectrumReadout.innerText();
     if (mock) {
@@ -556,7 +593,7 @@ async function run(base) {
     let fmEpoch = status.dfx.stream_epoch;
     check('the decoder card loads fm-v1 at the station typed, and the FM card appears',
       status.module?.parameters.station_hz === 99900000 && (await fmCard.isVisible()), JSON.stringify(status.module?.parameters));
-    check('the stream card shows the station in MHz', (await page.locator('#field-station').inputValue()) === '99.9',
+    check('the decoder settings card shows the station in MHz', (await page.locator('#field-station').inputValue()) === '99.9',
       await page.locator('#field-station').inputValue());
 
     await page.locator('#fm-play').click();
@@ -635,6 +672,26 @@ async function run(base) {
     await setFrameSamples(1920);
     status = await statusWhen((latest) => latest.module?.parameters.frame_samples === 1920 && latest.dfx.state === 'ACTIVE');
     fmEpoch = status.dfx.stream_epoch;
+
+    const tunedMark = page.locator('.tuned-marker');
+    check('the spectrum marks the station', (await tunedMark.innerText()) === '99.9 MHz', await tunedMark.innerText());
+    const point = await plotPoint(100230000);
+    await page.mouse.move(point.x, point.y);
+    await page.locator('#spectrum-pointer', { hasText: 'Click to tune 100.2 MHz' }).waitFor();
+    await page.mouse.click(point.x, point.y);
+    await page.mouse.move(0, 0);
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100200000);
+    await tunedMark.filter({ hasText: '100.2 MHz' }).waitFor();
+    check('a click on the spectrum tunes the nearest station, and the mark follows', status.module?.parameters.station_hz === 100200000,
+      String(status.module?.parameters.station_hz));
+    await page.locator('.card.fm .field.station button.step', { hasText: '+' }).click();
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100300000);
+    check('+ beside the station steps it 0.1 MHz and tunes', status.module?.parameters.station_hz === 100300000,
+      String(status.module?.parameters.station_hz));
+    await page.locator('#fm-station').fill('99.9');
+    await page.locator('#fm-station').press('Enter');
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
+    check('Enter in the station field tunes', status.module?.parameters.station_hz === 99900000);
 
     await page.locator('.card.fm button', { hasText: 'Save as preset' }).click();
     const preset = page.locator('.card.fm .preset', { hasText: '99.9 MHz' });

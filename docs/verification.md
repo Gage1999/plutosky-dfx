@@ -343,11 +343,13 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | a typed frequency reaches the radio and the form shows the read-back | RAD-01 |
 | an out-of-range frequency shows the service's error at its field and changes nothing | RAD-02 |
 | text that is not a number is refused on the page; Revert restores the value | |
+| with `fm-v1` not loaded: a click on the spectrum centers the radio on the round frequency the pointer line offers, near the pointer; + beside the center steps it to the next whole MHz and sends it | |
 | Start stream gives `ACTIVE`; frames arrive and every test pattern is right | SVC-04 |
 | a typed module parameter is applied, the epoch goes up, the frame rate follows | |
 | an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
 | mock only: a failed switch shows a message with the stage, the reason and the restored module; the stream runs again; the message goes after the next successful switch | UI-06 |
 | the spectrum card shows the static spectrum with no spectrum module loaded; the waterfall has one column per bin and gains rows | SPEC-02 |
+| the waterfall has one row per pixel of its height, more than 256 in the test's window of 1000 pixels | |
 | the averaging reads automatic with the count the service chose; the FFT sizes are listed with their bin widths at the radio's sample rate; the row times are listed with the one in use chosen | |
 | an FFT size chosen on the page is applied with the averaging chosen again; the new spectrum epoch starts the waterfall again at the new width; a chosen row time is applied | UI-05 |
 | over 4 s of one spectrum epoch, the share of samples used and the rows per second on the page are within 2 points and 1 row per second of the spectrum counters | |
@@ -361,11 +363,12 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-08 |
 | Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
-| where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the stream card shows it in MHz | UI-08 |
+| where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the decoder settings card shows it in MHz | UI-08 |
 | Play: mock only, the level meter reads the fake's tone at -4.1 dBFS peak and -7.1 dBFS RMS within 0.1 dB, signal -20.0 dBFS, swing 75.0 kHz, offset +250 Hz; on the board, all three meters read.  No underrun, the queue near 100 ms | NBFM-03 |
 | holding the page's thread 400 ms counts one underrun and raises the target to 140 ms; the frames held up do not leave the queue more than 150 ms over its target | NBFM-03 |
 | suspending the page's audio context for 1 s, which stops its clock while frames keep coming: the backlog is dropped and shown, no underrun is counted and the level meter reads on | NBFM-03 |
 | a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
+| the spectrum marks the station; a click on the spectrum tunes the nearest 100 kHz and the mark follows; + beside the station steps it 100 kHz and tunes; Enter in the field tunes | |
 | Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
@@ -387,6 +390,9 @@ board, and `make ui-test URL=<base-url>` against a dev server.
   the first recording meets, and records in 256 KiB blocks
 - The recorder checks set the radio to 4 MSPS, which the link keeps up
   with, so each recording ends where the test says, and put the rate back
+- Run on 2026-12-21 with the tuning checks, service `2ba0039` on the
+  board: all checks passed on the mock, and on the board through the dev
+  server starting from No decoder
 - Run on 2026-12-01, step B4, against the mock and the board (service
   `0946c24`, static `5d97d075`): all checks passed
 - Run on 2026-11-26, step A6, against the mock (three runs) and the board,

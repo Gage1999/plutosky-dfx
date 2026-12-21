@@ -23,7 +23,12 @@ const DB_MIN = -120;
 const DB_MAX = 0;
 const DB_GRID_STEP = 20;
 const LINE_HEIGHT = 240;
+// the waterfall has one row per pixel of its height on the page, within these bounds
 const WATERFALL_ROWS = 256;
+const WATERFALL_ROWS_MIN = 64;
+const WATERFALL_ROWS_MAX = 1200;
+// past this share of the width the tuned station's label is put on the left of its line
+const LABEL_FLIP_FRACTION = 0.85;
 const COLOR_RANGE_DEFAULT = { min: -90, max: -40 };
 // how fast the tracked noise floor follows a new row, and how far it must move before the colors change
 const FLOOR_SMOOTHING = 0.2;
@@ -52,6 +57,7 @@ const RAMP_STOPS: [number, number, number][] = [
 
 interface View {
   panel: HTMLElement;
+  plot: HTMLElement;
   line: HTMLCanvasElement;
   waterfall: HTMLCanvasElement;
   readout: HTMLElement;
@@ -59,6 +65,18 @@ interface View {
 }
 
 type Source = 'average' | 'peak';
+
+/* What a click on the plot does at one frequency: its text for the pointer line, and the action */
+export interface PickAction {
+  text: string;
+  run(): void;
+}
+
+/* What the plot needs from the decoder and the radio: the frequency tuned to, marked, and what a click does */
+export interface SpectrumTuning {
+  tuned(): number | null;
+  pick(hz: number): PickAction | null;
+}
 
 let view: View | null = null;
 /* the newest row in display order, lowest frequency first: its average and its peak */
@@ -81,6 +99,8 @@ let floorEstimate: number | null = null;
 let showColorRange: () => void = () => {};
 let lineStale = true;
 let hoverFraction: number | null = null;
+let tuning: SpectrumTuning | null = null;
+let waterfallRows = WATERFALL_ROWS;
 const ramp = buildRamp();
 
 function buildRamp(): Uint8ClampedArray {
@@ -212,12 +232,30 @@ function drawReadout(): void {
     `Strongest bin: ${levels(strongest)} at ${formatMhz(frequencyOf(strongest))}. ` +
       `${average.length} bins of ${trimmed(binHz / 1e3, 3)} kHz.`,
   );
+  const action = hoverFraction === null ? null : (tuning?.pick(frequencyAt(hoverFraction)!) ?? null);
+  view.plot.classList.toggle('pickable', action !== null);
   if (hoverFraction === null) {
     setText(view.cursor, 'Move the pointer over the plot to read one bin.');
   } else {
     const bin = Math.min(average.length - 1, Math.floor(hoverFraction * average.length));
-    setText(view.cursor, `Pointer: ${levels(bin)} at ${formatMhz(frequencyOf(bin))}.`);
+    setText(view.cursor, `Pointer: ${levels(bin)} at ${formatMhz(frequencyOf(bin))}.${action ? ` ${action.text}.` : ''}`);
   }
+}
+
+/* Gives the waterfall one row per pixel of its height, keeping and repainting the newest rows that still fit */
+function fitWaterfall(): void {
+  if (!view) return;
+  const height = Math.round(view.waterfall.clientHeight);
+  if (height === 0) return;
+  const rows = Math.min(WATERFALL_ROWS_MAX, Math.max(WATERFALL_ROWS_MIN, height));
+  if (rows === waterfallRows) return;
+  waterfallRows = rows;
+  history = history.slice(0, rows);
+  paintedWith = history.map(() => -1);
+  // a new height clears the canvas
+  view.waterfall.height = rows;
+  view.waterfall.dataset.stale = String(history.length);
+  if (history.length > 0) queueRepaint();
 }
 
 /* Paints one row of levels into the waterfall at the given line, with the current color range */
@@ -340,7 +378,7 @@ export function addSpectrumRow(header: FrameHeader, payload: DataView): void {
   const canvas = view.waterfall;
   if (canvas.width !== size) {
     canvas.width = size;
-    canvas.height = WATERFALL_ROWS;
+    canvas.height = waterfallRows;
     rowsDrawn = 0;
     history = [];
     paintedWith = [];
@@ -351,7 +389,7 @@ export function addSpectrumRow(header: FrameHeader, payload: DataView): void {
   paintRow(context, shown, 0);
   history.unshift({ average: row.slice(), peak: peakRow.slice() });
   paintedWith.unshift(rangeNumber);
-  if (history.length > WATERFALL_ROWS) {
+  if (history.length > waterfallRows) {
     history.pop();
     paintedWith.pop();
   }
@@ -407,15 +445,19 @@ function formatShare(share: number): string {
   return share >= 0.9995 ? '100 %' : `${(share * 100).toFixed(share < 0.1 ? 2 : 1)} %`;
 }
 
-/* Builds the spectrum card and returns it with its redraw function */
-export function spectrumView(): { panel: HTMLElement; update(): void } {
+/* Builds the spectrum card and returns it with its redraw function; a click on the plot tunes as given */
+export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; update(): void } {
+  tuning = given;
   const { panel, content } = card('Spectrum', 'spectrum');
+  const tool = (label: string, control: HTMLElement, className = '') => {
+    const caption = el('label', 'tool-label', label);
+    if (control.id) caption.htmlFor = control.id;
+    return el('div', `tool ${className}`.trim(), caption, control);
+  };
   const settingSelect = (id: string, title: string) => {
     const select = el('select');
     select.id = id;
-    const label = el('label', '', title);
-    label.htmlFor = id;
-    return { select, row: el('div', 'field', label, el('div', 'control', select)) };
+    return { select, row: tool(title, select) };
   };
   const fftSize = settingSelect('spectrum-fft-size', 'FFT size');
   const rowTime = settingSelect('spectrum-row-time', 'Row time');
@@ -426,12 +468,10 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   const settingResult = el('p', 'result');
   const settings = el(
     'div',
-    'spectrum-settings',
+    'toolbar spectrum-settings',
     fftSize.row,
     rowTime.row,
-    el('div', 'field', el('span', '', 'Averaging'), el('div', 'control', averaging)),
-    el('div', 'field', el('span', '', 'Signal used'), el('div', 'control', used)),
-    settingResult,
+    el('div', 'stats', el('span', 'stat', el('span', 'stat-label', 'Averaging '), averaging), el('span', 'stat', el('span', 'stat-label', 'Signal used '), used)),
   );
   const stateLine = el('p', 'summary');
   stateLine.id = 'spectrum-state';
@@ -442,12 +482,15 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   const line = el('canvas', 'spectrum-line');
   const waterfall = el('canvas', 'waterfall');
   waterfall.width = 1024;
-  waterfall.height = WATERFALL_ROWS;
+  waterfall.height = waterfallRows;
   waterfall.dataset.rows = '0';
   waterfall.dataset.stale = '0';
   const marker = el('div', 'spectrum-marker');
   marker.hidden = true;
-  const plot = el('div', 'spectrum-plot', line, waterfall, marker);
+  const tunedLabel = el('span', 'tuned-label');
+  const tunedMarker = el('div', 'tuned-marker', tunedLabel);
+  tunedMarker.hidden = true;
+  const plot = el('div', 'spectrum-plot', line, waterfall, marker, tunedMarker);
   const rangeInput = (id: string) => {
     const input = el('input');
     input.id = id;
@@ -458,18 +501,17 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   };
   const weakest = rangeInput('waterfall-min');
   const strongest = rangeInput('waterfall-max');
-  const weakestLabel = el('label', '', 'Weakest color at');
-  weakestLabel.htmlFor = weakest.id;
-  const strongestLabel = el('label', '', 'strongest at');
-  strongestLabel.htmlFor = strongest.id;
+  weakest.title = 'Level of the weakest color, dBFS';
+  weakest.setAttribute('aria-label', 'Weakest color at, dBFS');
+  strongest.title = 'Level of the strongest color, dBFS';
+  strongest.setAttribute('aria-label', 'Strongest color at, dBFS');
   const scale = el('div', 'waterfall-scale');
   scale.style.background = `linear-gradient(to right, ${RAMP_STOPS.map((stop) => `rgb(${stop.join(',')})`).join(', ')})`;
   const rangeError = el('span', 'field-error');
   const follow = el('input');
   follow.id = 'waterfall-auto';
   follow.type = 'checkbox';
-  const followLabel = el('label', '', 'Follow the noise floor');
-  followLabel.htmlFor = follow.id;
+  const followLabel = el('label', 'check', follow, 'Follow the noise floor');
   const sourceSelect = el('select');
   sourceSelect.id = 'waterfall-source';
   for (const [value, label] of [
@@ -480,14 +522,18 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
     option.value = value!;
     sourceSelect.append(option);
   }
-  const sourceLabel = el('label', '', 'Waterfall shows');
-  sourceLabel.htmlFor = sourceSelect.id;
-  const range = el('div', 'waterfall-range', sourceLabel, sourceSelect, follow, followLabel, weakestLabel, weakest, el('span', 'unit', 'dBFS'), scale, strongestLabel, strongest, el('span', 'unit', 'dBFS'));
+  const range = el(
+    'div',
+    'toolbar waterfall-range',
+    tool('Waterfall shows', sourceSelect),
+    tool('Colors, dBFS', el('div', 'color-range', weakest, scale, strongest), 'colors'),
+    followLabel,
+  );
   const caption = el(
     'p',
     'hint',
     'Line: the thick trace is the average power of the FFTs in a row, the thin one the largest power any of them saw, so a short burst shows in the peak at its full level. ' +
-      `Waterfall: the newest row is at the top, ${WATERFALL_ROWS} rows deep. A level outside the color range takes the color of the nearer end. ` +
+      'Waterfall: the newest row is at the top, one row per pixel of its height. A level outside the color range takes the color of the nearer end. ' +
       'While the range follows the noise floor, the weakest color sits at the middle level of the rows and the span between the two ends is kept.',
   );
   const settingsCaption = el(
@@ -496,8 +542,10 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
     'The service chooses how many FFTs go into each row: enough to keep the spectrum busy for the whole row time, so it uses as much of the signal as it can. ' +
       'The count is a power of two, so a row can take up to twice the time chosen. Each change starts a new spectrum epoch and clears the picture.',
   );
-  content.append(stateLine, settings, settingsCaption, readout, cursor, plot, range, rangeError, caption);
-  view = { panel, line, waterfall, readout, cursor };
+  const readouts = el('div', 'readouts', readout, cursor);
+  const help = el('details', 'help', el('summary', '', 'How to read this view'), settingsCaption, caption);
+  content.append(stateLine, settings, settingResult, plot, readouts, range, rangeError, help);
+  view = { panel, plot, line, waterfall, readout, cursor };
 
   let busy = false;
   let fftOptionsFor = '';
@@ -625,10 +673,14 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
   weakest.addEventListener('input', onRangeEdit);
   strongest.addEventListener('input', onRangeEdit);
 
-  plot.addEventListener('pointermove', (event) => {
+  /* The position across the plot area of a pointer at this x, 0 at the left edge and 1 at the right; null outside */
+  const fractionAt = (clientX: number): number | null => {
     const bounds = line.getBoundingClientRect();
-    const fraction = (event.clientX - bounds.left - MARGIN.left) / (bounds.width - MARGIN.left - MARGIN.right);
-    hoverFraction = fraction >= 0 && fraction < 1 ? fraction : null;
+    const fraction = (clientX - bounds.left - MARGIN.left) / (bounds.width - MARGIN.left - MARGIN.right);
+    return fraction >= 0 && fraction < 1 ? fraction : null;
+  };
+  plot.addEventListener('pointermove', (event) => {
+    hoverFraction = fractionAt(event.clientX);
     marker.hidden = hoverFraction === null;
     marker.style.left = `${event.clientX - plot.getBoundingClientRect().left}px`;
     changed();
@@ -638,10 +690,18 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
     marker.hidden = true;
     changed();
   });
-  new ResizeObserver(() => {
+  plot.addEventListener('click', (event) => {
+    const fraction = fractionAt(event.clientX);
+    const hz = fraction === null ? null : frequencyAt(fraction);
+    if (hz !== null) tuning?.pick(hz)?.run();
+  });
+  const resized = new ResizeObserver(() => {
+    fitWaterfall();
     lineStale = true;
     changed();
-  }).observe(plot);
+  });
+  resized.observe(plot);
+  resized.observe(waterfall);
 
   const update = () => {
     const status = state.status;
@@ -653,8 +713,7 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
     if (!status) return;
     const spectrum = status.spectrum;
     const available = spectrum.state !== 'FAILED';
-    settings.hidden = settingsCaption.hidden = plot.hidden = range.hidden = caption.hidden = !available;
-    readout.hidden = cursor.hidden = !available;
+    settings.hidden = plot.hidden = range.hidden = readouts.hidden = help.hidden = !available;
     if (!available) {
       setText(stateLine, `The spectrum is not available: ${spectrum.error ?? 'no reason given'}.`);
       return;
@@ -701,6 +760,16 @@ export function spectrumView(): { panel: HTMLElement; update(): void } {
       drawLine();
     }
     drawReadout();
+
+    const tunedHz = tuning?.tuned() ?? null;
+    const epoch = state.spectrumEpoch;
+    const at = tunedHz !== null && epoch ? (tunedHz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5 : null;
+    tunedMarker.hidden = at === null || at < 0 || at > 1;
+    if (at !== null && tunedHz !== null && !tunedMarker.hidden) {
+      tunedMarker.style.left = `${MARGIN.left + at * (line.clientWidth - MARGIN.left - MARGIN.right)}px`;
+      tunedMarker.classList.toggle('flip', at > LABEL_FLIP_FRACTION);
+      setText(tunedLabel, formatMhz(tunedHz));
+    }
   };
   panel.hidden = true;
   return { panel, update };

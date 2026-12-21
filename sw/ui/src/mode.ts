@@ -10,7 +10,7 @@ import { rememberedValue, rememberValue } from './remember';
 import { changed, loadedProfile, state } from './state';
 import type { ParameterSchema, ParameterValues } from './types';
 
-const STAGE_TEXT: Record<string, string> = {
+export const STAGE_TEXT: Record<string, string> = {
   STOP_INGRESS: 'stopping the input',
   DRAIN: 'letting the last frame out',
   QUIESCED: 'stream stopped',
@@ -116,6 +116,7 @@ export function modeView(): { panel: HTMLElement; update(): void } {
     }
     if (!picked && loaded) select.value = loaded.name;
     if (select.value !== requiredFor) buildRequired(select.value);
+    required.hidden = select.value === loaded?.name;
 
     const switching = status.dfx.state === 'SWITCHING';
     if (switching) {
@@ -130,7 +131,9 @@ export function modeView(): { panel: HTMLElement; update(): void } {
       setText(summary, status.module ? 'The loaded module is not a known profile.' : 'No module is loaded.');
     }
     panel.classList.toggle('switching', switching);
-    setText(button, select.value && select.value === loaded?.name ? 'Reload' : 'Switch');
+    const reload = select.value !== '' && select.value === loaded?.name;
+    setText(button, reload ? 'Reload' : 'Switch');
+    button.classList.toggle('quiet', reload);
     button.disabled = busy || switching || !select.value;
     select.disabled = busy || switching;
     for (const { field } of fields) field.control.disabled = busy || switching;

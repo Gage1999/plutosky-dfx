@@ -8,18 +8,20 @@ import { el, setText } from './dom';
 import { formatHz } from './format';
 import { fmFrame, fmReset, fmView } from './fm';
 import { countFrame, resetFrames } from './frames';
-import { modeView } from './mode';
+import { modeView, STAGE_TEXT } from './mode';
 import { radioView } from './radio';
 import { recorderView } from './recorder';
+import { settingsView } from './settings';
 import { connectSocket, FRAME_TYPE_SPECTRUM_ROW, PAYLOAD_FORMAT_AUDIO_S32 } from './socket';
 import { addSpectrumRow, resetSpectrum, spectrumView } from './spectrum';
 import { changed, loadedProfile, setStatus, state, subscribe } from './state';
 import type { Link } from './state';
 import { countersView, systemView } from './status';
 import { streamView } from './stream';
-import type { ServerEvent } from './types';
+import type { DfxState, ServerEvent } from './types';
 
 const POLL_MS = 2000;
+const DIAGNOSTICS_KEY = 'plutosky.diagnostics';
 
 const LINK_TEXT: Record<Link, string> = {
   connecting: 'Connecting',
@@ -27,6 +29,36 @@ const LINK_TEXT: Record<Link, string> = {
   polling: 'Polling: live link closed',
   down: 'No answer from the service',
 };
+
+const DFX_TEXT: Record<DfxState, string> = {
+  IDLE: 'Stopped',
+  ACTIVE: 'Running',
+  SWITCHING: 'Switching',
+  DEGRADED: 'Degraded',
+};
+
+/* The collapsible section for the cards a developer reads; whether it is open is kept in this browser */
+function diagnostics(...panels: HTMLElement[]): HTMLElement {
+  const section = el(
+    'details',
+    'diagnostics',
+    el('summary', '', el('span', 'title', 'Diagnostics'), el('span', 'hint', 'stream, counters, module, firmware and service')),
+    el('div', 'diagnostics-grid', ...panels),
+  );
+  try {
+    section.open = localStorage.getItem(DIAGNOSTICS_KEY) === 'open';
+  } catch {
+    // no storage: the section starts closed
+  }
+  section.addEventListener('toggle', () => {
+    try {
+      localStorage.setItem(DIAGNOSTICS_KEY, section.open ? 'open' : 'closed');
+    } catch {
+      // the choice still applies to this page
+    }
+  });
+  return section;
+}
 
 async function refreshStatus(): Promise<void> {
   try {
@@ -136,16 +168,32 @@ function buildPage(root: HTMLElement): void {
   const spectrumFailure = el('p', 'banner error');
   spectrumFailure.id = 'spectrum-failure';
   spectrumFailure.hidden = true;
-  const header = el('header', '', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
+  const header = el('header', 'appbar', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
   const fm = fmView();
   const mode = modeView();
   const recorder = recorderView();
-  const spectrum = spectrumView();
   const radio = radioView();
+  const spectrum = spectrumView({
+    tuned: () => fm.tuned(),
+    pick: (hz) => (fm.active() ? fm.pick(hz) : radio.pick(hz)),
+  });
+  const settings = settingsView();
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
-  root.append(header, mock, failure, spectrumFailure, el('main', '', fm.panel, spectrum.panel, mode.panel, recorder.panel, radio.panel, stream.panel, counters.panel, system.panel));
+  root.append(
+    header,
+    mock,
+    failure,
+    spectrumFailure,
+    el(
+      'main',
+      'workspace',
+      el('div', 'primary', spectrum.panel),
+      el('aside', 'controls', mode.panel, fm.panel, radio.panel, recorder.panel, settings.panel),
+    ),
+    diagnostics(stream.panel, counters.panel, system.panel),
+  );
 
   subscribe(() => {
     const status = state.status;
@@ -153,11 +201,12 @@ function buildPage(root: HTMLElement): void {
     link.className = `badge ${state.link === 'live' ? 'ok' : state.link === 'connecting' ? '' : 'warn'}`;
     dfx.hidden = module.hidden = tuning.hidden = status === null;
     if (status) {
-      const stage = status.dfx.stage ? `: ${status.dfx.stage}` : '';
-      setText(dfx, `${status.dfx.state}${stage}`);
+      const stage = status.dfx.stage ? `: ${STAGE_TEXT[status.dfx.stage] ?? status.dfx.stage}` : '';
+      setText(dfx, `${DFX_TEXT[status.dfx.state] ?? status.dfx.state}${stage}`);
       dfx.className = `badge state-${status.dfx.state.toLowerCase()}`;
+      dfx.title = `Reconfiguration state ${status.dfx.state}`;
       setText(module, status.module ? (loadedProfile()?.title ?? status.module.profile ?? 'Unknown module') : 'No module');
-      setText(tuning, `${formatHz(status.radio.center_frequency_hz)}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
+      setText(tuning, `Center ${formatHz(status.radio.center_frequency_hz)}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
       mock.hidden = status.service.backend !== 'mock';
       // shown for as long as the failed switch is the latest one; a later success clears it
       const error = status.dfx.last_error;
@@ -178,6 +227,7 @@ function buildPage(root: HTMLElement): void {
     recorder.update();
     spectrum.update();
     radio.update();
+    settings.update();
     stream.update();
     system.update();
     counters.update();

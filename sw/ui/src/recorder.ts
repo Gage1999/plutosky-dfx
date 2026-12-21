@@ -102,13 +102,14 @@ function endText(capture: Capture): { text: string; tone: Tone } {
   }
 }
 
-/* One labelled input laid out like the other forms; returns the row and its error line */
+/* One labelled input laid out like the other forms, its hint shown while it is empty; returns the row and its error line */
 function inputRow(label: string, input: HTMLInputElement, unit: string, hint: string): { row: HTMLElement; error: HTMLElement } {
   input.id = `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  input.placeholder = hint;
   const labelElement = el('label', '', label);
   labelElement.htmlFor = input.id;
   const error = el('span', 'field-error');
-  const row = el('div', 'field', labelElement, el('div', 'control', input, el('span', 'unit', unit)), el('div', 'notes', error, el('span', 'hint', hint)));
+  const row = el('div', 'field', labelElement, el('div', 'control', input, el('span', 'unit', unit)), el('div', 'notes', error));
   return { row, error };
 }
 
@@ -121,12 +122,12 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
   lengthInput.type = 'text';
   lengthInput.inputMode = 'decimal';
   lengthInput.autocomplete = 'off';
-  const length = inputRow('Length', lengthInput, 's', 'blank: until Stop');
+  const length = inputRow('Length', lengthInput, 's', 'until Stop');
   const noteInput = el('input');
   noteInput.type = 'text';
   noteInput.maxLength = DESCRIPTION_MAX;
   noteInput.autocomplete = 'off';
-  const note = inputRow('Note', noteInput, '', 'saved in the metadata');
+  const note = inputRow('Note', noteInput, '', 'optional, saved in the metadata');
   const record = el('button', 'primary', 'Record');
   record.type = 'button';
   const stop = el('button', '', 'Stop');

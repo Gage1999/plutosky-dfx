@@ -7,18 +7,77 @@ Structure, build and test of the single-page UI the device service serves.
 Phase 4, step C6: a status page, the radio form, the static spectrum with
 its settings, the decoder card, the recorder, stream start and stop, the
 loaded module's parameters, and the FM card that plays `fm-v1`'s audio.
+Laid out again 2026-12-21 for use by hand, see "Layout", with tuning by a
+click on the spectrum, step buttons on frequencies and a waterfall as
+tall as the window.
+
+## Layout
+
+| Area | Holds |
+|---|---|
+| App bar, top | link, switch state, loaded decoder, center and rate; stays at the top while the page scrolls |
+| Main column | the spectrum card.  In a window at least 1100 by 780 pixels it stays in view while the controls scroll, and fills the window's height |
+| Control column, right | Decoder, FM radio, Radio, Recorder, Decoder settings, in that order |
+| Diagnostics, bottom | Stream, Counters and System, in a section that starts closed.  Whether it is open is kept in the browser |
+
+Below 1100 pixels wide the control column follows the spectrum.  Below
+600 pixels labels sit above their controls.
+
+- A field's range and default show while it is being edited, over the
+  rows below so nothing moves, and under it once refused
+- The recorder's hints are shown in its empty fields
+- The spectrum's settings are above the plot and the waterfall's below it;
+  the long explanations are under "How to read this view", closed
+- Frequencies are tuned from the spectrum or stepped at their fields, see
+  "Tuning"
+
+## Tuning
+
+A click on the spectrum line or the waterfall tunes:
+
+| Loaded | A click | Snapped to |
+|---|---|---|
+| `fm-v1` | tunes the station, as Tune does | the nearest 100 kHz, within the station's range in the profile |
+| any other module | centers the radio there, as Apply does with only the center | a round step near 1/256 of the sample rate: 1, 2 or 5 times a power of ten, 100 kHz at 30.72 MSPS |
+
+- The pointer line under the plot says what a click will do, such as
+  "Click to tune 101.2 MHz", and the pointer is a crosshair.  Where a click
+  would do nothing neither shows: outside the FM band, while the card's
+  request waits, and for the center while a recording holds the radio.
+  A center picked during a switch is applied when it ends, as `api.md`
+  says for `PUT /api/v1/radio`
+- While `fm-v1` is loaded the station is marked on the plot with a line
+  and its frequency, and the mark follows each tune
+
+The radio's center and the FM station have a step button on each side:
+
+| Field | Step | With Shift |
+|---|---|---|
+| Center frequency | 1 MHz | 10 MHz |
+| Station | 100 kHz | 1 MHz |
+
+- The arrow keys step a focused field too, and so does the wheel, but only
+  while the field has focus: a wheel turned to scroll the page does not
+  retune
+- A step lands on the step's grid: up from 102.4 MHz is 103 MHz
+- The value is sent 500 ms after the last step, so a run of steps sends
+  one request.  A step made while a request waits is sent after its reply
+- Enter in the station field tunes
+- A step on the station while the stream is stopped stays in the field and
+  is not sent, as Tune is off then
 
 ## What the page shows
 
 | Card | Contents | Source |
 |---|---|---|
-| Header | link state, DFX state and stage, loaded module, tuning | WebSocket events |
+| App bar | link state, the DFX state in words (Running, Stopped, Switching with the stage, Degraded), loaded module, center and rate | WebSocket events |
 | FM radio | while `fm-v1` is loaded: Play and Stop, volume, the station with presets, Auto center, the signal, swing and level meters, squelch state, frequency offset, underruns and the audio queued | audio frames (type 1, `AUDIO_S32`) with their readouts, `module.readouts` in status; `PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park` |
 | Spectrum | the static spectrum, whatever module is loaded: its settings, the share of the signal it uses, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
 | Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Recorder | Record and Stop, an optional length and note, the progress of the latest recording, how it ended and what was lost | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
 | Radio | the six receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
-| Stream | start and stop, module parameters, what this page received | `PUT /api/v1/stream`, `PUT /api/v1/mode/parameters`, binary frames |
+| Decoder settings | the loaded module's parameters as a form | `PUT /api/v1/mode/parameters` |
+| Stream | start and stop, what this page received | `PUT /api/v1/stream`, binary frames |
 | Counters | the twelve counters of the status reply (SVC-08), and the eight of the static spectrum | `status` events |
 | System | module, reconfiguration, firmware and service fields (SVC-07) | `hello` and status replies |
 
@@ -98,8 +157,9 @@ module until another entry is chosen.
   required parameters, so the module starts with defaults for the rest.
   Choosing the loaded module reloads it
 - A required parameter, such as `fm-v1`'s station, is a field under the
-  list.  It is filled in with the loaded module's value, or else the last
-  value this browser used for that profile, kept in local storage
+  list while another module than the loaded one is chosen.  It is filled
+  in with the last value this browser used for that profile, kept in local
+  storage.  A reload gives the values in use, and its button is plain
 - The `PARK` stage of an `fm-v1` load reads "moving the center to a quiet
   spot"
 - During a switch the card names the stage in plain words and its controls
@@ -117,8 +177,9 @@ Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
   and the frames still arrive and feed the meters
 - Volume scales the sound after the level meter; it is kept in local
   storage
-- Station: typed in MHz and sent by Tune, a live change with no new
-  epoch.  "Save as preset" keeps the current station in local storage; a
+- Station: typed in MHz and sent by Tune or Enter, a live change with no
+  new epoch.  It can also be stepped or picked on the spectrum, see
+  "Tuning".  "Save as preset" keeps the current station in local storage; a
   preset's button tunes to it, its x removes it.  The station is also
   remembered for the next load
 - Auto center sends `POST /api/v1/mode/park` and says where the center went
@@ -224,7 +285,7 @@ out of it.  Readings repeated during a switch are not used.  It reads
 | Frequency axis | RF frequency in MHz, from the `spectrum_epoch` event: center minus half the sample rate on the left, plus half on the right |
 | Bin order | the payload holds N average values, then N peak values; in each, the two halves are swapped, so the center frequency is in the middle |
 | Line | the newest row: the average as a thick trace in the accent color, the peak as a thin one in the peak color behind it.  With more bins than pixels each pixel column shows its strongest bin |
-| Waterfall | one canvas column per bin, stretched to the plot width; newest row at the top, 256 rows deep |
+| Waterfall | one canvas column per bin, stretched to the plot width; newest row at the top.  One row per pixel of its height: where the card fills the window, as many rows as fit, 64 to 1200; elsewhere 256.  A new height keeps the newest rows that fit and repaints them |
 | Waterfall source | "Waterfall shows": the peak at first, or the average.  The peak shows a short burst at its full level; the average shows how often a signal is there.  A change repaints the rows already shown from the kept values of the other kind and restarts the floor tracking; the canvas attribute `data-source` names the one shown |
 | Waterfall color | dark blue for the weakest level through blue, green, yellow and orange to dark red for the strongest, in eleven evenly spaced steps blended between; the same in the light and dark page themes |
 | Waterfall color range | the levels of the weakest and strongest color, shown in two fields under the waterfall.  At first the range follows the noise floor: the weakest color is at the floor and the strongest 50 dB above it.  A level outside the range takes the color of the nearer end.  The line plot's scale does not change |
@@ -292,8 +353,9 @@ internet.
 | `src/fm.ts`, `src/player.ts` | the FM card and its meters; the audio player |
 | `src/parameters.ts`, `src/remember.ts` | how a parameter is shown and read in a form; the values kept for the next load |
 | `src/field.ts` | one form control that follows a live value until edited |
-| `src/radio.ts`, `src/stream.ts`, `src/status.ts` | the form and status cards |
-| `src/spectrum.ts` | the spectrum card: settings, share used, the line and the waterfall |
+| `src/radio.ts`, `src/settings.ts`, `src/stream.ts`, `src/status.ts` | the radio, decoder settings, stream and status cards |
+| `src/spectrum.ts` | the spectrum card: settings, share used, the line and the waterfall, the station mark and the click that tunes |
+| `src/stepper.ts` | the step buttons, arrow keys and wheel on a frequency field |
 | `src/mode.ts` | the decoder card |
 | `src/recorder.ts` | the recorder card |
 | `src/dom.ts`, `src/format.ts`, `src/style.css` | element helpers, text formatting, styles |

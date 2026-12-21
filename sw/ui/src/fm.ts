@@ -8,7 +8,9 @@ import { Field } from './field';
 import { formatHz, trimmed } from './format';
 import { Player } from './player';
 import { rememberValue } from './remember';
+import type { PickAction } from './spectrum';
 import { changed, loadedProfile, setStatus, state } from './state';
+import { addStepper } from './stepper';
 import type { FrameHeader } from './types';
 
 const PROFILE = 'fm-v1';
@@ -23,6 +25,8 @@ const HISTORY_S = 2;
 const PRESETS_KEY = 'plutosky.fm.presets';
 const VOLUME_KEY = 'plutosky.fm.volume';
 const DEFAULT_VOLUME = 80;
+// stations are on a 100 kHz grid: the steps, and a station picked on the spectrum
+const STATION_STEP_HZ = 100000;
 // meter ranges: the signal in dBFS, the swing in kHz, the level in dBFS
 const SIGNAL_RANGE = [-100, 0] as const;
 const SWING_RANGE_KHZ = [0, 100] as const;
@@ -103,17 +107,30 @@ function savePresets(list: number[]): void {
 
 const dbfs = (ratio: number) => (ratio > 0 ? 20 * Math.log10(ratio) : -Infinity);
 
+/* One meter: its label and reading on a line, the bar under them */
 function meterRow(label: string, id: string, range: readonly [number, number]): { row: HTMLElement; meter: HTMLMeterElement; text: HTMLElement } {
   const meter = el('meter');
   meter.min = range[0];
   meter.max = range[1];
-  const text = el('td', 'value');
+  meter.setAttribute('aria-label', label);
+  const text = el('span', 'value');
   text.id = id;
-  return { row: el('tr', '', el('th', '', label), el('td', 'meter-cell', meter), text), meter, text };
+  return { row: el('div', 'meter-row', el('span', 'meter-label', label), text, meter), meter, text };
 }
 
-/* Builds the FM card and returns it with its redraw function */
-export function fmView(): { panel: HTMLElement; update(): void } {
+export interface FmView {
+  panel: HTMLElement;
+  update(): void;
+  /* true while fm-v1 is loaded */
+  active(): boolean;
+  /* the station the module is tuned to; null when fm-v1 is not loaded */
+  tuned(): number | null;
+  /* what a click on the spectrum at this frequency does: tunes the nearest station; null when it cannot */
+  pick(hz: number): PickAction | null;
+}
+
+/* Builds the FM card and returns it with its redraw function and what the spectrum needs to tune it */
+export function fmView(): FmView {
   const { panel, content } = card('FM radio', 'fm');
   const summary = el('p', 'summary');
   const play = el('button', 'primary', 'Play');
@@ -133,8 +150,20 @@ export function fmView(): { panel: HTMLElement; update(): void } {
   stationInput.inputMode = 'decimal';
   stationInput.autocomplete = 'off';
   const station = new Field('Station', stationInput, 'MHz', () => changed(), 'fm');
+  station.row.classList.add('station');
   const tune = el('button', 'primary', 'Tune');
   tune.type = 'button';
+  station.row.querySelector('.control')!.append(tune);
+  // a disabled Tune ignores the click, so a step while the stream is stopped is not sent
+  addStepper(station, STATION_STEP_HZ / 1e6, () => {
+    if (!station.dirty) return true;
+    if (busy) return false;
+    tune.click();
+    return true;
+  });
+  stationInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') tune.click();
+  });
   const savePreset = el('button', '', 'Save as preset');
   savePreset.type = 'button';
   const presets = el('div', 'presets');
@@ -151,22 +180,24 @@ export function fmView(): { panel: HTMLElement; update(): void } {
   const value = (label: string, id: string) => {
     const cell = el('td', 'value');
     cell.id = id;
-    return { row: el('tr', '', el('th', '', label), el('td'), cell), cell };
+    return { row: el('tr', '', el('th', '', label), cell), cell };
   };
   const squelch = value('Squelch', 'fm-squelch');
   const offset = value('Frequency offset', 'fm-offset');
   const underruns = value('Underruns since Play', 'fm-underruns');
   const queue = value('Audio queued', 'fm-queue');
-  const meters = el('table', 'values meters', el('tbody', '', signal.row, swing.row, level.row, squelch.row, offset.row, underruns.row, queue.row));
+  const meters = el('div', 'meters', signal.row, swing.row, level.row);
+  const readings = el('table', 'values readings', el('tbody', '', squelch.row, offset.row, underruns.row, queue.row));
 
   content.append(
     summary,
-    el('div', 'actions', play, volumeLabel, volume),
+    el('div', 'transport', play, volumeLabel, volume),
     station.row,
-    el('div', 'actions', tune, savePreset, park),
-    presets,
+    el('div', 'preset-bar', presets, savePreset),
     result,
     meters,
+    readings,
+    el('div', 'actions', park),
   );
 
   let busy = false;
@@ -298,7 +329,7 @@ export function fmView(): { panel: HTMLElement; update(): void } {
     setText(
       summary,
       !running
-        ? 'The stream is stopped; start it on the stream card to listen.'
+        ? 'The stream is stopped: start it under Diagnostics, Stream, to listen.'
         : `${player.playing ? 'Playing' : 'Receiving'} ${typeof current === 'number' ? formatHz(current) : 'the station'}` +
           `${player.playing ? '' : '. Press Play to listen'}.`,
     );
@@ -363,5 +394,20 @@ export function fmView(): { panel: HTMLElement; update(): void } {
     );
   };
 
-  return { panel, update };
+  const active = () => loadedProfile()?.name === PROFILE && state.status?.module !== null && state.status?.module !== undefined;
+
+  const tuned = (): number | null => {
+    const current = state.status?.module?.parameters.station_hz;
+    return active() && typeof current === 'number' ? current : null;
+  };
+
+  const pick = (hz: number): PickAction | null => {
+    if (!active() || busy || state.status?.dfx.state !== 'ACTIVE') return null;
+    const target = Math.round(hz / STATION_STEP_HZ) * STATION_STEP_HZ;
+    const schema = loadedProfile()?.parameters.find((parameter) => parameter.name === 'station_hz');
+    if ((schema?.min !== undefined && target < schema.min) || (schema?.max !== undefined && target > schema.max)) return null;
+    return { text: `Click to tune ${formatHz(target)}`, run: () => void tuneTo(target) };
+  };
+
+  return { panel, update, active, tuned, pick };
 }

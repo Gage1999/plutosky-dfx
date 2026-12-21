@@ -140,7 +140,7 @@ async function spectrumLatency(page, base, parameters) {
 /* Closes the squelch from the page's parameter form and times it until the FM card shows muted audio playing */
 async function audioLatency(page) {
   const field = page.locator('#field-squelch-opens-at');
-  const apply = page.locator('.card.stream form button.primary');
+  const apply = page.locator('.card.settings form button.primary');
   const squelch = page.locator('#fm-squelch');
   await field.fill('0');
   // timed in the page: Playwright's click adds 30 to 50 ms of its own before the click lands
@@ -148,7 +148,7 @@ async function audioLatency(page) {
     const reading = { clicked: null, closed: null };
     window.perf.squelchReading = reading;
     const cell = document.querySelector('#fm-squelch');
-    document.querySelector('.card.stream form button.primary').addEventListener(
+    document.querySelector('.card.settings form button.primary').addEventListener(
       'click',
       () => {
         reading.clicked = performance.now();
@@ -205,6 +205,10 @@ async function run(base) {
     page.on('pageerror', (error) => pageErrors.push(String(error)));
     await page.goto(base);
     await page.locator('header .badge.ok', { hasText: 'Live' }).waitFor();
+    // the received-frame counts read below are on the stream card, in the diagnostics section
+    if (!(await page.locator('details.diagnostics').evaluate((section) => section.open))) {
+      await page.locator('details.diagnostics > summary').click();
+    }
     await page.locator('#fm-play').click();
     await page.locator('#fm-underruns', { hasText: /^\d+$/ }).waitFor();
     console.log(`long-run: ${base}, ${minutes} min, fm-v1 at ${station / 1e6} MHz, center ${status.radio.center_frequency_hz} Hz, ` +

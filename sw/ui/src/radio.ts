@@ -7,8 +7,14 @@ import { ApiError, getStatus, putRadio } from './api';
 import { card, el, setText } from './dom';
 import { Field } from './field';
 import { trimmed } from './format';
+import type { PickAction } from './spectrum';
 import { changed, setStatus, state } from './state';
+import { addStepper } from './stepper';
 import type { Radio, RadioRequest, RangeCapability } from './types';
+
+const CENTER_STEP_MHZ = 1;
+// a center picked on the spectrum is rounded to about this fraction of the band, at 1, 2 or 5 times a power of ten
+const PICK_GRID_PER_BAND = 256;
 
 type NumericKey = 'center_frequency_hz' | 'sample_rate_sps' | 'rf_bandwidth_hz' | 'gain_db';
 
@@ -28,6 +34,13 @@ const NUMERIC_SETTINGS: NumericSetting[] = [
   { key: 'gain_db', label: 'Gain', unit: 'dB', scale: 1, decimals: 0 },
 ];
 
+// the API's field names as the form labels them, for the device's warnings
+const FIELD_LABELS: Record<string, string> = {
+  ...Object.fromEntries(NUMERIC_SETTINGS.map((setting) => [setting.key, setting.label])),
+  gain_mode: 'Gain mode',
+  rf_port: 'Antenna port',
+};
+
 function shown(setting: NumericSetting, apiValue: number): string {
   return trimmed(apiValue / setting.scale, setting.decimals);
 }
@@ -42,14 +55,23 @@ function rangeHint(setting: NumericSetting, range: RangeCapability): string {
   return hint;
 }
 
+/* The largest of 1, 2 or 5 times a power of ten that is at most the value */
+function roundStep(value: number): number {
+  const decade = 10 ** Math.floor(Math.log10(value));
+  return [5, 2, 1].map((factor) => factor * decade).find((step) => step <= value) ?? decade;
+}
+
 function fillOptions(select: HTMLSelectElement, values: string[]): void {
   const current = Array.from(select.options, (option) => option.value);
   if (current.length === values.length && current.every((value, index) => value === values[index])) return;
   select.replaceChildren(...values.map((value) => new Option(value, value)));
 }
 
-/* Builds the radio card and returns it with its redraw function */
-export function radioView(): { panel: HTMLElement; update(): void } {
+/*
+ * Builds the radio card and returns it with its redraw function, and what a click on the spectrum does
+ * with no decoder to tune: centers the radio there
+ */
+export function radioView(): { panel: HTMLElement; update(): void; pick(hz: number): PickAction | null } {
   const { panel, content } = card('Radio', 'radio');
   const numericFields = new Map<NumericKey, Field>();
   const form = el('form', 'form');
@@ -83,6 +105,8 @@ export function radioView(): { panel: HTMLElement; update(): void } {
     numericFields.set(setting.key, new Field(setting.label, input, setting.unit, refreshControls));
   }
   const gain = numericFields.get('gain_db')!;
+  const center = numericFields.get('center_frequency_hz')!;
+  center.row.classList.add('prominent');
   const gainMode = new Field('Gain mode', el('select'), '', refreshControls);
   const rfPort = new Field('Antenna port', el('select'), '', refreshControls);
   const fields = () => [...numericFields.values(), gainMode, rfPort];
@@ -106,7 +130,7 @@ export function radioView(): { panel: HTMLElement; update(): void } {
     rfPort.setLive(radio.rf_port);
     warnings.replaceChildren(
       ...radio.warnings.map((warning) =>
-        el('li', '', el('span', 'badge warn', warning.code), ` ${warning.field}: ${warning.message}`),
+        el('li', '', el('span', 'badge warn', warning.code), ` ${FIELD_LABELS[warning.field] ?? warning.field}: ${warning.message}`),
       ),
     );
   };
@@ -165,19 +189,13 @@ export function radioView(): { panel: HTMLElement; update(): void } {
     return notes;
   };
 
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (busy) return;
-    fields().forEach((field) => field.setError(null));
-    setText(result, '');
-    result.className = 'result';
-    const request = collect();
-    if (!request || Object.keys(request).length === 0) return;
+  /* Sends a request and reports it; the fields given go back to the device's values once it is applied */
+  const send = async (request: RadioRequest, sent: Field[]) => {
     busy = true;
     refreshControls();
     try {
       const radio = await putRadio(request);
-      fields().forEach((field) => field.revert());
+      sent.forEach((field) => field.revert());
       const notes = describeDifferences(request, radio);
       setText(result, ['Applied.', ...notes].join(' '));
       result.classList.add(notes.length ? 'note' : 'ok');
@@ -203,7 +221,46 @@ export function radioView(): { panel: HTMLElement; update(): void } {
       busy = false;
       refreshControls();
     }
+  };
+
+  const clearReport = () => {
+    fields().forEach((field) => field.setError(null));
+    setText(result, '');
+    result.className = 'result';
+  };
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (busy) return;
+    clearReport();
+    const request = collect();
+    if (!request || Object.keys(request).length === 0) return;
+    void send(request, fields());
   });
+
+  /* Moves the center alone, leaving any other edit in the form as it is */
+  const centerOn = (hz: number) => {
+    if (busy || state.status === null || holdingCapture() !== null) return;
+    clearReport();
+    void send({ center_frequency_hz: hz }, [center]);
+  };
+
+  addStepper(center, CENTER_STEP_MHZ, () => {
+    const megahertz = Number(center.value);
+    if (!center.dirty || !Number.isFinite(megahertz)) return true;
+    if (busy) return false;
+    centerOn(Math.round(megahertz * 1e6));
+    return true;
+  });
+
+  const pick = (hz: number): PickAction | null => {
+    const status = state.status;
+    if (!status || busy || holdingCapture() !== null) return null;
+    const grid = roundStep(status.radio.sample_rate_sps / PICK_GRID_PER_BAND);
+    const target = Math.round(hz / grid) * grid;
+    // in MHz, as the pointer line and the center field give it
+    return { text: `Click to center the radio on ${trimmed(target / 1e6, 6)} MHz`, run: () => centerOn(target) };
+  };
 
   revert.addEventListener('click', () => {
     fields().forEach((field) => field.revert());
@@ -211,5 +268,5 @@ export function radioView(): { panel: HTMLElement; update(): void } {
     refreshControls();
   });
 
-  return { panel, update };
+  return { panel, update, pick };
 }
