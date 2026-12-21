@@ -171,10 +171,10 @@ against the release built from the same commit on the first:
 | Artifact | Result |
 |---|---|
 | `null-v1` partial bitstream | Byte identical to the copy on the board, SHA-256 `abb72eb0...` |
+| `fm-v1`, `spectrum-v1` partial bitstreams | Byte identical, SHA-256 `152f4bf6...` and `00edac2b...`; built 2026-12-21 with the same `BUILD_ID` |
 | Static bitstream | Configuration data identical.  7 bytes differ, all in the `.bit` header's build date and time.  Same timing (WNS +0.407 ns, WHS +0.016 ns) and 16943 LUTs |
 
-`fm-v1`, `spectrum-v1`, the kernel and the root filesystem have not been
-built on the second host.
+The kernel and the root filesystem have not been built on the second host.
 
 ### Kernel toolchain: Linaro GCC 7.3 -> Arm GCC 13.3
 
