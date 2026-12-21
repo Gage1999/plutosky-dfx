@@ -135,7 +135,7 @@ the player gives each frame; while stopped, when the frame arrives:
 | Squelch | off, open, or closed (muted, or played under it with `monitor`), from the frame's flag bits; "retuning" while `SETTLING` |
 | Frequency offset | `module.readouts.frequency_offset_hz` and the span it averages |
 | Underruns since Play | counted from 1 s after Play (NBFM-03) |
-| Audio queued | the audio ahead of the speaker when the latest frame came, the target, and the play rate's deviation |
+| Audio queued | the audio ahead of the speaker when the latest frame came, the target, the play rate's deviation, and the audio dropped since Play, once any was |
 
 The player (`src/player.ts`, F11) is the only part that touches Web Audio,
 so an AudioWorklet could replace it:
@@ -147,6 +147,7 @@ so an AudioWorklet could replace it:
 | Steering | the page resamples each frame so the queue moves toward its target: within 0.1 %, the whole 0.1 % at 50 ms off target |
 | Resampler | 32-tap windowed sinc (Blackman, cut at 0.9 of Nyquist), 512 phases with the two nearest blended: flat past 15 kHz |
 | Underrun | a frame that comes with less than 5 ms queued: the queue starts again at the target, with a 5 ms fade in |
+| Backlog | a queue more than 150 ms over its target, after the audio clock stalled or frames held up by the network came at once: it is dropped and starts again at the target.  What is playing fades out over 5 ms, 50 ms ahead of the clock, since the browser renders ahead of it.  Not counted as an underrun; the audio dropped is shown |
 | Fades | each frame moves a 5 ms fade to 0 at the end of the queued audio, so a gap starts with a fade, not a click |
 
 The recorder is in `src/recorder.ts`; the API and the file format are in

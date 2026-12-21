@@ -1,6 +1,7 @@
 /*
  * The audio player: plays frames of 48 kHz audio as scheduled buffers, each starting where the one before
- * ends, steers the queued audio toward its target by resampling within 0.1 %, and fades at every gap
+ * ends, steers the queued audio toward its target by resampling within 0.1 %, drops a backlog too long
+ * to steer away, and fades at every gap
  * The page uses only this class, so another player (an AudioWorklet) can replace it
  */
 
@@ -15,7 +16,11 @@ const EASE_EVERY_S = 10;
 // how far the queue may stray from its target before the rate moves the whole 0.1 %
 const STEER_SPAN_S = 0.05;
 const RATE_DEVIATION_MAX = 0.001;
+// must exceed the steps the context's clock moves in: a smaller limit would drop audio in normal play
+const BACKLOG_MAX_S = 0.15;
 const FADE_S = 0.005;
+// must exceed how far the audio is rendered ahead of currentTime: a fade scheduled closer is cut short and clicks
+const DROP_LEAD_S = 0.05;
 // the first frames after Play only fill the queue, so underruns count from this long after it
 const UNDERRUN_GRACE_S = 1;
 
@@ -93,10 +98,11 @@ export class Player {
   private readonly sources = new Set<AudioBufferSourceNode>();
   private readonly resampler = new Resampler();
   private gain = 1;
-  // where the queued audio ends, and where its closing fade begins, in the context's time
+  // where the queued audio begins and ends, and where its closing fade begins, in the context's time
+  private begin = 0;
   private end = 0;
   private closingFrom = 0;
-  // true when the next frame starts a queue: after Play, a reset or an underrun
+  // true when the next frame starts a queue: after Play, a reset, an underrun or a drop
   private fresh = true;
   private startedAt = 0;
   // the audio queued ahead when the latest frame came, before it was added: what the steering holds at the target
@@ -105,6 +111,8 @@ export class Player {
   private lastEaseAt = 0;
   playing = false;
   underruns = 0;
+  /* seconds of audio dropped unheard since Play, because the queue had grown too long */
+  droppedS = 0;
   targetS = START_TARGET_S;
   /* input samples per output sample: above 1 plays fast to shorten the queue */
   ratio = 1;
@@ -121,6 +129,7 @@ export class Player {
     await this.context.resume();
     this.playing = true;
     this.underruns = 0;
+    this.droppedS = 0;
     this.targetS = START_TARGET_S;
     this.startedAt = this.lastUnderrunAt = this.lastEaseAt = this.context.currentTime;
     this.reset();
@@ -146,6 +155,31 @@ export class Player {
     this.end = 0;
     this.fresh = true;
     this.ratio = 1;
+    this.resampler.reset();
+  }
+
+  /*
+   * Drops the queue, for the next frame to start a new one at the target; what is playing fades out first
+   * Assumes at least the target and BACKLOG_MAX_S are queued, so the fade ends before the new queue begins
+   */
+  private drop(gain: AudioParam, now: number): void {
+    let from = this.begin;
+    if (this.begin > now + DROP_LEAD_S) {
+      // not playing yet: an earlier drop's fade may still lie ahead, so nothing before the queue is cancelled
+      gain.cancelScheduledValues(from);
+    } else {
+      from = Math.max(now + DROP_LEAD_S, this.begin + FADE_S);
+      gain.cancelScheduledValues(from);
+      gain.setValueAtTime(1, from);
+      gain.linearRampToValueAtTime(0, from + FADE_S);
+    }
+    for (const source of this.sources) {
+      source.onended = null;
+      source.stop(this.begin === from ? from : from + FADE_S);
+    }
+    this.sources.clear();
+    this.droppedS += this.end - from;
+    this.fresh = true;
     this.resampler.reset();
   }
 
@@ -180,6 +214,8 @@ export class Player {
       this.fresh = true;
       this.resampler.reset();
     }
+    // the clock stalled, or frames held up behind an underrun came at once: steering would take minutes
+    if (!this.fresh && this.end - now - this.targetS > BACKLOG_MAX_S) this.drop(fade.gain, now);
     if (now - this.lastUnderrunAt >= CALM_S && now - this.lastEaseAt >= EASE_EVERY_S && this.targetS > START_TARGET_S) {
       this.targetS = Math.max(START_TARGET_S, this.targetS - EASE_STEP_S);
       this.lastEaseAt = now;
@@ -204,6 +240,7 @@ export class Player {
     const fadeS = Math.min(FADE_S, (end - start) / 2);
     const gain = fade.gain;
     if (this.fresh) {
+      this.begin = start;
       gain.cancelScheduledValues(start);
       gain.setValueAtTime(0, start);
       gain.linearRampToValueAtTime(1, start + fadeS);

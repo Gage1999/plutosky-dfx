@@ -79,6 +79,16 @@ async function run(base) {
   }
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(8000);
+  // the player keeps its context to itself: the clock stall check needs it
+  await page.addInitScript(() => {
+    window.audioContexts = [];
+    window.AudioContext = class extends window.AudioContext {
+      constructor(...args) {
+        super(...args);
+        window.audioContexts.push(this);
+      }
+    };
+  });
   const pageErrors = [];
   page.on('console', (message) => {
     // the browser logs every refused request; the 400s here are the ones this test asks for
@@ -579,6 +589,26 @@ async function run(base) {
     const afterHold = await fmText('fm-queue');
     check('a stall that empties the queue counts one underrun and raises the target by 40 ms',
       (await fmText('fm-underruns')) === '1' && afterHold.includes('target 140 ms'), `${await fmText('fm-underruns')}; ${afterHold}`);
+    // the player drops a queue more than 150 ms over its target
+    const queueBounded = (text) => {
+      const [, ms, target] = /^(\d+) ms, target (\d+) ms/.exec(text) ?? [];
+      return Number(ms) <= Number(target) + 150;
+    };
+    check('the frames held up by the stall do not stay queued', queueBounded(afterHold), afterHold);
+    // a suspended context stops its clock while frames keep coming, as an audio device slow to start does
+    const droppedMs = (text) => Number(/dropped (\d+) ms/.exec(text)?.[1] ?? 0);
+    await page.evaluate(async () => {
+      const context = window.audioContexts.at(-1);
+      await context.suspend();
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await context.resume();
+    });
+    await sleep(1500);
+    const afterStall = await fmText('fm-queue');
+    check('audio queued while the audio clock stands still is dropped and shown, with no underrun counted',
+      queueBounded(afterStall) && droppedMs(afterStall) - droppedMs(afterHold) >= 500 && (await fmText('fm-underruns')) === '1'
+        && (await fmText('fm-level')).startsWith('RMS'),
+      `${afterHold} -> ${afterStall}; underruns ${await fmText('fm-underruns')}; ${await fmText('fm-level')}`);
 
     // a non-live parameter restarts the stream under a new epoch while playing
     await page.evaluate(() => {

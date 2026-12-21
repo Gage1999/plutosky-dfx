@@ -363,7 +363,8 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
 | where `fm-v1` is installed: the FM card is hidden until it is loaded; the decoder card asks for the station and loads it at the station typed; the stream card shows it in MHz | UI-08 |
 | Play: mock only, the level meter reads the fake's tone at -4.1 dBFS peak and -7.1 dBFS RMS within 0.1 dB, signal -20.0 dBFS, swing 75.0 kHz, offset +250 Hz; on the board, all three meters read.  No underrun, the queue near 100 ms | NBFM-03 |
-| holding the page's thread 400 ms counts one underrun and raises the target to 140 ms | NBFM-03 |
+| holding the page's thread 400 ms counts one underrun and raises the target to 140 ms; the frames held up do not leave the queue more than 150 ms over its target | NBFM-03 |
+| suspending the page's audio context for 1 s, which stops its clock while frames keep coming: the backlog is dropped and shown, no underrun is counted and the level meter reads on | NBFM-03 |
 | a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
 | Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |

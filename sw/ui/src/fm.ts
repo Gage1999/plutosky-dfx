@@ -63,7 +63,11 @@ export function fmFrame(header: FrameHeader, payload: DataView): void {
     squelched ||= (word & SAMPLE_SQUELCHED) !== 0;
     settling ||= (word & SAMPLE_SETTLING) !== 0;
   }
-  const at = player.push(samples) ?? performance.now() / 1000;
+  const now = clock();
+  const dropped = player.droppedS;
+  const at = player.push(samples) ?? now;
+  // frames the player dropped are never heard: the meters must not show them
+  if (player.droppedS > dropped) heard = heard.filter((entry) => entry.at <= now);
   heard.push({
     at,
     duration: count / 48000,
@@ -353,7 +357,8 @@ export function fmView(): { panel: HTMLElement; update(): void } {
       queue.cell,
       player.playing
         ? `${Math.round(player.queuedS * 1000)} ms, target ${Math.round(player.targetS * 1000)} ms, ` +
-            `rate ${player.ratio >= 1 ? '+' : ''}${((player.ratio - 1) * 100).toFixed(3)} %`
+            `rate ${player.ratio >= 1 ? '+' : ''}${((player.ratio - 1) * 100).toFixed(3)} %` +
+            `${player.droppedS > 0 ? `, dropped ${Math.round(player.droppedS * 1000)} ms` : ''}`
         : 'not playing',
     );
   };

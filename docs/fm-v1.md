@@ -712,6 +712,13 @@ Browser:
   and sheds 40 ms in 40 s.  People notice about 5 cents.  Dropping or
   repeating a sample instead would jump a 10 kHz tone by 75 degrees, a
   tick
+- Steering sheds only 60 ms a minute, so a backlog is dropped instead: once
+  the queue is more than 150 ms over its target, the page fades out what is
+  playing and starts again at the target, with about 45 ms of silence at the
+  100 ms target.  It happens when the audio device stalls after Play while
+  frames keep coming, or when frames held up by the network arrive at once.
+  The audio dropped since Play is shown beside the queue; it is not an
+  underrun.  Added 2026-12-21
 - The page does its own interpolation, 32 taps, about 1.5 million
   multiplies a second, not the browser's playback rate: Chrome's
   interpolates linearly, which can dull 15 kHz by up to 5 dB
