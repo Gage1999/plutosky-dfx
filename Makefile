@@ -117,7 +117,8 @@ KERNEL_STAMP := KBUILD_BUILD_TIMESTAMP="$(shell date -u -d @$(SOURCE_DATE_EPOCH)
 	KBUILD_BUILD_USER=plutosky KBUILD_BUILD_HOST=build KBUILD_BUILD_VERSION=1
 # vmlinux debug info feeds the build-ID note copied into zImage, so the checkout
 # path must be mapped out of it too or the image differs per checkout
-KERNEL_PREFIX_MAP := -ffile-prefix-map=$(REPO_ROOT)/=
+# build/ may be a link: the compiler sees its real path, which the first map does not match
+KERNEL_PREFIX_MAP := -ffile-prefix-map=$(REPO_ROOT)/= -ffile-prefix-map=$(shell readlink -m $(BUILD))/=build/
 KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$(CROSS_COMPILE) \
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 

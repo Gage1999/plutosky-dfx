@@ -174,7 +174,11 @@ against the release built from the same commit on the first:
 | `fm-v1`, `spectrum-v1` partial bitstreams | Byte identical, SHA-256 `152f4bf6...` and `00edac2b...`; built 2026-12-21 with the same `BUILD_ID` |
 | Static bitstream | Configuration data identical.  7 bytes differ, all in the `.bit` header's build date and time.  Same timing (WNS +0.407 ns, WHS +0.016 ns) and 16943 LUTs |
 
-The kernel and the root filesystem have not been built on the second host.
+The kernel, built there on 2026-12-21, is byte identical to the one on the
+card, SHA-256 `f453ce25...`.  `build` is a link to another disk on that host, so
+the compiler sees a path outside the checkout; `make kernel` maps that path
+too.  Without it, 0 checkout paths are left but the embedded source names are
+shorter and the image differs.
 
 ### Kernel toolchain: Linaro GCC 7.3 -> Arm GCC 13.3
 
@@ -190,7 +194,8 @@ The kernel now builds with Arm GNU Toolchain 13.3.rel1, which supports the
 flag.  `make kernel` also passes `-ffile-prefix-map=<repo>/=` through
 `KCFLAGS` and `KAFLAGS`: without it the absolute paths in `vmlinux` debug info
 change the 20-byte ELF build-ID note, which is copied into `zImage`, so two
-checkouts differed in exactly those bytes.
+checkouts differed in exactly those bytes.  A second map covers the real
+location of `build/` when it is a link.
 
 Checked on 2026-10-09 with a clean `make fetch kernel`:
 
