@@ -1,11 +1,11 @@
 /*
  * The spectrum card: the static spectrum's settings, how much of the signal it uses, its newest row as two
  * lines, average and peak, and a waterfall of the rows before it, on a frequency axis from the spectrum epoch
- * The waterfall shows the average or the peak; that choice and its color range, which follows the noise
- * floor or is set on the page, are kept in the browser
+ * The waterfall shows the average or the peak; that choice and the span of its color range, which is fitted to
+ * the noise floor or typed on the page, are kept in the browser
  */
 import { ApiError, putSpectrum } from './api';
-import { card, el, setText } from './dom';
+import { card, el, setReading, setText } from './dom';
 import { formatHz, trimmed } from './format';
 import { changed, state } from './state';
 import type { FrameHeader, SpectrumStatus } from './types';
@@ -29,10 +29,20 @@ const WATERFALL_ROWS_MIN = 64;
 const WATERFALL_ROWS_MAX = 1200;
 // past this share of the width the tuned station's label is put on the left of its line
 const LABEL_FLIP_FRACTION = 0.85;
+const TUNED_LABEL_WIDTH = 72;
+// channels from one label to the next, the first that leaves room between labels; 5 and 10 are 1 and 2 MHz in the FM band
+const CHANNELS_PER_LABEL = [1, 5, 10, 25];
+const CHANNEL_MARK_HEIGHT = 4;
+const NO_READING = '-';
+// a channel is labelled once its average is this far over the noise floor, and until it falls below the second level
+const STATION_SHOWN_DB = 12;
+const STATION_HIDDEN_DB = 8;
+// the part of a channel its level is taken from, leaving out the neighbors' edges
+const STATION_CORE_HZ = 75000;
+const STATION_SMOOTHING_MS = 1500;
+const STATION_LABELS_MS = 1000;
+const LABEL_GAP = 8;
 const COLOR_RANGE_DEFAULT = { min: -90, max: -40 };
-// how fast the tracked noise floor follows a new row, and how far it must move before the colors change
-const FLOOR_SMOOTHING = 0.2;
-const FLOOR_HYSTERESIS_DB = 1.5;
 const COLOR_RANGE_SPAN_MIN = 1;
 // time spent per animation frame on repainting kept rows after the color range changed
 const REPAINT_BUDGET_MS = 6;
@@ -60,11 +70,27 @@ interface View {
   plot: HTMLElement;
   line: HTMLCanvasElement;
   waterfall: HTMLCanvasElement;
-  readout: HTMLElement;
-  cursor: HTMLElement;
+  strongest: Readout;
+  pointer: Readout;
+}
+
+/* One reading above the plot: its label, the frequency in large type and the level under it */
+interface Readout {
+  block: HTMLElement;
+  label: HTMLElement;
+  frequency: HTMLElement;
+  level: HTMLElement;
 }
 
 type Source = 'average' | 'peak';
+
+/* A band and the channels in it: the first one's frequency and the spacing between them */
+export interface FrequencyBand {
+  lowHz: number;
+  highHz: number;
+  firstChannelHz: number;
+  channelStepHz: number;
+}
 
 /* What a click on the plot does at one frequency: its text for the pointer line, and the action */
 export interface PickAction {
@@ -72,8 +98,12 @@ export interface PickAction {
   run(): void;
 }
 
-/* What the plot needs from the decoder and the radio: the frequency tuned to, marked, and what a click does */
+/*
+ * What the plot needs from the decoder and the radio: the band to show with its channel grid, null for all that is received,
+ * the frequency tuned to, marked, and what a click does
+ */
 export interface SpectrumTuning {
+  band(): FrequencyBand | null;
   tuned(): number | null;
   pick(hz: number): PickAction | null;
 }
@@ -82,6 +112,14 @@ let view: View | null = null;
 /* the newest row in display order, lowest frequency first: its average and its peak */
 let row: Float32Array | null = null;
 let peakRow: Float32Array | null = null;
+/* the bins the waterfall was last laid out for, end exclusive */
+let laidOut = { first: 0, end: 0 };
+/* the smoothed level over the floor and peak of each channel in the band, by channel number */
+let channels: { overFloor: number; peak: number }[] = [];
+let channelsAtMs = 0;
+/* the received stations labelled on the plot, strongest first, renewed at most once a second */
+let stations: { hz: number; peak: number }[] = [];
+let stationsAtMs = 0;
 let rowsDrawn = 0;
 /* what the waterfall shows; the line always shows both */
 let source: Source = 'peak';
@@ -92,10 +130,9 @@ let paintedWith: number[] = [];
 let rangeNumber = 0;
 let repaintQueued = false;
 let colorRange = { ...COLOR_RANGE_DEFAULT };
-/* true while the weakest color follows the noise floor, with the span between the two ends kept */
-let followFloor = true;
+/* true until the next row, which moves the weakest color to the noise floor and keeps the span between the ends */
+let fitPending = true;
 let rangeSpan = COLOR_RANGE_DEFAULT.max - COLOR_RANGE_DEFAULT.min;
-let floorEstimate: number | null = null;
 let showColorRange: () => void = () => {};
 let lineStale = true;
 let hoverFraction: number | null = null;
@@ -118,10 +155,31 @@ function buildRamp(): Uint8ClampedArray {
   return colors;
 }
 
+/* The bins of a row that are shown, end exclusive: those in the decoder's band, or all when none of it is received */
+function shownBins(size: number): { first: number; end: number } {
+  const epoch = state.spectrumEpoch;
+  const band = tuning?.band() ?? null;
+  if (!epoch || !band) return { first: 0, end: size };
+  const binOf = (hz: number) => ((hz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5) * size;
+  const first = Math.max(0, Math.floor(binOf(band.lowHz)));
+  const end = Math.min(size, Math.ceil(binOf(band.highHz)));
+  return end - first >= 2 ? { first, end } : { first: 0, end: size };
+}
+
+/* The frequencies at the left and right edges of the plot; null while there is no spectrum */
+function shownSpan(): { low: number; high: number } | null {
+  const epoch = state.spectrumEpoch;
+  if (!epoch) return null;
+  const size = row?.length ?? 2 ** Number(state.status?.spectrum.parameters.fft_log2 ?? 10);
+  const { first, end } = shownBins(size);
+  const hzAt = (bin: number) => epoch.center_frequency_hz + (bin / size - 0.5) * epoch.sample_rate_sps;
+  return { low: hzAt(first), high: hzAt(end) };
+}
+
 /* Frequency of a position across the plot, 0 at the left edge and 1 at the right */
 function frequencyAt(fraction: number): number | null {
-  const epoch = state.spectrumEpoch;
-  return epoch ? epoch.center_frequency_hz + (fraction - 0.5) * epoch.sample_rate_sps : null;
+  const span = shownSpan();
+  return span ? span.low + fraction * (span.high - span.low) : null;
 }
 
 function formatMhz(hz: number): string {
@@ -133,6 +191,55 @@ function tickStep(span: number): number {
   const rough = span / FREQUENCY_TICKS_WANTED;
   const decade = 10 ** Math.floor(Math.log10(rough));
   return [1, 2, 5, 10].map((factor) => factor * decade).find((step) => step >= rough)!;
+}
+
+/* Smooths the level of every channel with the newest row and renews the list of stations received */
+function trackStations(): void {
+  const epoch = state.spectrumEpoch;
+  const band = tuning?.band() ?? null;
+  if (!band || !epoch || !row || !peakRow) {
+    channels = [];
+    stations = [];
+    return;
+  }
+  const now = performance.now();
+  const size = row.length;
+  const { first, end } = shownBins(size);
+  const floor = row.slice(first, end).sort()[(end - first) >> 1]!;
+  const binOf = (hz: number) => ((hz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5) * size;
+  const count = Math.floor((band.highHz - band.firstChannelHz) / band.channelStepHz) + 1;
+  const weight = 1 - Math.exp((channelsAtMs - now) / STATION_SMOOTHING_MS);
+  channelsAtMs = now;
+  for (let index = 0; index < count; index++) {
+    const hz = band.firstChannelHz + index * band.channelStepHz;
+    const from = Math.floor(binOf(hz - STATION_CORE_HZ));
+    const to = Math.ceil(binOf(hz + STATION_CORE_HZ));
+    let level = -Infinity;
+    let peak = -Infinity;
+    if (from >= first && to <= end) {
+      for (let bin = from; bin < to; bin++) {
+        level = Math.max(level, row[bin]!);
+        peak = Math.max(peak, peakRow[bin]!);
+      }
+    }
+    const before = channels[index];
+    channels[index] =
+      before && Number.isFinite(before.peak) && Number.isFinite(peak)
+        ? { overFloor: before.overFloor + weight * (level - floor - before.overFloor), peak: before.peak + weight * (peak - before.peak) }
+        : { overFloor: level - floor, peak };
+  }
+  if (now - stationsAtMs < STATION_LABELS_MS) return;
+  stationsAtMs = now;
+  const shown = new Set(stations.map((station) => station.hz));
+  stations = channels
+    .map((channel, index) => ({ ...channel, index, hz: band.firstChannelHz + index * band.channelStepHz }))
+    .filter(({ overFloor, index, hz }) => {
+      // the sidebands of a strong station fill the channels beside it
+      const beside = Math.max(channels[index - 1]?.overFloor ?? -Infinity, channels[index + 1]?.overFloor ?? -Infinity);
+      return overFloor >= (shown.has(hz) ? STATION_HIDDEN_DB : STATION_SHOWN_DB) && overFloor > beside;
+    })
+    .sort((a, b) => b.peak - a.peak)
+    .map(({ hz, peak }) => ({ hz, peak }));
 }
 
 function drawLine(): void {
@@ -173,20 +280,45 @@ function drawLine(): void {
   const low = frequencyAt(0);
   const high = frequencyAt(1);
   if (low !== null && high !== null) {
-    const step = tickStep(high - low);
+    const band = tuning?.band() ?? null;
+    const xOf = (hz: number) => Math.round(MARGIN.left + ((hz - low) / (high - low)) * plotWidth) + 0.5;
+    let step = tickStep(high - low);
+    let origin = 0;
+    if (band) {
+      // a mark at every channel, and a label at as many as there is room for
+      const room = context.measureText('100.1').width + LABEL_GAP;
+      const channelWidth = (band.channelStepHz / (high - low)) * plotWidth;
+      const every = CHANNELS_PER_LABEL.find((count) => count * channelWidth >= room) ?? CHANNELS_PER_LABEL.at(-1)!;
+      step = every * band.channelStepHz;
+      origin = band.firstChannelHz;
+      const firstShown = origin + Math.ceil((low - origin) / band.channelStepHz) * band.channelStepHz;
+      context.beginPath();
+      for (let channel = firstShown; channel <= high; channel += band.channelStepHz) {
+        context.moveTo(xOf(channel), MARGIN.top + plotHeight);
+        context.lineTo(xOf(channel), MARGIN.top + plotHeight + CHANNEL_MARK_HEIGHT);
+      }
+      context.strokeStyle = color('--muted');
+      context.stroke();
+      context.strokeStyle = color('--line');
+    }
     context.textAlign = 'center';
     context.textBaseline = 'top';
-    for (let tick = Math.ceil(low / step) * step; tick <= high; tick += step) {
-      const x = Math.round(MARGIN.left + ((tick - low) / (high - low)) * plotWidth) + 0.5;
+    const labels: string[] = [];
+    for (let tick = origin + Math.ceil((low - origin) / step) * step; tick <= high; tick += step) {
+      const x = xOf(tick);
       context.beginPath();
       context.moveTo(x, MARGIN.top);
       context.lineTo(x, MARGIN.top + plotHeight);
       context.stroke();
-      context.fillText(trimmed(tick / 1e6, 4), x, MARGIN.top + plotHeight + 6);
+      labels.push(trimmed(tick / 1e6, 4));
+      context.fillText(labels.at(-1)!, x, MARGIN.top + plotHeight + 6);
     }
+    canvas.dataset.labels = labels.join(' ');
   }
 
-  const trace = (levels: Float32Array, stroke: string, lineWidth: number) => {
+  const trace = (all: Float32Array, stroke: string, lineWidth: number) => {
+    const { first, end: last } = shownBins(all.length);
+    const levels = all.subarray(first, last);
     const size = levels.length;
     context.strokeStyle = stroke;
     context.lineWidth = lineWidth;
@@ -210,39 +342,85 @@ function drawLine(): void {
   // the peak first, so the average stays readable where the two meet
   if (peakRow) trace(peakRow, color('--peak'), 1);
   if (row) trace(row, color('--accent'), 2);
+
+  // the strongest stations first; one with no room beside those is left out, and the tuned one has its own mark
+  const placed: { x: number; text: string }[] = [];
+  if (low !== null && high !== null) {
+    const tuned = tuning?.tuned() ?? null;
+    const room = context.measureText('100.1').width + LABEL_GAP / 2;
+    const tunedX = tuned === null ? null : MARGIN.left + ((tuned - low) / (high - low)) * plotWidth;
+    context.textAlign = 'center';
+    context.textBaseline = 'bottom';
+    context.lineWidth = 3;
+    context.strokeStyle = color('--surface');
+    context.fillStyle = color('--text');
+    for (const station of stations) {
+      const x = MARGIN.left + ((station.hz - low) / (high - low)) * plotWidth;
+      if (station.hz === tuned || placed.some((other) => Math.abs(other.x - x) < room)) continue;
+      const text = trimmed(station.hz / 1e6, 1);
+      // the tuned station's label is at the top of the plot, on the side with room
+      const besideMark = tunedX === null ? Infinity : (x - tunedX) * (tunedX > MARGIN.left + LABEL_FLIP_FRACTION * plotWidth ? -1 : 1);
+      const top = besideMark > -room && besideMark < TUNED_LABEL_WIDTH + room / 2 ? MARGIN.top + 30 : MARGIN.top + 12;
+      const y = Math.max(top, yOf(station.peak) - 5);
+      context.strokeText(text, x, y);
+      context.fillText(text, x, y);
+      placed.push({ x, text });
+    }
+  }
+  canvas.dataset.stations = placed.map(({ text }) => text).join(' ');
+}
+
+function buildReadout(id: string, title: string): Readout {
+  const label = el('span', 'readout-label', title);
+  const frequency = el('span', 'readout-frequency', NO_READING);
+  const level = el('span', 'readout-level');
+  const block = el('div', 'readout', label, frequency, level);
+  block.id = id;
+  return { block, label, frequency, level };
+}
+
+/* Shows a reading; one of another subject, such as another bin, is shown at once */
+function showReadout(target: Readout, title: string, frequency: string, level: string, subject = ''): void {
+  setText(target.label, title);
+  setReading(target.frequency, frequency, subject);
+  setReading(target.level, level, subject);
+}
+
+/* The frequency of the channel nearest to this one, or the frequency itself while no band is shown */
+function nearestChannel(hz: number): number {
+  const band = tuning?.band() ?? null;
+  if (!band) return hz;
+  return band.firstChannelHz + Math.round((hz - band.firstChannelHz) / band.channelStepHz) * band.channelStepHz;
 }
 
 function drawReadout(): void {
   if (!view) return;
   const epoch = state.spectrumEpoch;
   if (!row || !peakRow || !epoch) {
-    setText(view.readout, epoch ? 'No rows received in this spectrum epoch yet.' : 'No rows: the spectrum is not running.');
-    setText(view.cursor, '');
+    showReadout(view.strongest, 'Strongest', NO_READING, '');
+    showReadout(view.pointer, 'Pointer', NO_READING, '');
     return;
   }
   const average = row;
   const peak = peakRow;
-  let strongest = 0;
-  for (let bin = 1; bin < peak.length; bin++) if (peak[bin]! > peak[strongest]!) strongest = bin;
+  const { first, end } = shownBins(peak.length);
+  let strongest = first;
+  for (let bin = first + 1; bin < end; bin++) if (peak[bin]! > peak[strongest]!) strongest = bin;
   const binHz = epoch.sample_rate_sps / average.length;
   const frequencyOf = (bin: number) => epoch.center_frequency_hz + (bin - average.length / 2) * binHz;
-  const levels = (bin: number) => `average ${average[bin]!.toFixed(1)} dBFS, peak ${peak[bin]!.toFixed(1)} dBFS`;
-  setText(
-    view.readout,
-    `Strongest bin: ${levels(strongest)} at ${formatMhz(frequencyOf(strongest))}. ` +
-      `${average.length} bins of ${trimmed(binHz / 1e3, 3)} kHz.`,
-  );
+  showReadout(view.strongest, 'Strongest', formatMhz(nearestChannel(frequencyOf(strongest))), `${peak[strongest]!.toFixed(0)} dBFS`);
   const action = hoverFraction === null ? null : (tuning?.pick(frequencyAt(hoverFraction)!) ?? null);
   view.plot.classList.toggle('pickable', action !== null);
   if (hoverFraction === null) {
-    setText(view.cursor, 'Move the pointer over the plot to read one bin.');
+    showReadout(view.pointer, 'Pointer', NO_READING, '');
   } else {
-    const bin = Math.min(average.length - 1, Math.floor(hoverFraction * average.length));
-    setText(view.cursor, `Pointer: ${levels(bin)} at ${formatMhz(frequencyOf(bin))}.${action ? ` ${action.text}.` : ''}`);
+    const bin = Math.min(end - 1, first + Math.floor(hoverFraction * (end - first)));
+    const level = `peak ${peak[bin]!.toFixed(0)}, average ${average[bin]!.toFixed(0)} dBFS`;
+    showReadout(view.pointer, action?.text ?? 'Pointer', formatMhz(frequencyOf(bin)), level, String(bin));
   }
 }
 
-/* Gives the waterfall one row per pixel of its height, keeping and repainting the newest rows that still fit */
+/* Gives the waterfall one row per pixel of its height, keeping the newest rows that still fit */
 function fitWaterfall(): void {
   if (!view) return;
   const height = Math.round(view.waterfall.clientHeight);
@@ -251,15 +429,36 @@ function fitWaterfall(): void {
   if (rows === waterfallRows) return;
   waterfallRows = rows;
   history = history.slice(0, rows);
-  paintedWith = history.map(() => -1);
-  // a new height clears the canvas
-  view.waterfall.height = rows;
-  view.waterfall.dataset.stale = String(history.length);
-  if (history.length > 0) queueRepaint();
+  paintedWith = paintedWith.slice(0, rows);
+  // a new height clears the canvas: without the copy it is blank until the next frame
+  const canvas = view.waterfall;
+  const kept = el('canvas');
+  kept.width = canvas.width;
+  kept.height = canvas.height;
+  kept.getContext('2d')!.drawImage(canvas, 0, 0);
+  canvas.height = rows;
+  canvas.getContext('2d')!.drawImage(kept, 0, 0);
 }
 
-/* Paints one row of levels into the waterfall at the given line, with the current color range */
-function paintRow(context: CanvasRenderingContext2D, levels: Float32Array, y: number): void {
+/* Gives the waterfall one column per shown bin; when those change the kept rows are repainted and the colors fitted */
+function layOutBins(): void {
+  if (!view || !row || !state.spectrumEpoch) return;
+  const { first, end } = shownBins(row.length);
+  const canvas = view.waterfall;
+  if (first === laidOut.first && end === laidOut.end && canvas.width === end - first) return;
+  laidOut = { first, end };
+  // a new width clears the canvas
+  canvas.width = end - first;
+  paintedWith = history.map(() => -1);
+  canvas.dataset.stale = String(history.length);
+  if (history.length > 0) queueRepaint();
+  lineStale = true;
+  fitPending = true;
+}
+
+/* Paints the shown bins of one row into the waterfall at the given line, with the current color range */
+function paintRow(context: CanvasRenderingContext2D, all: Float32Array, y: number): void {
+  const levels = all.subarray(laidOut.first, laidOut.end);
   const image = context.createImageData(levels.length, 1);
   const span = colorRange.max - colorRange.min;
   for (let bin = 0; bin < levels.length; bin++) {
@@ -316,22 +515,22 @@ function setColorRange(min: number, max: number): boolean {
 }
 
 /*
- * Follows the noise floor, taken as the middle level of a row, and moves the color range to start there
- * The range moves in whole decibels and only after the floor has clearly moved, so the picture does not flicker
+ * Moves the color range to start at the noise floor, taken as the middle level of the newest row's shown bins
+ * The range keeps its span, cut short where it would pass the top of the scale; with no row yet the next one is used
  */
-function trackFloor(levels: Float32Array): void {
-  const median = levels.slice().sort()[levels.length >> 1]!;
-  const first = floorEstimate === null;
-  floorEstimate = first ? median : floorEstimate! + FLOOR_SMOOTHING * (median - floorEstimate!);
-  if (!first && Math.abs(floorEstimate - colorRange.min) <= FLOOR_HYSTERESIS_DB) return;
-  const min = Math.min(DB_MAX - rangeSpan, Math.max(DB_MIN, Math.round(floorEstimate)));
-  if (min !== colorRange.min && setColorRange(min, min + rangeSpan)) showColorRange();
+function fitToFloor(): void {
+  const levels = source === 'peak' ? peakRow : row;
+  fitPending = levels === null;
+  if (!levels) return;
+  const { first, end } = shownBins(levels.length);
+  const median = levels.slice(first, end).sort()[(end - first) >> 1]!;
+  const min = Math.min(DB_MAX - COLOR_RANGE_SPAN_MIN, Math.max(DB_MIN, Math.round(median)));
+  if (setColorRange(min, Math.min(DB_MAX, min + rangeSpan))) showColorRange();
 }
 
 /* Shows the average or the peak in the waterfall, repainting the rows already shown */
 function setSource(next: Source): void {
   source = next;
-  floorEstimate = null;
   rangeNumber++;
   if (view) {
     view.waterfall.dataset.source = source;
@@ -346,7 +545,10 @@ function setSource(next: Source): void {
 export function resetSpectrum(): void {
   row = null;
   peakRow = null;
-  floorEstimate = null;
+  fitPending = true;
+  channels = [];
+  stations = [];
+  stationsAtMs = 0;
   rowsDrawn = 0;
   history = [];
   paintedWith = [];
@@ -373,17 +575,18 @@ export function addSpectrumRow(header: FrameHeader, payload: DataView): void {
     row[bin] = (payload.getUint16(offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
     peakRow[bin] = (payload.getUint16(2 * size + offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
   }
+  trackStations();
   const shown = source === 'peak' ? peakRow : row;
 
   const canvas = view.waterfall;
-  if (canvas.width !== size) {
-    canvas.width = size;
-    canvas.height = waterfallRows;
+  if (history.length > 0 && history[0]!.average.length !== size) {
     rowsDrawn = 0;
     history = [];
     paintedWith = [];
   }
-  if (followFloor) trackFloor(shown);
+  if (canvas.height !== waterfallRows) canvas.height = waterfallRows;
+  layOutBins();
+  if (fitPending) fitToFloor();
   const context = canvas.getContext('2d')!;
   context.drawImage(canvas, 0, 1);
   paintRow(context, shown, 0);
@@ -445,8 +648,8 @@ function formatShare(share: number): string {
   return share >= 0.9995 ? '100 %' : `${(share * 100).toFixed(share < 0.1 ? 2 : 1)} %`;
 }
 
-/* Builds the spectrum card and returns it with its redraw function; a click on the plot tunes as given */
-export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; update(): void } {
+/* Builds the spectrum card and its diagnostics and returns them with their redraw function; a click on the plot tunes as given */
+export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; details: HTMLElement; update(): void } {
   tuning = given;
   const { panel, content } = card('Spectrum', 'spectrum');
   const tool = (label: string, control: HTMLElement, className = '') => {
@@ -461,24 +664,41 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
   };
   const fftSize = settingSelect('spectrum-fft-size', 'FFT size');
   const rowTime = settingSelect('spectrum-row-time', 'Row time');
-  const averaging = el('span', 'value');
-  averaging.id = 'spectrum-averaging';
-  const used = el('span', 'value');
-  used.id = 'spectrum-usage';
+  const { panel: details, content: detailsContent } = card('Spectrum', 'spectrum-details');
+  const detailCell = (id: string) => {
+    const cell = el('td', 'value');
+    cell.id = id;
+    return cell;
+  };
+  const averaging = detailCell('spectrum-averaging');
+  const used = detailCell('spectrum-usage');
+  const rowRate = detailCell('spectrum-row-rate');
+  detailsContent.append(
+    el(
+      'table',
+      'values readings',
+      el(
+        'tbody',
+        '',
+        el('tr', '', el('th', '', 'Averaging'), averaging),
+        el('tr', '', el('th', '', 'Signal used'), used),
+        el('tr', '', el('th', '', 'Rows'), rowRate),
+      ),
+    ),
+  );
   const settingResult = el('p', 'result');
+  const strongestReadout = buildReadout('spectrum-readout', 'Strongest');
+  const pointerReadout = buildReadout('spectrum-pointer', 'Pointer');
+  const readouts = el('div', 'readouts', strongestReadout.block, pointerReadout.block);
   const settings = el(
     'div',
     'toolbar spectrum-settings',
     fftSize.row,
     rowTime.row,
-    el('div', 'stats', el('span', 'stat', el('span', 'stat-label', 'Averaging '), averaging), el('span', 'stat', el('span', 'stat-label', 'Signal used '), used)),
+    readouts,
   );
   const stateLine = el('p', 'summary');
   stateLine.id = 'spectrum-state';
-  const readout = el('p', 'summary');
-  readout.id = 'spectrum-readout';
-  const cursor = el('p', 'hint');
-  cursor.id = 'spectrum-pointer';
   const line = el('canvas', 'spectrum-line');
   const waterfall = el('canvas', 'waterfall');
   waterfall.width = 1024;
@@ -501,17 +721,14 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
   };
   const weakest = rangeInput('waterfall-min');
   const strongest = rangeInput('waterfall-max');
-  weakest.title = 'Level of the weakest color, dBFS';
   weakest.setAttribute('aria-label', 'Weakest color at, dBFS');
-  strongest.title = 'Level of the strongest color, dBFS';
   strongest.setAttribute('aria-label', 'Strongest color at, dBFS');
   const scale = el('div', 'waterfall-scale');
   scale.style.background = `linear-gradient(to right, ${RAMP_STOPS.map((stop) => `rgb(${stop.join(',')})`).join(', ')})`;
   const rangeError = el('span', 'field-error');
-  const follow = el('input');
-  follow.id = 'waterfall-auto';
-  follow.type = 'checkbox';
-  const followLabel = el('label', 'check', follow, 'Follow the noise floor');
+  const fit = el('button', '', 'Fit to noise floor');
+  fit.id = 'waterfall-fit';
+  fit.type = 'button';
   const sourceSelect = el('select');
   sourceSelect.id = 'waterfall-source';
   for (const [value, label] of [
@@ -527,25 +744,10 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
     'toolbar waterfall-range',
     tool('Waterfall shows', sourceSelect),
     tool('Colors, dBFS', el('div', 'color-range', weakest, scale, strongest), 'colors'),
-    followLabel,
+    fit,
   );
-  const caption = el(
-    'p',
-    'hint',
-    'Line: the thick trace is the average power of the FFTs in a row, the thin one the largest power any of them saw, so a short burst shows in the peak at its full level. ' +
-      'Waterfall: the newest row is at the top, one row per pixel of its height. A level outside the color range takes the color of the nearer end. ' +
-      'While the range follows the noise floor, the weakest color sits at the middle level of the rows and the span between the two ends is kept.',
-  );
-  const settingsCaption = el(
-    'p',
-    'hint',
-    'The service chooses how many FFTs go into each row: enough to keep the spectrum busy for the whole row time, so it uses as much of the signal as it can. ' +
-      'The count is a power of two, so a row can take up to twice the time chosen. Each change starts a new spectrum epoch and clears the picture.',
-  );
-  const readouts = el('div', 'readouts', readout, cursor);
-  const help = el('details', 'help', el('summary', '', 'How to read this view'), settingsCaption, caption);
-  content.append(stateLine, settings, settingResult, plot, readouts, range, rangeError, help);
-  view = { panel, plot, line, waterfall, readout, cursor };
+  content.append(stateLine, settings, settingResult, plot, range, rangeError);
+  view = { panel, plot, line, waterfall, strongest: strongestReadout, pointer: pointerReadout };
 
   let busy = false;
   let fftOptionsFor = '';
@@ -607,27 +809,23 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
   };
 
   try {
-    const saved = JSON.parse(localStorage.getItem(COLOR_RANGE_STORAGE_KEY) ?? 'null') as { min: number; max: number; auto?: boolean } | null;
-    if (saved && setColorRange(saved.min, saved.max)) {
-      rangeSpan = colorRange.max - colorRange.min;
-      followFloor = saved.auto ?? true;
-    }
+    const saved = JSON.parse(localStorage.getItem(COLOR_RANGE_STORAGE_KEY) ?? 'null') as { span?: number } | null;
+    const span = saved?.span;
+    if (typeof span === 'number' && span >= COLOR_RANGE_SPAN_MIN && span <= DB_MAX - DB_MIN) rangeSpan = span;
   } catch {
-    // no storage, or nothing usable in it: the default range stays
+    // no storage, or nothing usable in it: the default span stays
   }
-  const saveColorRange = () => {
+  const saveSpan = () => {
     try {
-      localStorage.setItem(COLOR_RANGE_STORAGE_KEY, JSON.stringify({ ...colorRange, auto: followFloor }));
+      localStorage.setItem(COLOR_RANGE_STORAGE_KEY, JSON.stringify({ span: rangeSpan }));
     } catch {
-      // the range still applies to this page
+      // the span still applies to this page
     }
   };
   showColorRange = () => {
-    follow.checked = followFloor;
-    weakest.disabled = strongest.disabled = followFloor;
     weakest.value = String(colorRange.min);
     strongest.value = String(colorRange.max);
-    saveColorRange();
+    setText(rangeError, '');
   };
   showColorRange();
   try {
@@ -640,27 +838,14 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
   waterfall.dataset.source = source;
   sourceSelect.addEventListener('change', () => {
     setSource(sourceSelect.value === 'average' ? 'average' : 'peak');
-    if (followFloor) {
-      const shown = source === 'peak' ? peakRow : row;
-      if (shown) trackFloor(shown);
-    }
+    fitToFloor();
     try {
       localStorage.setItem(SOURCE_STORAGE_KEY, source);
     } catch {
       // the choice still applies to this page
     }
   });
-  follow.addEventListener('change', () => {
-    followFloor = follow.checked;
-    setText(rangeError, '');
-    if (followFloor) {
-      rangeSpan = colorRange.max - colorRange.min;
-      floorEstimate = null;
-      const shown = source === 'peak' ? peakRow : row;
-      if (shown) trackFloor(shown);
-    }
-    showColorRange();
-  });
+  fit.addEventListener('click', fitToFloor);
   const onRangeEdit = () => {
     const valid =
       weakest.value.trim() !== '' && strongest.value.trim() !== '' && setColorRange(Number(weakest.value), Number(strongest.value));
@@ -668,7 +853,11 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
       rangeError,
       valid ? '' : `Enter two levels from ${DB_MIN} to ${DB_MAX} dBFS, the weakest below the strongest. The range in use is ${colorRange.min} to ${colorRange.max} dBFS.`,
     );
-    if (valid) saveColorRange();
+    if (valid) {
+      fitPending = false;
+      rangeSpan = colorRange.max - colorRange.min;
+      saveSpan();
+    }
   };
   weakest.addEventListener('input', onRangeEdit);
   strongest.addEventListener('input', onRangeEdit);
@@ -713,7 +902,7 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
     if (!status) return;
     const spectrum = status.spectrum;
     const available = spectrum.state !== 'FAILED';
-    settings.hidden = plot.hidden = range.hidden = readouts.hidden = help.hidden = !available;
+    settings.hidden = plot.hidden = range.hidden = readouts.hidden = details.hidden = !available;
     if (!available) {
       setText(stateLine, `The spectrum is not available: ${spectrum.error ?? 'no reason given'}.`);
       return;
@@ -739,22 +928,22 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
     setText(
       averaging,
       spectrum.parameters.avg_auto === false
-        ? `${count} FFTs per row, fixed through the API; a change here makes it automatic again`
+        ? `${count} FFTs per row, fixed through the API`
         : `automatic: ${count} FFTs per row`,
     );
     const measured = spectrum.state === 'RUNNING' ? measuredUsage(state.spectrumEpoch?.sample_rate_sps ?? status.radio.sample_rate_sps) : null;
+    const unmeasured = spectrum.state === 'RUNNING' ? 'measuring' : 'none while stopped';
+    setText(used, measured ? formatShare(measured.share) : unmeasured);
     setText(
-      used,
-      measured === null
-        ? spectrum.state === 'RUNNING'
-          ? 'measuring'
-          : 'none while stopped'
-        : `${formatShare(measured.share)} of the samples; a row every ${trimmed(1000 / Math.max(measured.rowsPerSecond, 1e-3), 1)} ms, ` +
-            `${trimmed(measured.rowsPerSecond, 1)} per second`,
+      rowRate,
+      measured
+        ? `${trimmed(measured.rowsPerSecond, 1)} per second, every ${trimmed(1000 / Math.max(measured.rowsPerSecond, 1e-3), 1)} ms`
+        : unmeasured,
     );
     if (busy) setText(settingResult, 'Applying: the spectrum restarts with the new setting.');
     else if (settingResult.className !== 'result error') setText(settingResult, '');
 
+    layOutBins();
     if (lineStale) {
       lineStale = false;
       drawLine();
@@ -762,8 +951,8 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
     drawReadout();
 
     const tunedHz = tuning?.tuned() ?? null;
-    const epoch = state.spectrumEpoch;
-    const at = tunedHz !== null && epoch ? (tunedHz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5 : null;
+    const span = shownSpan();
+    const at = tunedHz !== null && span ? (tunedHz - span.low) / (span.high - span.low) : null;
     tunedMarker.hidden = at === null || at < 0 || at > 1;
     if (at !== null && tunedHz !== null && !tunedMarker.hidden) {
       tunedMarker.style.left = `${MARGIN.left + at * (line.clientWidth - MARGIN.left - MARGIN.right)}px`;
@@ -772,5 +961,5 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; updat
     }
   };
   panel.hidden = true;
-  return { panel, update };
+  return { panel, details, update };
 }

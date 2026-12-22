@@ -19,6 +19,23 @@ export function setText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text;
 }
 
+// slow enough to read a number before it changes
+const READING_INTERVAL_MS = 500;
+const readings = new WeakMap<HTMLElement, { at: number; subject: string }>();
+
+/*
+ * Shows a live number, changed at most twice a second so it can be read
+ * Words, and a reading of another subject such as another bin, are shown at once
+ */
+export function setReading(element: HTMLElement, text: string, subject = ''): void {
+  const now = performance.now();
+  const last = readings.get(element);
+  const numbers = /\d/.test(text) && /\d/.test(element.textContent ?? '');
+  if (numbers && last && last.subject === subject && now - last.at < READING_INTERVAL_MS) return;
+  if (element.textContent !== text || last?.subject !== subject) readings.set(element, { at: now, subject });
+  setText(element, text);
+}
+
 export interface ValueTable {
   element: HTMLElement;
   update(): void;
@@ -40,7 +57,7 @@ export function valueTable(rows: ValueRow[]): ValueTable {
     update() {
       rows.forEach(([, value, title], index) => {
         const cell = cells[index]!;
-        setText(cell, value());
+        setReading(cell, value());
         cell.title = title ? title() : '';
       });
     },
@@ -52,4 +69,37 @@ export function card(title: string, className = ''): { panel: HTMLElement; conte
   const content = el('div', 'card-content');
   const panel = el('section', `card ${className}`.trim(), el('h2', '', title), content);
   return { panel, content };
+}
+
+/*
+ * A card whose title folds it up; whether it is open is kept in this browser
+ * open() unfolds it for something the user must see, without changing what is kept
+ */
+export function foldingCard(title: string, className: string, openAtFirst: boolean): { panel: HTMLElement; content: HTMLElement; open(): void } {
+  const { panel, content } = card(title, `${className} folding`);
+  const key = `plutosky.card.${className}`;
+  const toggle = el('button', 'fold', title);
+  toggle.type = 'button';
+  panel.querySelector('h2')!.replaceChildren(toggle);
+  let open = openAtFirst;
+  const show = (next: boolean) => {
+    open = next;
+    content.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  try {
+    open = (localStorage.getItem(key) ?? (openAtFirst ? 'open' : 'closed')) === 'open';
+  } catch {
+    // no storage: the card starts as given
+  }
+  show(open);
+  toggle.addEventListener('click', () => {
+    show(!open);
+    try {
+      localStorage.setItem(key, open ? 'open' : 'closed');
+    } catch {
+      // the choice still applies to this page
+    }
+  });
+  return { panel, content, open: () => show(true) };
 }

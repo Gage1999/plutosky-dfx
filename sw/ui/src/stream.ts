@@ -4,7 +4,7 @@
  */
 import { ApiError, getStatus, putStream } from './api';
 import { card, el, setText, valueTable } from './dom';
-import { formatCount, formatHz } from './format';
+import { formatCount } from './format';
 import { loadedProfile, setStatus, state } from './state';
 
 const END_REASONS: Record<string, string> = {
@@ -28,13 +28,14 @@ export function streamView(): { panel: HTMLElement; update(): void } {
     ['Frames received by this page', () => formatCount(frames().received)],
     ['Frames per second', () => String(frames().perSecond)],
     ['Last sequence number', () => (frames().lastSequence === null ? 'none' : formatCount(frames().lastSequence!))],
+    ['Format', () => state.epoch?.payload_format ?? 'none'],
     ['Payload size', () => (frames().received ? `${formatCount(frames().payloadBytes)} bytes` : 'none')],
     ['Sequence numbers skipped', () => formatCount(frames().skippedSequences)],
     ['Frames marked rate limited', () => formatCount(frames().rateLimited)],
     ['Frames marked dropped before', () => formatCount(frames().clientDropped)],
-    ['Frames from an old epoch, discarded', () => formatCount(frames().staleDiscarded)],
+    ['Old-epoch frames discarded', () => formatCount(frames().staleDiscarded)],
     [
-      'Frames with a wrong test pattern',
+      'Wrong test patterns',
       () => (frames().payloadErrors === null ? 'not checked' : formatCount(frames().payloadErrors!)),
     ],
   ]);
@@ -58,12 +59,9 @@ export function streamView(): { panel: HTMLElement; update(): void } {
     } else if (!profile) {
       text = 'The loaded module is not a known profile, so its stream cannot be started.';
     } else if (running && state.epoch) {
-      text =
-        `Running, stream epoch ${state.epoch.stream_epoch}: ${state.epoch.payload_format} frames of ` +
-        `${formatCount(state.epoch.frame_bytes)} bytes from ${state.epoch.profile ?? 'an unknown module'}, ` +
-        `radio at ${formatHz(state.epoch.center_frequency_hz)} and ${formatHz(state.epoch.sample_rate_sps).replace('Hz', 'SPS')}.`;
+      text = `Running, epoch ${state.epoch.stream_epoch}`;
     } else if (running) {
-      text = `Running, stream epoch ${status.dfx.stream_epoch}.`;
+      text = `Running, epoch ${status.dfx.stream_epoch}`;
     } else if (state.streamEnd) {
       const reason = END_REASONS[state.streamEnd.reason] ?? state.streamEnd.reason;
       text = `Stopped. Stream epoch ${state.streamEnd.stream_epoch} ${reason}.`;

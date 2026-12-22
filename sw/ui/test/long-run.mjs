@@ -204,8 +204,9 @@ async function run(base) {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(String(error)));
     await page.goto(base);
-    await page.locator('header .badge.ok', { hasText: 'Live' }).waitFor();
+    await page.locator('header .badge[data-link="live"]').waitFor();
     // the received-frame counts read below are on the stream card, in the diagnostics section
+    await page.locator('button.fold[aria-expanded="false"]', { hasText: 'Decoder settings' }).click();
     if (!(await page.locator('details.diagnostics').evaluate((section) => section.open))) {
       await page.locator('details.diagnostics > summary').click();
     }
@@ -236,7 +237,8 @@ async function run(base) {
         audioFrames: await cell('Frames received by this page'),
         skipped: await cell('Sequence numbers skipped'),
         underruns: Number(await page.locator('#fm-underruns').innerText()),
-        queue: await page.locator('#fm-queue').innerText(),
+        queue: `${await page.locator('#fm-queue').innerText()}, rate ${await page.locator('#fm-rate').innerText()}, ` +
+          `dropped ${await page.locator('#fm-dropped').innerText()}`,
         level: await page.locator('#fm-level').innerText(),
         signal: await page.locator('#fm-signal').innerText(),
       };

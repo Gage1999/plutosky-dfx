@@ -34,6 +34,12 @@ export function parameterUnit(schema: ParameterSchema): string {
   return inMegahertz(schema) ? 'MHz' : (schema.unit ?? '');
 }
 
+/* An enum value as a person writes it: "75us" is 75 microseconds, "broadcast" gets a capital */
+function choiceText(value: string): string {
+  const microseconds = /^(\d+)us$/.exec(value);
+  return microseconds ? `${microseconds[1]} \u00b5s` : (value.charAt(0).toUpperCase() + value.slice(1)).replace(/_/g, ' ');
+}
+
 export function parameterControl(schema: ParameterSchema): HTMLInputElement | HTMLSelectElement {
   if (isLog2(schema)) {
     const select = el('select');
@@ -43,7 +49,7 @@ export function parameterControl(schema: ParameterSchema): HTMLInputElement | HT
   }
   if (schema.type === 'enum') {
     const select = el('select');
-    select.append(...(schema.values ?? []).map((value) => new Option(value, value)));
+    select.append(...(schema.values ?? []).map((value) => new Option(choiceText(value), value)));
     return select;
   }
   const input = el('input');
@@ -72,7 +78,7 @@ export function parameterHint(schema: ParameterSchema): string {
       ? `${displayValue(schema, schema.min)} to ${displayValue(schema, schema.max)}${unit}${schema.accepts_off ? ', or off' : ''}; `
       : '';
   const fallback = schema.required ? 'required' : `default ${displayValue(schema, schema.default)}${schema.default === 'off' ? '' : unit}`;
-  return `${range}${fallback}`;
+  return schema.type === 'enum' && !schema.required ? `default ${choiceText(String(schema.default))}` : `${range}${fallback}`;
 }
 
 /* The value to send for the text in a field, or the reason the text is not one */

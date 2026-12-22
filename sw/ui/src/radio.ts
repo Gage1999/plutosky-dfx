@@ -4,9 +4,9 @@
  * Range checks are left to the service, whose limits come from the driver
  */
 import { ApiError, getStatus, putRadio } from './api';
-import { card, el, setText } from './dom';
+import { el, foldingCard, setText } from './dom';
 import { Field } from './field';
-import { trimmed } from './format';
+import { tidyHz, trimmed } from './format';
 import type { PickAction } from './spectrum';
 import { changed, setStatus, state } from './state';
 import { addStepper } from './stepper';
@@ -38,11 +38,11 @@ const NUMERIC_SETTINGS: NumericSetting[] = [
 const FIELD_LABELS: Record<string, string> = {
   ...Object.fromEntries(NUMERIC_SETTINGS.map((setting) => [setting.key, setting.label])),
   gain_mode: 'Gain mode',
-  rf_port: 'Antenna port',
 };
 
 function shown(setting: NumericSetting, apiValue: number): string {
-  return trimmed(apiValue / setting.scale, setting.decimals);
+  const value = setting.key === 'center_frequency_hz' ? tidyHz(apiValue) : apiValue;
+  return trimmed(value / setting.scale, setting.decimals);
 }
 
 function rangeHint(setting: NumericSetting, range: RangeCapability): string {
@@ -61,10 +61,17 @@ function roundStep(value: number): number {
   return [5, 2, 1].map((factor) => factor * decade).find((step) => step <= value) ?? decade;
 }
 
-function fillOptions(select: HTMLSelectElement, values: string[]): void {
+const GAIN_MODE_TEXT: Record<string, string> = {
+  manual: 'Manual',
+  slow_attack: 'Automatic, slow',
+  fast_attack: 'Automatic, fast',
+  hybrid: 'Automatic, hybrid',
+};
+
+function fillOptions(select: HTMLSelectElement, values: string[], text: Record<string, string> = {}): void {
   const current = Array.from(select.options, (option) => option.value);
   if (current.length === values.length && current.every((value, index) => value === values[index])) return;
-  select.replaceChildren(...values.map((value) => new Option(value, value)));
+  select.replaceChildren(...values.map((value) => new Option(text[value] ?? value, value)));
 }
 
 /*
@@ -72,7 +79,7 @@ function fillOptions(select: HTMLSelectElement, values: string[]): void {
  * with no decoder to tune: centers the radio there
  */
 export function radioView(): { panel: HTMLElement; update(): void; pick(hz: number): PickAction | null } {
-  const { panel, content } = card('Radio', 'radio');
+  const { panel, content } = foldingCard('Radio', 'radio', true);
   const numericFields = new Map<NumericKey, Field>();
   const form = el('form', 'form');
   const apply = el('button', 'primary', 'Apply');
@@ -82,7 +89,9 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
   const result = el('p', 'result');
   const warnings = el('ul', 'warnings');
   const held = el('p', 'result note');
+  const outside = el('p', 'hint outside');
   let busy = false;
+  let shownWarnings = '';
 
   // the service refuses radio changes while a recording is armed, recording or draining
   const holdingCapture = () => {
@@ -108,8 +117,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
   const center = numericFields.get('center_frequency_hz')!;
   center.row.classList.add('prominent');
   const gainMode = new Field('Gain mode', el('select'), '', refreshControls);
-  const rfPort = new Field('Antenna port', el('select'), '', refreshControls);
-  const fields = () => [...numericFields.values(), gainMode, rfPort];
+  const fields = () => [...numericFields.values(), gainMode];
 
   form.append(
     numericFields.get('center_frequency_hz')!.row,
@@ -117,7 +125,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
     numericFields.get('rf_bandwidth_hz')!.row,
     gainMode.row,
     gain.row,
-    rfPort.row,
+    outside,
     el('div', 'actions', apply, revert),
   );
   content.append(form, held, result, warnings);
@@ -127,22 +135,23 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       numericFields.get(setting.key)!.setLive(shown(setting, radio[setting.key]));
     }
     gainMode.setLive(radio.gain_mode);
-    rfPort.setLive(radio.rf_port);
-    warnings.replaceChildren(
-      ...radio.warnings.map((warning) =>
-        el('li', '', el('span', 'badge warn', warning.code), ` ${FIELD_LABELS[warning.field] ?? warning.field}: ${warning.message}`),
-      ),
-    );
+    const signature = JSON.stringify(radio.warnings);
+    if (signature === shownWarnings) return;
+    shownWarnings = signature;
+    const describe = (warning: Radio['warnings'][number]) => `${FIELD_LABELS[warning.field] ?? warning.field}: ${warning.message}`;
+    const unguaranteed = radio.warnings.filter((warning) => warning.code === 'unguaranteed');
+    const others = radio.warnings.filter((warning) => warning.code !== 'unguaranteed');
+    const items = others.map((warning) => el('li', '', el('span', 'badge warn', warning.code), ` ${describe(warning)}`));
+    const names = unguaranteed.map((warning) => FIELD_LABELS[warning.field] ?? warning.field).join(', ');
+    setText(outside, names && `Works, but beyond the chip's rated range: ${names}`);
+    warnings.replaceChildren(...items);
   };
 
   const update = () => {
     const status = state.status;
     if (!status) return;
     const capabilities = status.capabilities;
-    fillOptions(gainMode.control as HTMLSelectElement, capabilities.gain_modes);
-    fillOptions(rfPort.control as HTMLSelectElement, capabilities.rf_ports);
-    rfPort.control.disabled = capabilities.rf_ports.length < 2;
-    rfPort.setHint(capabilities.rf_ports.length < 2 ? 'the only port wired on this board' : '');
+    fillOptions(gainMode.control as HTMLSelectElement, capabilities.gain_modes, GAIN_MODE_TEXT);
     for (const setting of NUMERIC_SETTINGS) {
       numericFields.get(setting.key)!.setHint(rangeHint(setting, capabilities[setting.key]));
     }
@@ -169,7 +178,6 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       request[setting.key] = setting.scale === 1 ? number : Math.round(number * setting.scale);
     }
     if (gainMode.dirty) request.gain_mode = gainMode.value;
-    if (rfPort.dirty) request.rf_port = rfPort.value;
     return valid ? request : null;
   };
 
@@ -179,7 +187,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
     for (const setting of NUMERIC_SETTINGS) {
       const asked = request[setting.key];
       const adjusted = radio.warnings.some((warning) => warning.code === 'adjusted' && warning.field === setting.key);
-      if (asked !== undefined && asked !== radio[setting.key] && !adjusted) {
+      if (asked !== undefined && shown(setting, asked) !== shown(setting, radio[setting.key]) && !adjusted) {
         notes.push(
           `${setting.label} is ${shown(setting, radio[setting.key])} ${setting.unit}, ` +
             `the nearest the radio can set to ${shown(setting, asked)}`,
@@ -209,7 +217,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
     } catch (error) {
       const failure = error instanceof ApiError ? error : new ApiError(0, 'internal', String(error));
       const field = failure.field ? numericFields.get(failure.field as NumericKey) : undefined;
-      const named = field ?? (failure.field === 'gain_mode' ? gainMode : failure.field === 'rf_port' ? rfPort : undefined);
+      const named = field ?? (failure.field === 'gain_mode' ? gainMode : undefined);
       if (named) {
         named.setError(failure.message);
         setText(result, 'Not applied: nothing was changed.');

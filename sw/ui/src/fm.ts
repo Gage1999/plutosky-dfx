@@ -3,12 +3,12 @@
  * the park of the center, and three meters, each shown when the audio it describes plays
  */
 import { ApiError, getStatus, postPark, putParameters } from './api';
-import { card, el, setText } from './dom';
+import { card, el, setReading, setText } from './dom';
 import { Field } from './field';
-import { formatHz, trimmed } from './format';
+import { formatHz, tidyHz, trimmed } from './format';
 import { Player } from './player';
 import { rememberValue } from './remember';
-import type { PickAction } from './spectrum';
+import type { FrequencyBand, PickAction } from './spectrum';
 import { changed, loadedProfile, setStatus, state } from './state';
 import { addStepper } from './stepper';
 import type { FrameHeader } from './types';
@@ -25,8 +25,9 @@ const HISTORY_S = 2;
 const PRESETS_KEY = 'plutosky.fm.presets';
 const VOLUME_KEY = 'plutosky.fm.volume';
 const DEFAULT_VOLUME = 80;
-// stations are on a 100 kHz grid: the steps, and a station picked on the spectrum
-const STATION_STEP_HZ = 100000;
+// stations in the Americas are 200 kHz apart, on odd tenths of a MHz
+const CHANNEL_STEP_HZ = 200000;
+const CHANNEL_ORIGIN_HZ = 100000;
 // meter ranges: the signal in dBFS, the swing in kHz, the level in dBFS
 const SIGNAL_RANGE = [-100, 0] as const;
 const SWING_RANGE_KHZ = [0, 100] as const;
@@ -120,9 +121,13 @@ function meterRow(label: string, id: string, range: readonly [number, number]): 
 
 export interface FmView {
   panel: HTMLElement;
+  /* the exact readings and the player's state, for the diagnostics */
+  details: HTMLElement;
   update(): void;
   /* true while fm-v1 is loaded */
   active(): boolean;
+  /* the band its stations fill, with their channels; null when fm-v1 is not loaded */
+  band(): FrequencyBand | null;
   /* the station the module is tuned to; null when fm-v1 is not loaded */
   tuned(): number | null;
   /* what a click on the spectrum at this frequency does: tunes the nearest station; null when it cannot */
@@ -155,26 +160,27 @@ export function fmView(): FmView {
   tune.type = 'button';
   station.row.querySelector('.control')!.append(tune);
   // a disabled Tune ignores the click, so a step while the stream is stopped is not sent
-  addStepper(station, STATION_STEP_HZ / 1e6, () => {
+  const commitStep = () => {
     if (!station.dirty) return true;
     if (busy) return false;
     tune.click();
     return true;
-  });
+  };
+  addStepper(station, CHANNEL_STEP_HZ / 1e6, commitStep, { originMhz: CHANNEL_ORIGIN_HZ / 1e6, largeFactor: 5 });
   stationInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') tune.click();
   });
   const savePreset = el('button', '', 'Save as preset');
   savePreset.type = 'button';
   const presets = el('div', 'presets');
-  const park = el('button', '', 'Auto center');
+  const park = el('button', '', 'Reduce interference');
+  park.id = 'fm-park';
   park.type = 'button';
-  park.title = 'Move the radio center to the quietest spot within 1 MHz of 98.0 MHz';
   const result = el('p', 'result');
 
-  const signal = meterRow('Signal', 'fm-signal', SIGNAL_RANGE);
-  const swing = meterRow('Swing', 'fm-swing', SWING_RANGE_KHZ);
-  const level = meterRow('Level', 'fm-level', LEVEL_RANGE);
+  const signal = meterRow('Signal strength', 'fm-signal-now', SIGNAL_RANGE);
+  const swing = meterRow('Modulation', 'fm-swing-now', SWING_RANGE_KHZ);
+  const level = meterRow('Loudness', 'fm-level-now', LEVEL_RANGE);
   swing.meter.high = FULL_SWING_HZ / 1000;
   level.meter.high = -3;
   const value = (label: string, id: string) => {
@@ -183,11 +189,19 @@ export function fmView(): FmView {
     return { row: el('tr', '', el('th', '', label), cell), cell };
   };
   const squelch = value('Squelch', 'fm-squelch');
+  const squelchTable = el('table', 'values readings', el('tbody', '', squelch.row));
+  const signalExact = value('Signal strength', 'fm-signal');
+  const swingExact = value('Modulation', 'fm-swing');
+  const levelExact = value('Loudness', 'fm-level');
   const offset = value('Frequency offset', 'fm-offset');
   const underruns = value('Underruns since Play', 'fm-underruns');
   const queue = value('Audio queued', 'fm-queue');
+  const rate = value('Playback rate', 'fm-rate');
+  const dropped = value('Audio dropped', 'fm-dropped');
   const meters = el('div', 'meters', signal.row, swing.row, level.row);
-  const readings = el('table', 'values readings', el('tbody', '', squelch.row, offset.row, underruns.row, queue.row));
+  const { panel: details, content: detailsContent } = card('FM audio', 'fm-details');
+  const exact = [signalExact, swingExact, levelExact, offset, underruns, queue, rate, dropped];
+  detailsContent.append(el('table', 'values readings', el('tbody', '', ...exact.map(({ row }) => row))));
 
   content.append(
     summary,
@@ -196,7 +210,7 @@ export function fmView(): FmView {
     el('div', 'preset-bar', presets, savePreset),
     result,
     meters,
-    readings,
+    squelchTable,
     el('div', 'actions', park),
   );
 
@@ -276,7 +290,7 @@ export function fmView(): FmView {
     try {
       const reply = await postPark();
       const chosen = reply.park.spots.find((spot) => spot.frequency_hz === reply.park.center_frequency_hz);
-      report('ok', `Center moved to ${formatHz(reply.park.center_frequency_hz)}: the quietest of ${reply.park.spots.length} spots` +
+      report('ok', `Center moved to ${formatHz(tidyHz(reply.park.center_frequency_hz))}: the quietest of ${reply.park.spots.length} spots` +
         (chosen ? `, ${chosen.channel_power_dbfs.toFixed(1)} dBFS.` : '.'));
       setStatus(await getStatus());
     } catch (error) {
@@ -313,7 +327,7 @@ export function fmView(): FmView {
   const update = () => {
     const status = state.status;
     const loaded = loadedProfile()?.name === PROFILE && status?.module;
-    panel.hidden = !loaded;
+    panel.hidden = details.hidden = !loaded;
     if (!loaded || !status?.module) {
       if (player.playing) player.stop();
       return;
@@ -326,13 +340,8 @@ export function fmView(): FmView {
     setText(play, player.playing ? 'Stop' : 'Play');
     play.disabled = !running && !player.playing;
     tune.disabled = savePreset.disabled = park.disabled = busy || !running;
-    setText(
-      summary,
-      !running
-        ? 'The stream is stopped: start it under Diagnostics, Stream, to listen.'
-        : `${player.playing ? 'Playing' : 'Receiving'} ${typeof current === 'number' ? formatHz(current) : 'the station'}` +
-          `${player.playing ? '' : '. Press Play to listen'}.`,
-    );
+    setText(summary, running ? '' : 'The stream is stopped: start it under Diagnostics, Stream, to listen.');
+    summary.hidden = running;
 
     const now = clock();
     const played = heard.filter((entry) => entry.at <= now);
@@ -340,17 +349,21 @@ export function fmView(): FmView {
     const ended = (window: number) => played.filter((entry) => entry.at + entry.duration <= now && entry.at + entry.duration > now - window);
     if (latest?.power !== null && latest?.power !== undefined) {
       signal.meter.value = Math.max(SIGNAL_RANGE[0], latest.power);
-      setText(signal.text, `${latest.power.toFixed(1)} dBFS`);
+      setReading(signal.text, `${latest.power.toFixed(0)} dBFS`);
+      setReading(signalExact.cell, `${latest.power.toFixed(1)} dBFS`);
     } else {
       signal.meter.value = SIGNAL_RANGE[0];
       setText(signal.text, 'no reading');
+      setText(signalExact.cell, 'no reading');
     }
     if (latest?.swing !== null && latest?.swing !== undefined) {
       swing.meter.value = Math.min(SWING_RANGE_KHZ[1], latest.swing / 1000);
-      setText(swing.text, `${(latest.swing / 1000).toFixed(1)} kHz, ${Math.round((100 * latest.swing) / FULL_SWING_HZ)} % of 75 kHz`);
+      setReading(swing.text, `${Math.round(latest.swing / 1000)} kHz`);
+      setReading(swingExact.cell, `${(latest.swing / 1000).toFixed(1)} kHz, ${Math.round((100 * latest.swing) / FULL_SWING_HZ)} % of 75 kHz`);
     } else {
       swing.meter.value = 0;
       setText(swing.text, 'no reading');
+      setText(swingExact.cell, 'no reading');
     }
     const recent = ended(RMS_WINDOW_S);
     const second = ended(PEAK_WINDOW_S);
@@ -359,10 +372,12 @@ export function fmView(): FmView {
       const rms = dbfs(Math.sqrt(recent.reduce((sum, entry) => sum + entry.sumSquares, 0) / samples));
       const peak = dbfs(Math.max(...second.map((entry) => entry.peak)));
       level.meter.value = Number.isFinite(peak) ? Math.max(LEVEL_RANGE[0], peak) : LEVEL_RANGE[0];
-      setText(level.text, Number.isFinite(peak) ? `RMS ${rms.toFixed(1)} dBFS, peak ${peak.toFixed(1)} dBFS` : 'silent');
+      setReading(level.text, Number.isFinite(peak) ? `${peak.toFixed(0)} dBFS` : 'silent');
+      setReading(levelExact.cell, Number.isFinite(peak) ? `RMS ${rms.toFixed(1)}, peak ${peak.toFixed(1)} dBFS` : 'silent');
     } else {
       level.meter.value = LEVEL_RANGE[0];
       setText(level.text, 'no audio yet');
+      setText(levelExact.cell, 'no audio yet');
     }
     const squelchText =
       parameters.squelch_dbfs === 'off'
@@ -374,27 +389,42 @@ export function fmView(): FmView {
               ? 'closed, played under it'
               : 'closed: muted'
             : 'open';
+    squelchTable.hidden = parameters.squelch_dbfs === 'off';
     setText(squelch.cell, `${squelchText}${latest?.settling ? '; retuning' : ''}`);
     const readouts = status.module.readouts;
     const offsetHz = readouts?.frequency_offset_hz;
-    setText(
+    setReading(
       offset.cell,
       offsetHz === null || offsetHz === undefined
         ? 'measuring'
         : `${offsetHz >= 0 ? '+' : ''}${offsetHz.toFixed(0)} Hz over ${readouts?.offset_seconds ?? 0} s`,
     );
     setText(underruns.cell, player.playing ? String(player.underruns) : 'not playing');
-    setText(
+    setReading(
       queue.cell,
       player.playing
-        ? `${Math.round(player.queuedS * 1000)} ms, target ${Math.round(player.targetS * 1000)} ms, ` +
-            `rate ${player.ratio >= 1 ? '+' : ''}${((player.ratio - 1) * 100).toFixed(3)} %` +
-            `${player.droppedS > 0 ? `, dropped ${Math.round(player.droppedS * 1000)} ms` : ''}`
+        ? `${Math.round(player.queuedS * 1000)} ms, target ${Math.round(player.targetS * 1000)} ms`
         : 'not playing',
     );
+    setReading(
+      rate.cell,
+      player.playing ? `${player.ratio >= 1 ? '+' : ''}${((player.ratio - 1) * 100).toFixed(3)} %` : 'not playing',
+    );
+    setReading(dropped.cell, player.playing ? `${Math.round(player.droppedS * 1000)} ms` : 'not playing');
   };
 
   const active = () => loadedProfile()?.name === PROFILE && state.status?.module !== null && state.status?.module !== undefined;
+
+  const band = (): FrequencyBand | null => {
+    const schema = active() ? loadedProfile()?.parameters.find((parameter) => parameter.name === 'station_hz') : undefined;
+    if (schema?.min === undefined || schema.max === undefined) return null;
+    return {
+      lowHz: schema.min - CHANNEL_STEP_HZ / 2,
+      highHz: schema.max + CHANNEL_STEP_HZ / 2,
+      firstChannelHz: schema.min,
+      channelStepHz: CHANNEL_STEP_HZ,
+    };
+  };
 
   const tuned = (): number | null => {
     const current = state.status?.module?.parameters.station_hz;
@@ -403,11 +433,11 @@ export function fmView(): FmView {
 
   const pick = (hz: number): PickAction | null => {
     if (!active() || busy || state.status?.dfx.state !== 'ACTIVE') return null;
-    const target = Math.round(hz / STATION_STEP_HZ) * STATION_STEP_HZ;
+    const target = Math.round((hz - CHANNEL_ORIGIN_HZ) / CHANNEL_STEP_HZ) * CHANNEL_STEP_HZ + CHANNEL_ORIGIN_HZ;
     const schema = loadedProfile()?.parameters.find((parameter) => parameter.name === 'station_hz');
     if ((schema?.min !== undefined && target < schema.min) || (schema?.max !== undefined && target > schema.max)) return null;
     return { text: `Click to tune ${formatHz(target)}`, run: () => void tuneTo(target) };
   };
 
-  return { panel, update, active, tuned, pick };
+  return { panel, details, update, active, band, tuned, pick };
 }

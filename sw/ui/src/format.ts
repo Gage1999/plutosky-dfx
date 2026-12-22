@@ -13,6 +13,15 @@ export function formatHz(hz: number): string {
   return `${hz} Hz`;
 }
 
+// the tuner's step is a few hertz, so a round frequency reads back slightly off
+const TUNER_STEP_HZ = 5;
+
+/* A tuned frequency as it was meant: the whole kilohertz when it is within the tuner's step of one, else unchanged */
+export function tidyHz(hz: number): number {
+  const whole = Math.round(hz / 1000) * 1000;
+  return Math.abs(hz - whole) <= TUNER_STEP_HZ ? whole : hz;
+}
+
 export function formatCount(count: number): string {
   return count.toLocaleString('en-US');
 }

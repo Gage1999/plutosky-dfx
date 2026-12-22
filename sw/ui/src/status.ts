@@ -38,10 +38,10 @@ export function systemView(): { panel: HTMLElement; update(): void } {
       ['Name', from((s) => s.module?.profile ?? 'none')],
       ['Module ID', from((s) => (s.module ? String(s.module.module_id) : 'none'))],
       ['Version', from((s) => s.module?.version ?? 'none')],
-      ['Module interface version', from((s) => s.module?.rm_abi ?? 'none')],
+      ['Interface version', from((s) => s.module?.rm_abi ?? 'none')],
       ['Build', from((s) => s.module?.build_id ?? 'none')],
       [
-        'Partial bitstream SHA-256',
+        'Bitstream SHA-256',
         from((s) => (s.module?.partial_sha256 ? shortHash(s.module.partial_sha256) : 'none')),
         () => state.status?.module?.partial_sha256 ?? '',
       ],
@@ -69,8 +69,8 @@ export function systemView(): { panel: HTMLElement; update(): void } {
         from((s) => `${shortHash(s.firmware.static_commit)}${s.firmware.static_clean ? '' : ', built from a modified tree'}`),
         () => state.status?.firmware.static_commit ?? '',
       ],
-      ['Static design committed', from((s) => formatUnixTime(s.firmware.static_commit_time))],
-      ['Modules built for this static design', from((s) => yesNo(s.firmware.manifest_static_match))],
+      ['Design committed', from((s) => formatUnixTime(s.firmware.static_commit_time))],
+      ['Modules match design', from((s) => yesNo(s.firmware.manifest_static_match))],
       ['Kernel', from((s) => s.firmware.kernel)],
       ['SD card bundle', from((s) => s.firmware.bundle_repo ?? 'not reported')],
     ]),
@@ -93,34 +93,22 @@ export function systemView(): { panel: HTMLElement; update(): void } {
   };
 }
 
-/* Builds the counters card and returns it with its redraw function */
-export function countersView(): { panel: HTMLElement; update(): void } {
+/* Builds the counters card, and the spectrum's counters for its own card, and returns them with their redraw function */
+export function countersView(): { panel: HTMLElement; spectrum: HTMLElement; update(): void } {
   const { panel, content } = card('Counters', 'counters');
   const sections = [
-    section('Decoder module, since its stream started', [
+    section('Decoder, this stream', [
       counter('Input samples', 'input_samples'),
       counter('Frames produced', 'output_frames'),
       counter('Frames skipped by the module', 'dropped_frames'),
       counter('Frames with saturation', 'saturated_frames'),
     ]),
-    section('Shell and service, since the service started', [
+    section('Errors since the service started', [
       counter('Input overruns', 'overruns'),
       counter('DMA errors', 'dma_errors'),
       counter('Framing errors', 'framing_errors'),
       counter('Failed switches', 'switch_failures'),
       counter('Recovered faults', 'recoverable_errors'),
-    ]),
-    section('Spectrum, since its epoch started', [
-      spectrumCounter('Spectrum input samples', 'input_samples'),
-      spectrumCounter('Samples used in an FFT', 'samples_used'),
-      spectrumCounter('Rows produced', 'output_frames'),
-      spectrumCounter('Rows skipped', 'dropped_frames'),
-      spectrumCounter('Rows with saturation', 'saturated_frames'),
-    ]),
-    section('Spectrum shell and service, since the service started', [
-      spectrumCounter('Spectrum input overruns', 'overruns'),
-      spectrumCounter('Spectrum DMA errors', 'dma_errors'),
-      spectrumCounter('Spectrum framing errors', 'framing_errors'),
     ]),
     section('Browser link', [
       counter('Connected pages', 'ws_clients'),
@@ -129,5 +117,15 @@ export function countersView(): { panel: HTMLElement; update(): void } {
     ]),
   ];
   content.append(...sections.map((entry) => entry.element));
-  return { panel, update: () => sections.forEach((entry) => entry.update()) };
+  const spectrum = section('Counters', [
+    spectrumCounter('Input samples', 'input_samples'),
+    spectrumCounter('Samples used in an FFT', 'samples_used'),
+    spectrumCounter('Rows produced', 'output_frames'),
+    spectrumCounter('Rows skipped', 'dropped_frames'),
+    spectrumCounter('Rows with saturation', 'saturated_frames'),
+    spectrumCounter('Input overruns', 'overruns'),
+    spectrumCounter('DMA errors', 'dma_errors'),
+    spectrumCounter('Framing errors', 'framing_errors'),
+  ]);
+  return { panel, spectrum: spectrum.element, update: () => [...sections, spectrum].forEach((entry) => entry.update()) };
 }

@@ -175,7 +175,7 @@ no other web server.
 |---|---|
 | Actor | operator |
 | Precondition | state IDLE or ACTIVE |
-| Steps | set center frequency, sample rate, RF bandwidth, gain mode and gain, antenna port |
+| Steps | set center frequency, sample rate, RF bandwidth, gain mode and gain; antenna port through the API only |
 | Outcome | the service validates the request, applies it through the AD9363 IIO interface, reports the actual values |
 | Failure | out-of-range value: rejected with a reason.  Values outside 325 MHz to 3.8 GHz or above 20 MHz bandwidth are accepted but flagged as unguaranteed |
 

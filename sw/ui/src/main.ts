@@ -5,7 +5,8 @@
 import './style.css';
 import { getProfiles, getStatus } from './api';
 import { el, setText } from './dom';
-import { formatHz } from './format';
+import { formatHz, tidyHz } from './format';
+import { installHelp } from './help';
 import { fmFrame, fmReset, fmView } from './fm';
 import { countFrame, resetFrames } from './frames';
 import { modeView, STAGE_TEXT } from './mode';
@@ -25,25 +26,25 @@ const DIAGNOSTICS_KEY = 'plutosky.diagnostics';
 
 const LINK_TEXT: Record<Link, string> = {
   connecting: 'Connecting',
-  live: 'Live',
+  live: 'Connected',
   polling: 'Polling: live link closed',
   down: 'No answer from the service',
 };
 
 const DFX_TEXT: Record<DfxState, string> = {
   IDLE: 'Stopped',
-  ACTIVE: 'Running',
+  ACTIVE: 'Connected',
   SWITCHING: 'Switching',
   DEGRADED: 'Degraded',
 };
 
-/* The collapsible section for the cards a developer reads; whether it is open is kept in this browser */
-function diagnostics(...panels: HTMLElement[]): HTMLElement {
+/* The collapsible section for the cards a developer reads, in columns; whether it is open is kept in this browser */
+function diagnostics(...columns: HTMLElement[][]): HTMLElement {
   const section = el(
     'details',
     'diagnostics',
-    el('summary', '', el('span', 'title', 'Diagnostics'), el('span', 'hint', 'stream, counters, module, firmware and service')),
-    el('div', 'diagnostics-grid', ...panels),
+    el('summary', '', el('span', 'title', 'Diagnostics')),
+    el('div', 'diagnostics-grid', ...columns.map((panels) => el('div', 'diagnostics-column', ...panels))),
   );
   try {
     section.open = localStorage.getItem(DIAGNOSTICS_KEY) === 'open';
@@ -156,8 +157,7 @@ function handleEvent(event: ServerEvent): void {
 }
 
 function buildPage(root: HTMLElement): void {
-  const link = el('span', 'badge');
-  const dfx = el('span', 'badge');
+  const badge = el('span', 'badge');
   const module = el('span', 'headline');
   const tuning = el('span', 'headline');
   const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
@@ -168,12 +168,13 @@ function buildPage(root: HTMLElement): void {
   const spectrumFailure = el('p', 'banner error');
   spectrumFailure.id = 'spectrum-failure';
   spectrumFailure.hidden = true;
-  const header = el('header', 'appbar', el('h1', '', 'PlutoSky'), el('div', 'strip', link, dfx, module, tuning));
+  const header = el('header', 'appbar', el('h1', '', 'PlutoSky'), el('div', 'strip', module, tuning, badge));
   const fm = fmView();
   const mode = modeView();
   const recorder = recorderView();
   const radio = radioView();
   const spectrum = spectrumView({
+    band: () => fm.band(),
     tuned: () => fm.tuned(),
     pick: (hz) => (fm.active() ? fm.pick(hz) : radio.pick(hz)),
   });
@@ -181,6 +182,7 @@ function buildPage(root: HTMLElement): void {
   const stream = streamView();
   const system = systemView();
   const counters = countersView();
+  spectrum.details.append(counters.spectrum);
   root.append(
     header,
     mock,
@@ -192,21 +194,22 @@ function buildPage(root: HTMLElement): void {
       el('div', 'primary', spectrum.panel),
       el('aside', 'controls', mode.panel, fm.panel, radio.panel, recorder.panel, settings.panel),
     ),
-    diagnostics(stream.panel, counters.panel, system.panel),
+    diagnostics([stream.panel, fm.details], [spectrum.details, counters.panel], [system.panel]),
   );
 
   subscribe(() => {
     const status = state.status;
-    setText(link, LINK_TEXT[state.link]);
-    link.className = `badge ${state.link === 'live' ? 'ok' : state.link === 'connecting' ? '' : 'warn'}`;
-    dfx.hidden = module.hidden = tuning.hidden = status === null;
+    // one badge: the link while it is not live, else the decoder; quiet while all is well
+    const dfxState = status?.dfx.state;
+    const stage = status?.dfx.stage ? `: ${STAGE_TEXT[status.dfx.stage] ?? status.dfx.stage}` : '';
+    const linked = state.link === 'live';
+    setText(badge, linked ? (dfxState ? `${DFX_TEXT[dfxState] ?? dfxState}${stage}` : 'Connected') : LINK_TEXT[state.link]);
+    badge.className = `badge ${linked ? `state-${(dfxState ?? 'ACTIVE').toLowerCase()}` : state.link === 'connecting' ? '' : 'warn'}`;
+    badge.dataset.link = state.link;
+    module.hidden = tuning.hidden = status === null;
     if (status) {
-      const stage = status.dfx.stage ? `: ${STAGE_TEXT[status.dfx.stage] ?? status.dfx.stage}` : '';
-      setText(dfx, `${DFX_TEXT[status.dfx.state] ?? status.dfx.state}${stage}`);
-      dfx.className = `badge state-${status.dfx.state.toLowerCase()}`;
-      dfx.title = `Reconfiguration state ${status.dfx.state}`;
       setText(module, status.module ? (loadedProfile()?.title ?? status.module.profile ?? 'Unknown module') : 'No module');
-      setText(tuning, `Center ${formatHz(status.radio.center_frequency_hz)}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
+      setText(tuning, `Center ${formatHz(tidyHz(status.radio.center_frequency_hz))}, ${formatHz(status.radio.sample_rate_sps).replace('Hz', 'SPS')}`);
       mock.hidden = status.service.backend !== 'mock';
       // shown for as long as the failed switch is the latest one; a later success clears it
       const error = status.dfx.last_error;
@@ -236,6 +239,7 @@ function buildPage(root: HTMLElement): void {
 
 function start(): void {
   buildPage(document.getElementById('app')!);
+  installHelp();
   changed();
 
   connectSocket({

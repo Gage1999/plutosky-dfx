@@ -4,8 +4,8 @@
  * The metadata of a recording this page started is saved by itself once the recording is done
  */
 import { ApiError, postCapture, stopCapture } from './api';
-import { card, el, setText, valueTable } from './dom';
-import { formatCount, formatHz, formatMB, formatMiB, formatSeconds, trimmed } from './format';
+import { el, foldingCard, setText, valueTable } from './dom';
+import { formatCount, formatHz, formatMB, formatMiB, formatSeconds, tidyHz, trimmed } from './format';
 import { changed, state } from './state';
 import type { Capture, CaptureRequest } from './types';
 
@@ -115,7 +115,7 @@ function inputRow(label: string, input: HTMLInputElement, unit: string, hint: st
 
 /* Builds the recorder card and returns it with its redraw function */
 export function recorderView(): { panel: HTMLElement; update(): void } {
-  const { panel, content } = card('Recorder', 'recorder');
+  const { panel, content, open } = foldingCard('Recorder', 'recorder', false);
   const summary = el('p', 'summary');
   const outlook = el('p', 'outlook');
   const lengthInput = el('input');
@@ -147,6 +147,8 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
   // the recording this page started, whose metadata it saves
   let ownId: number | null = null;
   let metaSavedFor: number | null = null;
+  // the recording the card was last unfolded for
+  let openedFor: number | null = null;
   // what the page has seen of the latest recording
   let followed: number | null = null;
   let lastSeen: Capture | null = null;
@@ -179,7 +181,7 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     ['File', () => `${capture()?.file_name ?? ''}.sigmf-data`],
     ['Tuning', () => {
       const current = capture();
-      return current ? `${formatHz(current.center_frequency_hz)}, ${formatHz(current.sample_rate_sps).replace('Hz', 'SPS')}` : '';
+      return current ? `${formatHz(tidyHz(current.center_frequency_hz))}, ${formatHz(current.sample_rate_sps).replace('Hz', 'SPS')}` : '';
     }],
     ['Elapsed', () => (startedAt === null ? '' : formatSeconds(((endedAt ?? performance.now()) - startedAt) / 1000))],
     ['Signal captured', () => {
@@ -240,18 +242,12 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     const status = state.status!;
     const rate = status.radio.sample_rate_sps;
     const dataRate = rate * BYTES_PER_SAMPLE;
-    let text = `At ${formatHz(rate).replace('Hz', 'SPS')} the radio makes ${formatMB(dataRate)}/s.`;
+    const makes = `Records ${formatMB(dataRate)}/s`;
     const link = savedLinkRate();
     const ring = status.capture?.ring_bytes;
-    if (link !== null && dataRate <= link * FILLING_MARGIN) {
-      text += ` The last recording sent up to ${formatMB(link)}/s, so the link should keep up.`;
-    } else if (link !== null) {
-      const fills = ring ? `the ${formatMiB(ring)} buffer fills in about ${formatSeconds(ring / (dataRate - link))}` : "the board's buffer fills";
-      text += ` The last recording sent up to ${formatMB(link)}/s: if the link is no faster, ${fills} and the recording ends early.`;
-    } else if (ring) {
-      text += ` The board buffers up to ${formatMiB(ring)} while the link falls behind.`;
-    }
-    return text;
+    if (link === null) return makes;
+    if (dataRate <= link * FILLING_MARGIN) return `${makes}, the link should keep up`;
+    return `${makes}, faster than the link: may stop ${ring ? `after about ${formatSeconds(ring / (dataRate - link))}` : 'early'}`;
   };
 
   record.addEventListener('click', async () => {
@@ -312,6 +308,10 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     follow(current);
     const supported = status.capabilities.captures;
     const active = current !== null && current.state !== 'done';
+    if (active && current.capture_id !== openedFor) {
+      openedFor = current.capture_id;
+      open();
+    }
 
     if (!supported) {
       setText(summary, 'This static design has no capture path, so the board cannot record.');
@@ -319,8 +319,9 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
       const own = current.capture_id === ownId ? '' : ' It was started from another page, which is saving the file.';
       setText(summary, `${STATE_TEXT[current.state]}.${own}`);
     } else {
-      setText(summary, 'Records the raw IQ of the whole band; the browser saves it as it arrives.');
+      setText(summary, '');
     }
+    summary.hidden = summary.textContent === '';
     setText(outlook, supported ? describeOutlook() : '');
     outlook.hidden = active || !supported;
 

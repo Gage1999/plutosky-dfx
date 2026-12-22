@@ -27,14 +27,15 @@ export function modeView(): { panel: HTMLElement; update(): void } {
   const summary = el('p', 'summary');
   const select = el('select');
   select.id = 'mode-select';
-  const label = el('label', '', 'Switch to');
-  label.htmlFor = select.id;
+  select.setAttribute('aria-label', 'Decoder');
   const button = el('button', 'primary', 'Switch');
   button.type = 'button';
   const result = el('p', 'result');
   // the parameters a load of the chosen profile must give, which have no default
   const required = el('div');
-  content.append(summary, el('div', 'field', label, el('div', 'control', select)), required, el('div', 'actions', button), result);
+  const chooser = el('div', 'chooser', select, button);
+  const below = el('div', 'actions');
+  content.append(summary, chooser, required, below, result);
   let requiredFor: string | null = null;
   let fields: { schema: ParameterSchema; field: Field }[] = [];
 
@@ -116,23 +117,18 @@ export function modeView(): { panel: HTMLElement; update(): void } {
     }
     if (!picked && loaded) select.value = loaded.name;
     if (select.value !== requiredFor) buildRequired(select.value);
-    required.hidden = select.value === loaded?.name;
+    required.hidden = select.value === loaded?.name || fields.length === 0;
 
     const switching = status.dfx.state === 'SWITCHING';
-    if (switching) {
-      const stage = status.dfx.stage;
-      setText(
-        summary,
-        `Switching${stage ? `: ${STAGE_TEXT[stage] ?? stage}` : ''}. The decoder's stream is stopped until the new module is checked; the spectrum keeps running.`,
-      );
-    } else if (loaded) {
-      setText(summary, `Loaded: ${loaded.title} (${loaded.name} ${loaded.version}).`);
-    } else {
-      setText(summary, status.module ? 'The loaded module is not a known profile.' : 'No module is loaded.');
-    }
+    setText(summary, loaded || switching ? '' : status.module ? 'The loaded module is not a known profile.' : 'No module is loaded.');
+    summary.hidden = summary.textContent === '';
+    // under the values it sends when there are any, else beside the list
+    const place = required.hidden ? chooser : below;
+    if (button.parentElement !== place) place.append(button);
+    below.hidden = required.hidden;
     panel.classList.toggle('switching', switching);
     const reload = select.value !== '' && select.value === loaded?.name;
-    setText(button, reload ? 'Reload' : 'Switch');
+    setText(button, switching ? 'Switching' : reload ? 'Reload' : 'Switch');
     button.classList.toggle('quiet', reload);
     button.disabled = busy || switching || !select.value;
     select.disabled = busy || switching;

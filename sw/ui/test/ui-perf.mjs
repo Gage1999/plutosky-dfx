@@ -2,8 +2,7 @@
  * Browser measurements of the spectrum view against a running service
  * Loads the page in headless Chromium, counts animation frames while static spectrum rows arrive,
  * and times how long a gain step at the radio takes to appear in the waterfall
- * Usage: ui-perf.mjs --url <base-url> [--seconds <per-run>] [--steps <gain-steps>] [--fixed-range]
- * With --fixed-range the waterfall colors do not follow the noise floor
+ * Usage: ui-perf.mjs --url <base-url> [--seconds <per-run>] [--steps <gain-steps>]
  * The module stream is stopped meanwhile; it, the spectrum settings and the radio are put back before it ends
  */
 import { parseArgs } from 'node:util';
@@ -14,7 +13,6 @@ const { values: options } = parseArgs({
     url: { type: 'string' },
     seconds: { type: 'string', default: '10' },
     steps: { type: 'string', default: '40' },
-    'fixed-range': { type: 'boolean', default: false },
   },
 });
 
@@ -184,10 +182,8 @@ async function run(base) {
     await request(base, 'PUT', '/api/v1/spectrum', { run: true, parameters: RUNS[0] });
     await page.goto(base);
     await page.locator('canvas.waterfall').waitFor();
-    if (options['fixed-range']) await page.locator('#waterfall-auto').uncheck();
     console.log(
-      `ui-perf: ${base}, ${await browser.version()} headless, page 1280 x 1000, ` +
-        `colors ${options['fixed-range'] ? 'fixed' : 'following the floor'}`,
+      `ui-perf: ${base}, ${await browser.version()} headless, page 1280 x 1000`,
     );
 
     console.log(`frame rate, ${seconds} s each:`);
@@ -245,7 +241,7 @@ async function run(base) {
 }
 
 if (!options.url) {
-  console.error('usage: ui-perf.mjs --url <base-url> [--seconds <per-run>] [--steps <gain-steps>] [--fixed-range]');
+  console.error('usage: ui-perf.mjs --url <base-url> [--seconds <per-run>] [--steps <gain-steps>]');
   process.exit(2);
 }
 run(options.url.replace(/\/$/, '')).then(

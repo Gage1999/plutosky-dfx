@@ -642,7 +642,7 @@ Rules:
   it is heard.  About 1.5 s.  The band, 88.1 to 107.9 MHz, stays inside
   the usable +-10.9 MHz from any center within 1 MHz of 98.0
 - After that the service never moves the center by itself.  The user may
-  set it by hand on the radio card, and an Auto center control on the FM
+  set it by hand on the radio card, and a Reduce interference control on the FM
   card runs the park again
 - A radio rate written while `fm-v1` runs moves to the nearest whole R
   from 5 to 128, and the reply gives the rate set

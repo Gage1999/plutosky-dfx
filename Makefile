@@ -504,7 +504,7 @@ ui-board-test: $(UI_PACKAGES)
 	@test -f $(SVC_BOARD_URL) || { echo "ui-board-test: run make deploy first"; exit 1; }
 	node $(UI_SRC)/test/ui-test.mjs --url $$(cat $(SVC_BOARD_URL))
 
-# measurements only, no pass condition; UI_PERF_ARGS="--seconds N --steps N --fixed-range"
+# measurements only, no pass condition; UI_PERF_ARGS="--seconds N --steps N"
 ui-perf: $(UI_PACKAGES)
 	@test -f $(SVC_BOARD_URL) || { echo "ui-perf: run make deploy first"; exit 1; }
 	node $(UI_SRC)/test/ui-perf.mjs --url $$(cat $(SVC_BOARD_URL)) $(UI_PERF_ARGS)

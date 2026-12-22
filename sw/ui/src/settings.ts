@@ -3,7 +3,7 @@
  * sending only the fields the user changed
  */
 import { ApiError, getStatus, putParameters } from './api';
-import { card, el, setText } from './dom';
+import { el, foldingCard, setText } from './dom';
 import { Field } from './field';
 import { displayValue, parameterControl, parameterHint, parameterTitle, parameterUnit, readValue } from './parameters';
 import { rememberValue } from './remember';
@@ -12,8 +12,7 @@ import type { ParameterSchema, ParameterValues, Profile } from './types';
 
 /* Builds the decoder settings card and returns it with its redraw function */
 export function settingsView(): { panel: HTMLElement; update(): void } {
-  const { panel, content } = card('Decoder settings', 'settings');
-  const summary = el('p', 'summary');
+  const { panel, content } = foldingCard('Decoder settings', 'settings', false);
   const form = el('form', 'form');
   const fieldRows = el('div');
   const apply = el('button', 'primary', 'Apply');
@@ -22,7 +21,7 @@ export function settingsView(): { panel: HTMLElement; update(): void } {
   revert.type = 'button';
   const result = el('p', 'result');
   form.append(fieldRows, el('div', 'actions', apply, revert), result);
-  content.append(summary, form);
+  content.append(form);
 
   let busy = false;
   let builtFor: string | null = null;
@@ -43,7 +42,6 @@ export function settingsView(): { panel: HTMLElement; update(): void } {
     });
     fieldRows.replaceChildren(...fields.map(({ field }) => field.row));
     panel.hidden = fields.length === 0;
-    setText(summary, profile ? `For ${profile.title} (${profile.name}).` : '');
   };
 
   const update = () => {

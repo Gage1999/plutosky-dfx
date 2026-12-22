@@ -354,12 +354,16 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | an FFT size chosen on the page is applied with the averaging chosen again; the new spectrum epoch starts the waterfall again at the new width; a chosen row time is applied | UI-05 |
 | over 4 s of one spectrum epoch, the share of samples used and the rows per second on the page are within 2 points and 1 row per second of the spectrum counters | |
 | averaging fixed through the API is shown as fixed, and the next change on the page makes it automatic again | |
-| with fixed averaging, 16 FFTs per row: the line reports the strongest bin's average and peak; the pointer reads both for one bin | SPEC-02 |
+| with fixed averaging, 16 FFTs per row: the line reports the strongest bin's frequency and peak; the pointer reads both for one bin | SPEC-02 |
 | mock only: the strongest bin is the fake's tone at -12.0 dBFS in both, at its frequency; the newest waterfall row is red there and not at the noise floor | |
-| mock only: the waterfall starts on the peak, its color range on the peak's noise floor, -75 to -25 dBFS, and the floor is dark blue; with following off a typed range repaints the rows already shown and an unusable one is refused with a message; following again keeps the span | |
-| mock only: the average in the waterfall follows the average floor, -80 dBFS, and the peak can be chosen again; the pointer on the fake's burst reads -30 dBFS in the peak and 12 dB less in the average of 16 blocks | |
+| mock only: the waterfall starts on the peak, its color range on the peak's noise floor, -75 to -25 dBFS, and the floor is dark blue; a typed range repaints the rows already shown and an unusable one is refused with a message; it stays while rows arrive; Fit to noise floor keeps the span, cut short at 0 dBFS | |
+| mock only: the average in the waterfall is fitted to the average floor, -80 dBFS, and the peak can be chosen again; the pointer on the fake's burst reads -30 dBFS in the peak and 12 dB less in the average of 16 blocks | |
 | a retune starts the waterfall again under a new spectrum epoch; mock only: the fake's tone then reads at its new frequency | UI-05 |
 | the eight spectrum counters are shown | |
+| live numbers change at most twice a second while audio plays | |
+| the waterfall keeps its picture when its height changes | |
+| a tooltip shows and goes; every setting beside the spectrum has one | |
+| with `fm-v1` loaded the spectrum shows only 88 to 108 MHz, with the station mark at its frequency and the axis labelled at station frequencies; the full span is back once another decoder is loaded | |
 | the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-08 |
 | Reload from the page loads the module again and starts its stream; mock only: during the switch the page shows the switching state and its stage, says the spectrum keeps running, and the controls are off | UI-05 |
 | the spectrum keeps its epoch and its waterfall through that switch; the module and stream state are as before | |
@@ -369,7 +373,7 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | suspending the page's audio context for 1 s, which stops its clock while frames keep coming: the backlog is dropped and shown, no underrun is counted and the level meter reads on | NBFM-03 |
 | a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
 | the spectrum marks the station; a click on the spectrum tunes the nearest 100 kHz and the mark follows; + beside the station steps it 100 kHz and tunes; Enter in the field tunes | |
-| Tune sets the station with no new epoch; a saved preset tunes back; Auto center moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
+| Tune sets the station with no new epoch; a saved preset tunes back; Reduce interference moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
 | mock only: a 1 s recording meets the fault before the third block; the card names the samples lost, the cause and where the file ends, in red; the saved file ends there and the metadata places the gap | UI-10, IQ-08 |
@@ -524,8 +528,7 @@ module `spectrum-v1`.
   one whole period for the next row.  The shortest times show the path
   itself: FFT, DMA, service, network and page
 - Options, passed through `UI_PERF_ARGS`: `--seconds N` per frame rate run,
-  `--steps N` gain steps, `--fixed-range` to turn off the color range that
-  follows the floor
+  `--steps N` gain steps
 - The spectrum settings, the module's stream and the radio settings are put
   back at the end
 

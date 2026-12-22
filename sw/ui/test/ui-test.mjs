@@ -110,10 +110,14 @@ async function run(base) {
     return latest;
   };
   // where a frequency is on the spectrum line: its plot area has margins of 46 and 10 pixels
+  // while fm-v1 is loaded only the FM band, 88 to 108 MHz, is shown
   const plotPoint = async (hz) => {
-    const { radio } = await getStatus();
+    const { radio, module } = await getStatus();
+    const fm = module?.profile === 'fm-v1';
+    const low = Math.max(radio.center_frequency_hz - radio.sample_rate_sps / 2, fm ? 88e6 : 0);
+    const high = Math.min(radio.center_frequency_hz + radio.sample_rate_sps / 2, fm ? 108e6 : Infinity);
     const box = await page.locator('canvas.spectrum-line').boundingBox();
-    return { x: box.x + 46 + ((hz - radio.center_frequency_hz) / radio.sample_rate_sps + 0.5) * (box.width - 56), y: box.y + 100 };
+    return { x: box.x + 46 + ((hz - low) / (high - low)) * (box.width - 56), y: box.y + 100 };
   };
   const frequency = page.locator('#field-center-frequency');
   const radioResult = page.locator('.card.radio .result');
@@ -126,14 +130,21 @@ async function run(base) {
   const before = await getStatus();
   await page.goto(`${base}/`);
   try {
-    await page.locator('header .badge.ok', { hasText: 'Live' }).waitFor();
+    await page.locator('header .badge[data-link="live"]').waitFor();
     check('the page loads and its live link opens (UI-01)', true);
+    check('the recorder and decoder settings start folded, the radio open',
+      (await page.locator('button.fold').evaluateAll((list) => list.map((button) => `${button.textContent} ${button.getAttribute('aria-expanded')}`))).join(', ')
+        === 'Radio true, Recorder false, Decoder settings false');
+    for (const title of ['Recorder', 'Decoder settings']) {
+      const fold = page.locator('button.fold', { hasText: title });
+      if (await fold.isVisible()) await fold.click();
+    }
     // the stream, counters and system cards are in the diagnostics section, closed until opened
     if (!(await page.locator('details.diagnostics').evaluate((section) => section.open))) {
       await page.locator('details.diagnostics > summary').click();
     }
   } catch {
-    check('the page loads and its live link opens (UI-01)', false, 'no Live badge');
+    check('the page loads and its live link opens (UI-01)', false, 'no live link');
     await browser.close();
     return false;
   }
@@ -157,7 +168,7 @@ async function run(base) {
     check(`status field "${label}" matches the API (UI-03)`, shown.startsWith(value), `page "${shown}", API "${value}"`);
   }
   check('the radio form shows the frequency, rate and bandwidth read from the device',
-    (await frequency.inputValue()) === mega(before.radio.center_frequency_hz) &&
+    Math.abs(Number(await frequency.inputValue()) * 1e6 - before.radio.center_frequency_hz) <= 5 &&
       (await page.locator('#field-sample-rate').inputValue()) === mega(before.radio.sample_rate_sps) &&
       (await page.locator('#field-rf-bandwidth').inputValue()) === mega(before.radio.rf_bandwidth_hz) &&
       (await page.locator('#field-gain-mode').inputValue()) === before.radio.gain_mode);
@@ -173,10 +184,10 @@ async function run(base) {
   check('all twelve counters are shown as numbers (UI-03)', counterValues.every(Number.isFinite),
     counterValues.join(' '));
   const spectrumLabels = [
-    'Spectrum input samples', 'Samples used in an FFT', 'Rows produced', 'Rows skipped', 'Rows with saturation',
-    'Spectrum input overruns', 'Spectrum DMA errors', 'Spectrum framing errors',
+    'Input samples', 'Samples used in an FFT', 'Rows produced', 'Rows skipped', 'Rows with saturation',
+    'Input overruns', 'DMA errors', 'Framing errors',
   ];
-  const spectrumValues = await Promise.all(spectrumLabels.map((label) => cellNumber('counters', label)));
+  const spectrumValues = await Promise.all(spectrumLabels.map((label) => cellNumber('spectrum-details', label)));
   check('the eight spectrum counters are shown as numbers', spectrumValues.every(Number.isFinite), spectrumValues.join(' '));
   // the count arrives with the first status event, up to a second after the page opens
   await sleep(1500);
@@ -247,7 +258,7 @@ async function run(base) {
     check('Start stream puts the service in ACTIVE', status.dfx.state === 'ACTIVE', status.dfx.state);
     const received = await cellNumber('stream', 'Frames received by this page');
     check('the page receives binary frames', received > 0, `${received} frames`);
-    check('every test frame has the right pattern', (await cellNumber('stream', 'Frames with a wrong test pattern')) === 0);
+    check('every test frame has the right pattern', (await cellNumber('stream', 'Wrong test patterns')) === 0);
 
     const epochBefore = status.dfx.stream_epoch;
     const fastPeriod = originalPeriod === 50000 ? 40000 : 50000;
@@ -263,7 +274,7 @@ async function run(base) {
     const rate = await cellNumber('stream', 'Frames per second');
     check('the frame rate on the page follows the new period', rate >= 0.7 * (1e6 / fastPeriod) && rate <= 21, `${rate} per second`);
     check('no frame from the old epoch was counted in the new one',
-      (await cellNumber('stream', 'Frames with a wrong test pattern')) === 0);
+      (await cellNumber('stream', 'Wrong test patterns')) === 0);
 
     await period.fill('0');
     await parameterApply.click();
@@ -309,6 +320,7 @@ async function run(base) {
   const pointer = page.locator('#spectrum-pointer');
   const averaging = page.locator('#spectrum-averaging');
   const usage = page.locator('#spectrum-usage');
+  const rowRate = page.locator('#spectrum-row-rate');
   const fftSize = page.locator('#spectrum-fft-size');
   const rowTime = page.locator('#spectrum-row-time');
   const waterfallRows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
@@ -375,8 +387,8 @@ async function run(base) {
     const counted = (key) => second.spectrum.counters[key] - first.spectrum.counters[key];
     const apiShare = (100 * counted('samples_used')) / counted('input_samples');
     const apiRows = counted('output_frames') / seconds;
-    const usageText = await usage.innerText();
-    const shown = usageText.match(/^(\d+(?:\.\d+)?) % of the samples; a row every \d+(?:\.\d)? ms, (\d+(?:\.\d)?) per second$/);
+    const usageText = `${await usage.innerText()}; ${await rowRate.innerText()}`;
+    const shown = usageText.match(/^(\d+(?:\.\d+)?) %; (\d+(?:\.\d)?) per second, every \d+(?:\.\d)? ms$/);
     check('the share of samples used and the row rate match the spectrum counters',
       shown !== null && Math.abs(Number(shown[1]) - apiShare) <= 2 && Math.abs(Number(shown[2]) - apiRows) <= 1,
       `page "${usageText}", counters ${apiShare.toFixed(1)} % and ${apiRows.toFixed(1)} rows/s`);
@@ -402,12 +414,13 @@ async function run(base) {
     check('the waterfall has one row per pixel of its height, taller than 256 in a 1000 pixel window', fit[0] === fit[1] && fit[0] > 256,
       `rows ${fit[0]}, height ${fit[1]}`);
     const size = 1024;
-    const summary = await spectrumReadout.innerText();
+    const readoutText = async (block) => (await block.innerText()).replace(/\s+/g, ' ').trim();
+    const summary = await readoutText(spectrumReadout);
     if (mock) {
       status = await getStatus();
       const toneMhz = ((status.radio.center_frequency_hz + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
       check('the line shows the mock tone at its level and frequency, in the average and the peak',
-        summary.startsWith(`Strongest bin: average -12.0 dBFS, peak -12.0 dBFS at ${toneMhz} MHz`), summary);
+        summary === `Strongest ${toneMhz} MHz -12 dBFS`, summary);
       // the tone is one eighth of the sample rate above the center, which is the middle column
       const [tone, floor] = await page.evaluate((columns) => {
         const context = document.querySelector('canvas.waterfall').getContext('2d');
@@ -421,27 +434,44 @@ async function run(base) {
       const repainted = () => page.waitForFunction(() => document.querySelector('canvas.waterfall').dataset.stale === '0');
       const weakest = page.locator('#waterfall-min');
       const strongest = page.locator('#waterfall-max');
-      const follow = page.locator('#waterfall-auto');
+      const fit = page.locator('#waterfall-fit');
       const source = page.locator('#waterfall-source');
       check('the waterfall starts on the peak', (await source.inputValue()) === 'peak'
         && (await page.evaluate(() => document.querySelector('canvas.waterfall').dataset.source)) === 'peak');
-      // the peak of 16 blocks of noise stands 5.3 dB above their average: the mock floor reads -75 dBFS in the peak
-      check('the waterfall colors start by following the noise floor: the mock peak floor of -75 dBFS, 50 dB to the strongest color',
-        (await follow.isChecked()) && (await weakest.isDisabled()) && (await strongest.isDisabled()) &&
-          (await weakest.inputValue()) === '-75' && (await strongest.inputValue()) === '-25',
+      // the peak of 16 blocks of noise stands 5.3 dB above their average: the mock floor is -74.4 to -74.9 dBFS in the peak
+      const onPeakFloor = async (span) => {
+        const low = Number(await weakest.inputValue());
+        return (low === -75 || low === -74) && (span === undefined || Number(await strongest.inputValue()) - low === span);
+      };
+      check('the waterfall colors start fitted to the noise floor: the mock peak floor of -75 dBFS, 50 dB to the strongest color',
+        (await onPeakFloor(50)),
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
       const floorColor = await page.evaluate((x) => [...document.querySelector('canvas.waterfall').getContext('2d').getImageData(x, 3, 1, 1).data],
         size / 2 + size / 4);
       check('the noise floor is dark blue', floorColor[0] === 0 && floorColor[1] < 60 && floorColor[2] >= 72 && floorColor[2] < 190,
         `rgb ${floorColor.slice(0, 3)}`);
       const narrow = await tonePixel();
-      await follow.uncheck();
-      check('with following off the two levels can be typed', !(await weakest.isDisabled()) && !(await strongest.isDisabled()));
       await weakest.fill('-120');
       await strongest.fill('0');
       await repainted();
       const wide = await tonePixel();
       check('a new color range repaints the rows already shown', narrow < 140 && wide > 180, `red ${narrow} then ${wide}`);
+      // the message takes height from the waterfall; read it in the frame of the resize, after the page's own observer
+      const resizedTone = await page.evaluate((x) => new Promise((resolve) => {
+        const canvas = document.querySelector('canvas.waterfall');
+        const input = document.querySelector('#waterfall-min');
+        const before = canvas.clientHeight;
+        const observer = new ResizeObserver(() => {
+          if (canvas.clientHeight === before) return;
+          observer.disconnect();
+          resolve(canvas.getContext('2d').getImageData(x, 3, 1, 1).data[0]);
+        });
+        observer.observe(canvas);
+        setTimeout(() => resolve('no resize'), 3000);
+        input.value = '10';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }), size / 2 + size / 8);
+      check('the waterfall keeps its picture when its height changes', resizedTone === wide, `red ${wide} then ${resizedTone}`);
       await weakest.fill('10');
       const rangeError = page.locator('.card.spectrum .field-error');
       check('a range that is not usable is refused with a message and the old one stays',
@@ -449,38 +479,52 @@ async function run(base) {
       await weakest.fill('-90');
       await strongest.fill('-40');
       check('the message goes when the range is usable again', (await rangeError.innerText()) === '');
-      await follow.check();
-      await repainted();
-      check('following again moves the typed range back onto the noise floor, keeping its span',
-        (await weakest.inputValue()) === '-75' && (await strongest.inputValue()) === '-25' && (await tonePixel()) === narrow,
+      await sleep(500);
+      check('a typed range stays while rows arrive', (await weakest.inputValue()) === '-90' && (await strongest.inputValue()) === '-40',
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      await fit.click();
+      await repainted();
+      check('Fit to noise floor moves the typed range back onto the floor, keeping its span',
+        (await onPeakFloor(50)) && (await tonePixel()) === narrow,
+        `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      await weakest.fill('-120');
+      await strongest.fill('0');
+      await fit.click();
+      await repainted();
+      check('fitting a wide range still starts at the noise floor, with the strongest color at 0 dBFS',
+        (await onPeakFloor()) && (await strongest.inputValue()) === '0',
+        `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
+      await weakest.fill('-90');
+      await strongest.fill('-40');
+      await fit.click();
+      await repainted();
       await source.selectOption('average');
       await repainted();
-      check('the average in the waterfall follows the mock average floor of -80 dBFS',
+      check('the average in the waterfall is fitted to the mock average floor of -80 dBFS',
         (await weakest.inputValue()) === '-80' && (await strongest.inputValue()) === '-30'
           && (await page.evaluate(() => document.querySelector('canvas.waterfall').dataset.source)) === 'average',
         `${await weakest.inputValue()} to ${await strongest.inputValue()}`);
       await source.selectOption('peak');
       await repainted();
-      check('the peak is shown again, on its own floor', (await weakest.inputValue()) === '-75', await weakest.inputValue());
+      check('the peak is shown again, on its own floor', await onPeakFloor(), await weakest.inputValue());
       // the mock burst is in one block of 16, 3/8 of the sample rate above the center: column 7N/8 of the plot
       const burstX = await page.evaluate((columns) => {
         const canvas = document.querySelector('canvas.spectrum-line');
         return 46 + ((7 * columns) / 8 + 0.5) / columns * (canvas.clientWidth - 46 - 10);
       }, size);
       await page.locator('canvas.spectrum-line').hover({ position: { x: burstX, y: 100 } });
-      const burstText = await pointer.innerText();
-      const burstLevels = burstText.match(/average (-?\d+\.\d) dBFS, peak (-?\d+\.\d) dBFS/);
+      const burstText = await readoutText(pointer);
+      const burstLevels = burstText.match(/peak (-?\d+), average (-?\d+) dBFS/);
       check('the burst reads -30 dBFS in the peak and 12 dB lower in the average of 16 blocks',
-        burstLevels !== null && Number(burstLevels[2]) === -30 && Math.abs(Number(burstLevels[1]) - -42) <= 0.1, burstText);
+        burstLevels !== null && Number(burstLevels[1]) === -30 && Number(burstLevels[2]) === -42, burstText);
     } else {
       check('the line reports the strongest bin\'s levels and frequency',
-        /^Strongest bin: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(summary), summary);
+        /^Strongest \d+(\.\d+)? MHz -?\d+ dBFS$/.test(summary), summary);
     }
     await page.locator('canvas.spectrum-line').hover({ position: { x: 400, y: 100 } });
-    await pointer.filter({ hasText: 'Pointer:' }).waitFor();
+    await pointer.filter({ hasText: 'average' }).waitFor();
     check('the pointer reads the levels and frequency of one bin',
-      /^Pointer: average -?\d+\.\d dBFS, peak -?\d+\.\d dBFS at \d+(\.\d+)? MHz/.test(await pointer.innerText()),
+      / \d+(\.\d+)? MHz peak -?\d+, average -?\d+ dBFS$/.test(await readoutText(pointer)),
       await pointer.innerText());
 
     await fftSize.selectOption('11');
@@ -506,7 +550,7 @@ async function run(base) {
       status.spectrum.spectrum_epoch > epochBefore && Number(axisLow) < rowsBefore, `rows ${rowsBefore} then ${axisLow}`);
     if (mock) {
       const toneMhz = ((retuned + status.radio.sample_rate_sps / 8) / 1e6).toFixed(4).replace(/\.?0+$/, '');
-      await spectrumReadout.filter({ hasText: `at ${toneMhz} MHz` }).waitFor();
+      await spectrumReadout.filter({ hasText: `${toneMhz} MHz` }).waitFor();
       check('the frequency axis follows the retune: the mock tone reads at its new frequency', true);
     }
     await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: centerBefore }) });
@@ -519,7 +563,6 @@ async function run(base) {
   } else {
     const modeSelect = page.locator('#mode-select');
     const modeButton = page.locator('.card.mode button.primary');
-    const modeSummary = page.locator('.card.mode .summary');
     const listed = await modeSelect.locator('option:not([disabled])').evaluateAll((list) => list.map((option) => option.value));
     const offered = profiles.filter((profile) => profile.loadable && profile.offered).map((profile) => profile.name);
     check('the decoder list offers every installed decoder and no test module (UI-08)',
@@ -542,9 +585,9 @@ async function run(base) {
     await modeButton.click();
     if (options.spawn) {
       await page.locator('header .badge.state-switching').waitFor();
-      const text = await modeSummary.innerText();
+      const text = await modeButton.innerText();
       check('a switch shows a switching state with its stage, and the controls are off (UI-05)',
-        text.startsWith('Switching') && text.includes('the spectrum keeps running') && (await modeButton.isDisabled()), text);
+        text.startsWith('Switching') && (await modeButton.isDisabled()), text);
     }
     status = await statusWhen((latest) => latest.dfx.transition_id > transitionBefore && latest.dfx.state !== 'SWITCHING', 15000);
     await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
@@ -599,7 +642,7 @@ async function run(base) {
     await page.locator('#fm-play').click();
     await sleep(3000);
     const level = await fmText('fm-level');
-    const levelMatch = /RMS (-?[\d.]+) dBFS, peak (-?[\d.]+) dBFS/.exec(level);
+    const levelMatch = /RMS (-?[\d.]+), peak (-?[\d.]+) dBFS/.exec(level);
     if (mock) {
       check('the level meter reads the mock tone at full modulation: -4.1 dBFS peak and -7.1 dBFS RMS (F12)',
         levelMatch !== null && Math.abs(Number(levelMatch[2]) + 4.08) <= 0.1 && Math.abs(Number(levelMatch[1]) + 7.09) <= 0.1, level);
@@ -611,6 +654,37 @@ async function run(base) {
       check('the three meters show readings while playing', levelMatch !== null && (await fmText('fm-signal')).endsWith('dBFS')
         && (await fmText('fm-swing')).includes('kHz'), `${level}; ${await fmText('fm-signal')}; ${await fmText('fm-swing')}`);
     }
+    const tooltip = page.locator('#tooltip');
+    await page.locator('.meter-row').first().hover();
+    await tooltip.waitFor();
+    const helpText = await tooltip.innerText();
+    await page.mouse.move(0, 0);
+    await tooltip.waitFor({ state: 'hidden' });
+    check('a tooltip explains a meter and goes when the pointer leaves', helpText.startsWith('How strong the station is'), helpText);
+    const beyond = page.locator('.card.radio .outside');
+    await beyond.hover();
+    await tooltip.waitFor();
+    check('settings beyond the rated range are named as working, with a tooltip',
+      (await beyond.innerText()).startsWith("Works, but beyond the chip's rated range: Center frequency")
+        && (await tooltip.innerText()).includes('325 MHz'), await beyond.innerText());
+    await page.mouse.move(0, 0);
+    const unexplained = await page.locator('.controls .field label').evaluateAll((labels) => labels
+      .filter((label) => getComputedStyle(label).cursor !== 'help').map((label) => label.textContent));
+    check('every setting beside the spectrum has a tooltip', unexplained.length === 0, unexplained.join(', '));
+    const changes = await page.evaluate(async () => {
+      const counts = {};
+      const observers = ['fm-queue', 'fm-rate', 'fm-signal-now', 'fm-swing-now', 'fm-level-now', 'spectrum-readout'].map((id) => {
+        counts[id] = 0;
+        const observer = new MutationObserver(() => counts[id]++);
+        observer.observe(document.getElementById(id), { subtree: true, childList: true, characterData: true });
+        return observer;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      observers.forEach((observer) => observer.disconnect());
+      return counts;
+    });
+    check('live numbers change at most twice a second', Object.values(changes).every((count) => count <= 7) && changes['fm-queue'] > 0,
+      JSON.stringify(changes));
     const queueText = await fmText('fm-queue');
     const queued = Number(/^(\d+) ms/.exec(queueText)?.[1]);
     check('playback runs with no underrun and the queue near its 100 ms target (F11)',
@@ -633,7 +707,8 @@ async function run(base) {
     };
     check('the frames held up by the stall do not stay queued', queueBounded(afterHold), afterHold);
     // a suspended context stops its clock while frames keep coming, as an audio device slow to start does
-    const droppedMs = (text) => Number(/dropped (\d+) ms/.exec(text)?.[1] ?? 0);
+    const droppedMs = async () => Number(/^(\d+) ms$/.exec(await fmText('fm-dropped'))?.[1]);
+    const droppedBefore = await droppedMs();
     await page.evaluate(async () => {
       const context = window.audioContexts.at(-1);
       await context.suspend();
@@ -642,10 +717,11 @@ async function run(base) {
     });
     await sleep(1500);
     const afterStall = await fmText('fm-queue');
+    const droppedAfter = await droppedMs();
     check('audio queued while the audio clock stands still is dropped and shown, with no underrun counted',
-      queueBounded(afterStall) && droppedMs(afterStall) - droppedMs(afterHold) >= 500 && (await fmText('fm-underruns')) === '1'
+      queueBounded(afterStall) && droppedAfter - droppedBefore >= 500 && (await fmText('fm-underruns')) === '1'
         && (await fmText('fm-level')).startsWith('RMS'),
-      `${afterHold} -> ${afterStall}; underruns ${await fmText('fm-underruns')}; ${await fmText('fm-level')}`);
+      `${afterHold}, dropped ${droppedBefore} ms -> ${afterStall}, dropped ${droppedAfter} ms; underruns ${await fmText('fm-underruns')}; ${await fmText('fm-level')}`);
 
     // a non-live parameter restarts the stream under a new epoch while playing
     await page.evaluate(() => {
@@ -673,20 +749,41 @@ async function run(base) {
     status = await statusWhen((latest) => latest.module?.parameters.frame_samples === 1920 && latest.dfx.state === 'ACTIVE');
     fmEpoch = status.dfx.stream_epoch;
 
+    const { radio: fmRadio, spectrum: fmSpectrum } = await getStatus();
+    const fmBins = 2 ** fmSpectrum.parameters.fft_log2;
+    const lowHz = fmRadio.center_frequency_hz - fmRadio.sample_rate_sps / 2;
+    const binAt = (hz) => ((hz - lowHz) / fmRadio.sample_rate_sps) * fmBins;
+    const bandBins = Math.min(fmBins, Math.ceil(binAt(108e6))) - Math.max(0, Math.floor(binAt(88e6)));
+    const shownBins = await page.evaluate(() => document.querySelector('canvas.waterfall').width);
+    check('with fm-v1 loaded the spectrum shows only the FM band', bandBins < fmBins && shownBins === bandBins,
+      `${shownBins} of ${fmBins} bins, ${bandBins} in the band`);
+    const axisLabels = (await page.locator('canvas.spectrum-line').getAttribute('data-labels')).split(' ').map(Number);
+    check('the FM axis is labelled at station frequencies, evenly spaced',
+      axisLabels.length >= 5 && axisLabels[0] === 88.1 && axisLabels.every((mhz, index) => Math.round(mhz * 10) % 2 === 1
+        && (index < 2 || Math.abs((mhz - axisLabels[index - 1]) - (axisLabels[1] - axisLabels[0])) < 0.01)), axisLabels.join(' '));
+    const strongestMhz = Number(/([\d.]+) MHz/.exec(await page.locator('#spectrum-readout').innerText())?.[1]);
+    check('the strongest signal is named by its station', Math.round(strongestMhz * 10) % 2 === 1 && Number.isInteger(Math.round(strongestMhz * 1e4) / 1e3),
+      `${strongestMhz} MHz`);
+    const stationLabels = (await page.locator('canvas.spectrum-line').getAttribute('data-stations')).split(' ');
+    check('a received station is labelled on the plot, and the tuned one only by its mark',
+      (!mock || stationLabels.includes('101.3')) && !stationLabels.includes('99.9'), stationLabels.join(' '));
+    const markAt = await page.locator('.tuned-marker').evaluate((mark) => mark.getBoundingClientRect().left);
+    const stationAt = (await plotPoint(99900000)).x;
+    check('the station mark is at its frequency on the narrower axis', Math.abs(markAt - stationAt) <= 3, `${markAt.toFixed(1)}, expected ${stationAt.toFixed(1)}`);
     const tunedMark = page.locator('.tuned-marker');
     check('the spectrum marks the station', (await tunedMark.innerText()) === '99.9 MHz', await tunedMark.innerText());
     const point = await plotPoint(100230000);
     await page.mouse.move(point.x, point.y);
-    await page.locator('#spectrum-pointer', { hasText: 'Click to tune 100.2 MHz' }).waitFor();
+    await page.locator('#spectrum-pointer', { hasText: 'Click to tune 100.3 MHz' }).waitFor();
     await page.mouse.click(point.x, point.y);
     await page.mouse.move(0, 0);
-    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100200000);
-    await tunedMark.filter({ hasText: '100.2 MHz' }).waitFor();
-    check('a click on the spectrum tunes the nearest station, and the mark follows', status.module?.parameters.station_hz === 100200000,
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100300000);
+    await tunedMark.filter({ hasText: '100.3 MHz' }).waitFor();
+    check('a click on the spectrum tunes the nearest station, and the mark follows', status.module?.parameters.station_hz === 100300000,
       String(status.module?.parameters.station_hz));
     await page.locator('.card.fm .field.station button.step', { hasText: '+' }).click();
-    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100300000);
-    check('+ beside the station steps it 0.1 MHz and tunes', status.module?.parameters.station_hz === 100300000,
+    status = await statusWhen((latest) => latest.module?.parameters.station_hz === 100500000);
+    check('+ beside the station steps to the next station and tunes', status.module?.parameters.station_hz === 100500000,
       String(status.module?.parameters.station_hz));
     await page.locator('#fm-station').fill('99.9');
     await page.locator('#fm-station').press('Enter');
@@ -705,11 +802,11 @@ async function run(base) {
     status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
     check('a saved preset tunes back to its station', status.module?.parameters.station_hz === 99900000);
 
-    await page.locator('.card.fm button', { hasText: 'Auto center' }).click();
+    await page.locator('.card.fm button', { hasText: 'Reduce interference' }).click();
     const parkResult = page.locator('.card.fm .result.ok', { hasText: 'Center moved' });
     await parkResult.waitFor({ timeout: 10000 });
     status = await getStatus();
-    check('Auto center moves the center to the quietest spot near 98.0 MHz',
+    check('Reduce interference moves the center to the quietest spot near 98.0 MHz',
       mock ? status.radio.center_frequency_hz === 97400000 : (await parkResult.innerText()).includes('quietest of 21 spots'),
       await parkResult.innerText());
 
@@ -724,6 +821,8 @@ async function run(base) {
     status = await statusWhen((latest) => latest.module?.profile === profileBefore && latest.dfx.state === 'ACTIVE', 15000);
     await fmCard.waitFor({ state: 'hidden' });
     check('the FM card hides again once another decoder is loaded', !(await fmCard.isVisible()));
+    await rowsAtLeast(1, fmBins);
+    check('the spectrum shows its full span again', (await waterfallWidth()) === fmBins, `${await waterfallWidth()} of ${fmBins} bins`);
     await modeSelect.selectOption('fm-v1');
     check('choosing fm-v1 again fills in the last station used',
       (await page.locator('#mode-field-station').inputValue()) === '99.9', await page.locator('#mode-field-station').inputValue());
@@ -741,8 +840,8 @@ async function run(base) {
     check('the recorder card says the board cannot record', (await page.locator('.card.recorder .summary').innerText()).includes('cannot record'));
   } else {
     const recorder = (selector) => page.locator(`.card.recorder ${selector}`);
-    const recordButton = page.locator('.card.recorder button', { hasText: 'Record' });
-    const stopButton = page.locator('.card.recorder button', { hasText: 'Stop' });
+    const recordButton = page.locator('.card.recorder .actions button', { hasText: 'Record' });
+    const stopButton = page.locator('.card.recorder .actions button', { hasText: 'Stop' });
     const downloads = [];
     page.on('download', (download) => downloads.push(download));
     const nextDownload = async (suffix, timeoutMs = 30000) => {
@@ -767,7 +866,7 @@ async function run(base) {
     status = await getStatus();
 
     check('the recorder offers Record and describes what the radio rate means for the link',
-      !(await recordButton.isDisabled()) && (await stopButton.isDisabled()) && (await recorder('.outlook').innerText()).includes('the radio makes'),
+      !(await recordButton.isDisabled()) && (await stopButton.isDisabled()) && /^Records [\d.]+ MB\/s/.test(await recorder('.outlook').innerText()),
       await recorder('.outlook').innerText());
 
     /* Records with the given length and note; returns the finished capture and its two downloads */
