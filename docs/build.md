@@ -48,7 +48,7 @@ lists them.
 | `make release` | `build/dfx/`, `build/sd/` | a build whose IDs all name the current commit; see "Release build" |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig`, with `sw/linux/patches/` applied to an export of the pinned source |
-| `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see `boot-chain.md`.  The first run downloads and builds every package, about half an hour |
+| `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see `boot-chain.md`.  The first run downloads and builds every package: about 4 minutes on a 16-thread desktop, half an hour on an older machine |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
 | `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image`, `devicetree_image` and `ramdisk_image` set from `KERNEL_IMAGE`, `DTB_IMAGE` and `RAMDISK_IMAGE`, `bootargs` from `KERNEL_BOOTARGS`, and the `stockboot` fallback command (see `boot-chain.md`) |
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, both ramdisks, `uEnv.txt`, the module files staged by `tools/stage-dfx.py`, `manifest.json`, and the SSH files if `SSH_PUBLIC_KEY` is set; the directory is emptied first |
@@ -300,6 +300,9 @@ uncommitted changes carries the "not clean" flag.
    and of every module in `RMS`
 3. runs `make bitstream`, `make dfx-check` and `make bundle`
 4. stops with an error unless the manifest now names `HEAD`
+
+On a 16-thread desktop the first run takes about 27 minutes, kernel and root
+filesystem included, and later ones about 17.
 
 It does not flash.  Because step 2 gives a new static build, partial
 bitstreams from before it no longer fit.  That is why `RMS` defaults to
