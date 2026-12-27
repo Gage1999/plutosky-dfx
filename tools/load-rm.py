@@ -140,8 +140,8 @@ def apply_overlay(overlay_name):
 
     Returns the seconds the apply took on the board, at the 10 ms step of /proc/uptime.
 
-    The pinned kernel ignores partial-fpga-config and takes the sysfs flag
-    instead: a load with the flag at 0 erases the whole PL.
+    A kernel without patch 0002 ignores partial-fpga-config and takes the sysfs
+    flag instead: there a load with the flag at 0 erases the whole PL.
     """
     out = remote(f"""
 w {SHELL_CONTROL} {CONTROL_RM_RESET}

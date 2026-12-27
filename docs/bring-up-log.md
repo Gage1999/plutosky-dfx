@@ -8,8 +8,8 @@ cause and how each result was verified.  Newest first.
 ### Failure: no network after a cold boot
 
 First PLT-04 run on the GCC 13.3 kernel (`1025e23`): boots 1 to 7 passed,
-boot 8 failed.  Linux booted to the login prompt, but rain never saw the
-board's USB device, so SSH timed out.  The console showed the ChipIdea
+boot 8 failed.  Linux booted to the login prompt, but the build host never saw
+the board's USB device, so SSH timed out.  The console showed the ChipIdea
 controller starting as `EHCI Host Controller`, which no earlier boot had done
 (0 in the 2026-10-04 and 2026-10-10 console logs).
 
@@ -65,10 +65,10 @@ unplugged both USB-C cables for about 10 s, then plugged in DEBUG, then OTG.
 
 PLT-04 is met on this kernel.  The evidence for the PHY fault is weak at this
 sample size: it was seen once in about 18 cold boots, and a board with no fix
-would pass ten in a row about 56% of the time.  rain's USB hub reports per-port
-power switching but does not cut VBUS (`uhubctl` turned the ports off and the
-board stayed up), so a long unattended run needs a hub that really switches
-power, or a relay.
+would pass ten in a row about 56% of the time.  The build host's USB hub
+reports per-port power switching but does not cut VBUS (`uhubctl` turned the
+ports off and the board stayed up), so a long unattended run needs a hub that
+really switches power, or a relay.
 
 ## 2026-10-10: GCC 13.3 kernel deployed, warm boot verified
 

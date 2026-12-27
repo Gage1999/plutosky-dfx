@@ -40,8 +40,8 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 | `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
 | `hw/dfx/` | DFX build: partition floorplan, module synthesis, static and module implementation scripts |
 | `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, `fm-v1`, the capture counters, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
-| `sw/linux/` | kernel configuration |
-| `sw/devicetree/` | device tree source and its pristine vendor decompilation |
+| `sw/linux/` | kernel configuration and patches |
+| `sw/devicetree/` | device tree source, its pristine vendor decompilation, and one overlay per module |
 | `sw/rootfs/` | Buildroot configuration of the root filesystem |
 | `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum, recorder and module control |
 | `sw/ui/` | the browser UI the service serves |
@@ -52,7 +52,9 @@ The full plan and exit criteria are in `docs/project-definition.md`.
 ## Building
 
 Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
-`curl`, Python 3 with numpy, and Node.js 22 with npm for the UI.
+`curl`, Python 3 with numpy, and Node.js 22 with npm for the UI.  `make sim`
+also needs Verilator 5 and Icarus Verilog 11 or later (`docs/verification.md`,
+"RTL simulation").
 
     git clone --recurse-submodules <repo-url>
     cd plutosky-dfx
@@ -87,10 +89,19 @@ Details, individual targets and reproducibility results are in `docs/build.md`.
 
 ## License
 
-Original work in this repository is MIT licensed (`LICENSE`).  Files derived
-from ADI sources keep their ADI license:
-`hw/plutosky/system_datapath_bd.tcl` (ADI BSD, stated in its header) and
-`hw/plutosky/system_top.v` (GPL-2.0 or ADI BSD, stated in its header).
-`hw/plutosky/system_constr.xdc` is the vendor's constraint file from
-OpenSourceSDRLab's Apache-2.0 repository.  Vendor firmware binaries are fetched
-from that repository at a pinned commit and are not redistributed here.
+Original work is MIT licensed (`LICENSE`).  These files come from other
+projects or modify them, and keep their licenses (texts in `LICENSES/`):
+
+| File | Origin | License |
+|---|---|---|
+| `hw/plutosky/system_datapath_bd.tcl` | ADI HDL | ADI BSD |
+| `hw/plutosky/system_top.v` | ADI HDL, through the vendor's Vivado project | GPL-2.0 or ADI BSD |
+| `hw/plutosky/system_constr.xdc` | the vendor's Vivado project, linked from its repository | Apache-2.0, as the repository |
+| `sw/devicetree/vendor-decompiled.dts`, `plutosky.dts` | the vendor's `devicetree.dtb`, decompiled; the second is modified | Apache-2.0 as published by the vendor; built on Linux device trees, which are GPL-2.0 |
+| `sw/linux/` | patches and configuration for ADI's Linux kernel | GPL-2.0 |
+
+- The vendor is OpenSourceSDRLab, repository `PlutoSky_7020_AD936X_SDR`
+- The ADI BSD license requires use on or with an Analog Devices part, here
+  the AD9363
+- Submodules in `third_party/` keep their own licenses
+- Vendor firmware binaries are fetched at a pinned commit, not redistributed

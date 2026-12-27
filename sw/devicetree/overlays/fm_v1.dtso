@@ -7,7 +7,7 @@
 		target-path = "/fpga-full/rm-region";
 		__overlay__ {
 			firmware-name = "fm_v1_partial.bit.bin";
-			// ignored by the pinned kernel: the manager's sysfs flags must also be 1
+			// a kernel without patch 0002 ignores this: the manager's sysfs flags must also be 1
 			partial-fpga-config;
 
 			rm@44a20000 {

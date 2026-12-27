@@ -225,9 +225,9 @@ stateDiagram-v2
 3. Stop the affected DMA stream and remove the old RM's device tree overlay
    and driver before programming the new partial bitstream.
 4. Load only the allow-listed image through the Linux FPGA manager over
-   PCAP, then apply the matching overlay when the RM needs a driver node.  The manager's `flags` must read
-   1 before the load and go back to 0 after it; see "Partial loads need the
-   manager's `flags` set" in `hardware-design.md`.
+   PCAP, then apply the matching overlay when the RM needs a driver node.  The
+   manager's `flags` reads 1 before the load and goes back to 0 after it; see
+   "Partial loads and the manager's `flags`" in `hardware-design.md`.
 5. Read module ID and ABI version from the fixed identity register and compare
    them with the manifest; run a short self-test with a known pattern.
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
@@ -288,7 +288,7 @@ only way they leave the board, as a download the operator starts.  The board
 holds a recording only in its buffer while it streams; permanent storage is
 the laptop's.  The recorder is in the static design, so a decoder switch
 during a recording does not interrupt it.  The API and the file format
-(SigMF) are in `recorder.md`; the controls come with the UI, step B4.
+(SigMF) are in `recorder.md`; the controls are the recorder card in `ui.md`.
 
 ### S7: recover from a failed switch
 

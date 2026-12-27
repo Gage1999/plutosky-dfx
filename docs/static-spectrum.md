@@ -85,7 +85,7 @@ Additions to the maps in `static-shell.md`, in
 |---|---|
 | ps-8 | spectrum DMA |
 
-- Memory port: HP3, which nothing uses today.  HP0 stays the decoder's
+- Memory port: HP3, used by nothing else.  HP0 stays the decoder's
   alone, HP1 and HP2 the IIO paths'
 - Frame memory: a second reserved region of 1 MiB below the existing one,
   at 0x17E00000 since 2026-11-30 (0x2FE00000 before; `boot-chain.md`,

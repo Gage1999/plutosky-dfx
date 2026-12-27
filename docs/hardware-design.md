@@ -212,18 +212,22 @@ reference to calibrate the taps that align the LVDS receive data.
 | 0x44A20000 | RM window | UIO, from the loaded module's overlay |
 | 0x45000000 | `axi_sysid` | UIO, `sysid` |
 | 0x7C440000 | `axi_rm_egress_dma` | UIO, `rm-egress-dma`, with the frame memory |
+| 0x44A30000 | spectrum shell registers | UIO, `spectrum-shell` |
+| 0x44A40000 | spectrum window | UIO, `spectrum-window` |
+| 0x7C460000 | spectrum DMA | UIO, `spectrum-dma`, with its frame memory |
 | 0x44A50000 | `capture_counters` (`recorder.md`) | UIO, `capture-counters` |
 
-The first four match the radio addresses the vendor firmware used.  The
-rest belong to the static shell (`static-shell.md`); their device tree nodes
-come with the DFX device tree work.
+The first four match the radio addresses the vendor firmware used.  The rest
+belong to the static shell (`static-shell.md`), the always-on spectrum
+(`static-spectrum.md`) and the recorder.
 
 PL interrupts: ps-13 ADC DMA, ps-12 DAC DMA, ps-11 egress DMA, ps-10
-`shell_ctrl`, ps-9 RM.
+`shell_ctrl`, ps-9 RM, ps-8 spectrum DMA.
 
-Memory ports: HP1 ADC DMA, HP2 DAC DMA, HP0 egress DMA.  The vendor device
-tree also declared two nodes this design does not implement; see "Three
-different PL designs" below.
+Memory ports: HP1 ADC DMA, HP2 DAC DMA, HP0 egress DMA, HP3 spectrum DMA.
+
+The vendor device tree also declared two nodes this design does not implement;
+see "Three different PL designs" below.
 
 ## AD9363 control GPIOs
 
@@ -272,11 +276,12 @@ radio reaches charge-pump calibration and times out there.  See
 |---|---|---|
 | Shipped vendor firmware | bitstream inside the vendor `BOOT.bin`, no source available | AD936x datapath plus `axi_iic` and a MathWorks HDL Coder core |
 | Vendor example | vendor `AD936X_PS/system_top.xsa` | AD936x datapath only |
-| This project | `hw/plutosky/` | AD936x datapath only |
+| This project | `hw/plutosky/` | the same datapath, plus the static shell with its reconfigurable partition, the always-on spectrum and the capture counters |
 
-The vendor example and this project differ by one module type: the vendor uses
-`smartconnect`, this project uses `axi_interconnect` (ADI's default on Zynq-7000
-for resource and timing reasons).  All 14 functional modules match.
+In the datapath, the vendor example and this project differ by one module type:
+the vendor uses `smartconnect`, this project uses `axi_interconnect` (ADI's
+default on Zynq-7000 for resource and timing reasons).  All 14 functional
+modules match.
 
 The vendor device tree describes the shipped firmware, not the example design:
 
@@ -299,28 +304,29 @@ detect.
 
 ## Resource use and timing
 
-First build, 2026-09-07, Vivado 2023.2:
+Whole design, Vivado 2023.2.  The current build has `null-v1` in the partition:
 
-| Metric | Value |
+| Metric | First build, 2026-09-07 | Release `8dddcbd`, 2026-12-10 |
+|---|---|---|
+| Contents | radio datapath only | datapath, static shell, always-on spectrum, capture counters |
+| Setup slack (WNS) | +0.292 ns | +0.407 ns |
+| Hold slack (WHS) | +0.045 ns | +0.016 ns |
+| Slice LUTs, of 53200 | 11658 (21.9%) | 16943 (31.8%) |
+| Slice registers, of 106400 | 19908 (18.7%) | 29757 (28.0%) |
+| Block RAM, of 140 | 8.5 (6.1%) | 38 (27.1%) |
+| DSPs, of 220 | 28 (12.7%) | 38 (17.3%) |
+| Bonded IOB, of 125 | 53 | 53 |
+
+Compressed bitstreams of that release:
+
+| Bitstream | Size |
 |---|---|
-| Timing | met, WNS +0.292 ns, TNS 0.000, WHS +0.045 ns |
-| Slice LUTs | 11658 / 53200 (21.9%) |
-| Slice registers | 19908 / 106400 (18.7%) |
-| Block RAM | 8.5 / 140 (6.1%) |
-| DSPs | 28 / 220 (12.7%) |
-| Bonded IOB | 53 / 125 |
+| Full | 2.27 MB |
+| `null-v1` partial | 0.51 MB |
+| `spectrum-v1` partial | 0.98 MB |
+| `fm-v1` partial | 1.02 MB |
 
-With the static shell and `null-v1` instantiated directly, 2026-11-12:
-
-| Metric | Value |
-|---|---|
-| Timing | met, WNS +0.279 ns, TNS 0.000, WHS +0.044 ns |
-| Slice LUTs | 13454 / 53200 (25.3%) |
-| Slice registers | 22532 / 106400 (21.2%) |
-| Block RAM | 9.5 / 140 (6.8%) |
-| DSPs | 28 / 220 (12.7%) |
-
-What the shell added, from the placed design:
+What the static shell added, from the placed design of 2026-11-12:
 
 | Cell | LUTs | Registers | Block RAM |
 |---|---|---|---|
@@ -329,20 +335,6 @@ What the shell added, from the placed design:
 | `rm_ingress_cdc` | 56 | 78 | 0 |
 | `axi_rm_egress_dma` | 462 | 653 | 1 |
 | `axi_sysid_0` and `rom_sys_0` | 159 | 235 | 0 |
-
-DFX build of commit `879a4fa`, 2026-11-12: the same static design, kept out of the
-partition, with `null-v1` implemented inside it (`build.md`, "DFX build"):
-
-| Metric | Value |
-|---|---|
-| Timing | met, WNS +0.279 ns, TNS 0.000, WHS +0.022 ns |
-| Slice LUTs | 13569 / 53200 (25.5%) |
-| Slice registers | 22732 / 106400 (21.4%) |
-| Block RAM | 9.5 / 140 (6.8%) |
-| DSPs | 28 / 220 (12.7%) |
-| `null-v1` in the partition | 563 / 14000 LUTs, 785 / 28000 registers |
-| Full bitstream, compressed | 2.14 MB |
-| `null-v1` partial bitstream, compressed | 0.49 MB |
 
 Slack differs from run to run with placement; hold slack is thin in every
 build so far.  The partition's floorplan is in `static-shell.md`.
@@ -369,21 +361,21 @@ The FPGA manager path is the one DFX needs, since partial bitstreams load only
 over PCAP.  Convert a `.bit` with
 `bootgen -image x.bif -arch zynq -process_bitstream bin`.
 
-### Partial loads need the manager's `flags` set
+### Partial loads and the manager's `flags`
 
-In the pinned ADI kernel, a load through an FPGA region ignores the overlay's
-`partial-fpga-config` property.  `fpga_mgr_firmware_load` in
-`third_party/adi-linux/drivers/fpga/fpga-mgr.c` replaces the flags the region
-parsed with the manager's sysfs `flags` value, which is 0 after boot.
-
-With `flags` at 0, every load is a full load:
+ADI's unpatched kernel ignores an overlay's `partial-fpga-config` property:
+`fpga_mgr_firmware_load` in `drivers/fpga/fpga-mgr.c` replaces the flags parsed
+from the overlay with the manager's sysfs `flags` value, which is 0 after boot.
+The partial image is then loaded as a full one:
 
 - `zynq-fpga` pulses `PROG_B`, which erases the whole PL, static shell included
-- the partial image then cannot restart the PL, so the driver times out
-  waiting for `PCFG_DONE` and the overlay fails with `-110`
+- the partial image cannot restart the PL, so the driver times out waiting for
+  `PCFG_DONE` and the overlay fails with `-110`
 - the next access to any PL address stalls the CPU (see above)
 
-The kernel is not patched.  Instead, whoever loads a partial image does:
+Patch 0002 in `sw/linux/patches/` combines the two values, so the kernel built
+here honors the overlay.  The device service and `make load-rm` still set the
+flag, which keeps a load safe on an unpatched kernel:
 
 | Step | Action |
 |---|---|
@@ -392,24 +384,22 @@ The kernel is not patched.  Instead, whoever loads a partial image does:
 | 3 | apply the RM overlay; this loads the partial image |
 | 4 | `echo 0 > /sys/class/fpga_manager/fpga0/flags`, also when step 3 fails |
 
-RM overlays still carry `partial-fpga-config`: it states the intent, and a
-kernel without this behavior honors it.
+Checked on the board with `null-v1`:
 
-Verified on the board 2026-11-13 with `null_v1_partial.bit.bin`:
-
-| Check | `flags` 0 | `flags` 1 |
+| Kernel | `flags` | Result |
 |---|---|---|
-| Overlay apply | fails, `-110` | succeeds, manager `operating` |
-| devcfg `INT_STS.PCFG_DONE` (0xF800700C bit 2) | cleared | still set |
-| Static shell after the load | no response, CPU stalls | answers; `make smoke`, `make shell-test` pass |
-| PL config `COR0` over JTAG | reset value 0x00003FEC | not read |
+| unpatched, 2026-11-13 | 0 | overlay fails with `-110`, `PCFG_DONE` cleared, the static shell no longer answers |
+| unpatched, 2026-11-13 | 1 | loads; `make smoke` and `make shell-test` pass |
+| patched, 2026-11-15 | 0 | loads as a partial image, static design untouched |
 
-`PCFG_DONE` cannot be cleared while the PL is configured: a write of 1 leaves
-it set.  A `PCFG_DONE` timeout therefore means the PL lost its configuration.
+`PCFG_DONE` (devcfg `INT_STS`, 0xF800700C bit 2) cannot be cleared while the PL
+is configured: a write of 1 leaves it set.  A `PCFG_DONE` timeout therefore
+means the PL lost its configuration.
 
-After a failed load, do not `rmdir` the overlay directory: on this kernel it
-faults.  Reset the PS instead, for example with the kernel's own restart
-sequence through `devmem`, while an SSH session still responds:
+Patch 0001 reverts an overlay whose apply failed.  Without it, `rmdir` of that
+overlay's directory faults the kernel.  Reset the PS instead, for example with
+the kernel's own restart sequence through `devmem`, while an SSH session still
+responds:
 
     devmem 0xF8000008 32 0xDF0D    # unlock SLCR
     # clear bits 27:24 of 0xF8000258, then:
@@ -473,9 +463,9 @@ ARM debug port, which cannot accept a bitstream.
 
 ## Open items
 
-- Speed grade `-2` is vendor stated, not verified, and margin is 0.29 ns; the
-  current routing fails at `-1` (see "Target part").  Implementing for `-1`
-  would hold on either grade.  The design has run on hardware at 61.44 MSPS
+- Speed grade `-2` is vendor stated, not verified, and the routing tested at
+  `-1` on 2026-10-05 fails (see "Target part").  Implementing for `-1` would
+  hold on either grade.  The design has run on hardware at 61.44 MSPS
   with a bit-exact PN check for 15 minutes, which is evidence but not a
   temperature or voltage margin test.
 - PA variant of this board not confirmed; see "TX power amplifier variant".

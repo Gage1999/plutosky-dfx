@@ -229,6 +229,8 @@ so an AudioWorklet could replace it:
 | Backlog | a queue more than 150 ms over its target, after the audio clock stalled or frames held up by the network came at once: it is dropped and starts again at the target.  What is playing fades out over 5 ms, 50 ms ahead of the clock, since the browser renders ahead of it.  Not counted as an underrun; the audio dropped is shown |
 | Fades | each frame moves a 5 ms fade to 0 at the end of the queued audio, so a gap starts with a fade, not a click |
 
+## Recorder card
+
 The recorder is in `src/recorder.ts`; the API and the file format are in
 `recorder.md`.
 

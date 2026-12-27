@@ -73,6 +73,7 @@ release string is ADI's plus `-plutosky`.
 |---|---|
 | `0001-of-remove-an-overlay-whose-apply-failed.patch` | `drivers/of/overlay.c`: the changeset list is set up before the apply, so removing an overlay whose phandle fixup failed no longer dereferences a null pointer.  `drivers/of/configfs.c`: a failed apply is reverted at once and the slot's `status` reads `unapplied` |
 | `0002-fpga-mgr-keep-the-partial-flag-from-the-overlay.patch` | `drivers/fpga/fpga-mgr.c`: the manager's `flags` file is combined with the flags parsed from the overlay instead of replacing them, so `partial-fpga-config` in an overlay is honored |
+
 Toolchain: Arm GNU Toolchain 13.3.rel1 (GCC 13.3), chosen so no checkout path
 is compiled into the image (see `build.md`).
 
@@ -263,7 +264,7 @@ Loading a module (`make load-rm RM=<name>`, `tools/load-rm.py`):
 | 1 | refuse unless the local partial and overlay match the DFX manifest and the board's `axi_sysid` commit and clean flag equal the manifest's static build |
 | 2 | copy both files to `/lib/firmware` and compare hashes on the board |
 | 3 | remove the overlay of the module loaded before, after setting `RM_RESET`.  A slot whose apply failed has no RM device; the tool refuses it, since `rmdir` of it faults a kernel without patch 0001 |
-| 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads need the manager's `flags` set" in `hardware-design.md`) |
+| 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads and the manager's `flags`" in `hardware-design.md`) |
 | 5 | require manager state `operating` and the RM device `44a20000.rm` |
 | 6 | release `RM_RESET`, compare `MAGIC`, `ABI_VERSION`, `MODULE_ID` and `BUILD_ID` with the manifest, put the RM back in reset |
 

@@ -62,6 +62,9 @@ Rules:
 | `hw_read_radio`, `hw_read_radio_limits` | current radio settings, and the driver's limits and choices |
 | `hw_write_radio_center_frequency`, `_sample_rate`, `_rf_bandwidth`, `_gain_mode`, `_gain` | write one receive setting each; no range check and no read-back, which belong to `radio.c` |
 | `hw_write_module_extension` | write one register of the module's extension window |
+| `hw_module_remove` | hold the module in reset and remove its register device |
+| `hw_module_load` | program the partition with a partial bitstream and add the module's register device from its overlay |
+| `hw_module_release`, `hw_module_self_test` | take the module out of reset; check its register path and run its self-test |
 | `hw_stream_start` | reset the module, write its parameters, arm the DMA, open both gates; returns the frame size |
 | `hw_stream_stop` | close the ingress gate, quiesce the module, close the egress gate, stop the DMA |
 | `hw_stream_next_frame` | the next finished frame, if one is ready |
@@ -75,8 +78,6 @@ Rules:
 | `hw_capture_start`, `hw_capture_stop` | queue every block, open the counters' window and start the DMA; freeze the window, then stop the DMA |
 | `hw_capture_next_block`, `hw_capture_release_block` | the oldest filled block, waiting up to a timeout; hand a block back to the DMA |
 | `hw_capture_read_counters` | a snapshot of the capture counters' window, in samples |
-
-Module loads are added by the step that needs them.
 
 The fake (`hw_fake.c`) imitates a board booted with the static design named
 in the DFX manifest.  A loaded `spectrum-v1` produces a synthetic spectrum,

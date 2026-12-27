@@ -511,7 +511,7 @@ changes.  The board tests are `make recorder-test` and
 | Check | Result |
 |---|---|
 | Boot with the new memory layout | step 1: the kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
-| `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Contract test" |
+| `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Service contract test" |
 | `make ui-test`, mock | passes with API 1.5 |
 | `make svc-board-test`, board | every check passes, the capture checks among them |
 | The loopback count recorded at each rate, every sample checked on the host | 0 errors from 2.083 to 61.44 MSPS, none lost; `limit` to 15.36 MSPS, `buffer_full` from 23.04 MSPS |

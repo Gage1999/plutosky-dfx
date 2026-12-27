@@ -170,8 +170,8 @@ hash, RM ID and version, partial bitstream hash, overlay hash and ABI version.
 The static shell reports its build ID through `axi_sysid`.  The service loads
 only a bundle whose static build ID matches the booted static shell, which
 prevents the bitstream and device tree mismatch class already seen on this
-board.  `make bundle` already writes a first manifest for the static
-image (see `build.md`).
+board.  `make bundle` writes a second manifest that covers every file on the
+SD card (see `build.md`).
 
 ## Phased plan
 
@@ -209,13 +209,13 @@ before.
 | AXI or DMA access during reconfiguration | Static stream gates, explicit quiesce sequence, the service alone owns transitions |
 | PS hang from an unanswered AXI access | The Zynq PS-PL interface has no bus timeout; always unbind PL drivers before reprogramming (see `hardware-design.md`) |
 | 7020 resource and timing pressure | One small RP, streaming fixed-point DSP, output decimation, utilization budgets before adding modes |
-| Speed grade unverified | Timing closes with 0.29 ns margin on the `-2` assumption; see `hardware-design.md` open items |
+| Speed grade unverified | Timing closes with 0.41 ns margin on the `-2` assumption; see `hardware-design.md` open items |
 | Browser or network overload | Send derived frames to the live page, backpressure and drop counters; a recording is a download whose rate the link sets |
 | Link slower than the radio while recording | A buffer on the board absorbs the difference; when it is full the recording ends and is marked, never continues with a gap |
-| Static timing with the spectrum inside | Met: WNS +0.332 ns at static build `f2c0d908`.  Every change to the static design rebuilds every module |
+| Static timing with the spectrum inside | Met: WNS +0.407 ns at release `8dddcbd`.  Every change to the static design rebuilds every module |
 | Regulatory or RF harm | RX-only default, conservative gain and bandwidth controls, no transmit in version 1 |
 | Bitstream and device tree mismatch | Build bitstream, overlay, manifest and software together; reject unmatched artifacts at runtime |
-| RAM root filesystem loses the deployed service on every reboot | Scripted redeploy over SSH at first; a root filesystem built from source that packages the service before Phase 2 exits |
+| RAM root filesystem loses the deployed service on every reboot | Met: the root filesystem is built from source and holds the service and UI; `make deploy` is for development only |
 | Development path differs from the deployed path | Same UI bundle and API in both setups; the Phase 2 exit criterion also requires a direct laptop-to-board run |
 
 ## References

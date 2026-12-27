@@ -1,8 +1,7 @@
 # PlutoSky verification
 
-How a build and a booted board are checked.  This is the seed of the project
-verification plan; the mapping from these checks to requirements is in
-`requirements.md`.
+How a build and a booted board are checked.  The mapping from these checks to
+requirements is in `requirements.md`.
 
 ## Build-time checks
 
@@ -662,12 +661,10 @@ DFX build of commit `879a4fa`, 2026-11-12, from a clean tree:
 | Manifest | static commit and clean flag, bitstream hash, `null-v1` ID 1, version 1.0.0, ABI 1.0, partial hash |
 | Implementing the static design twice from one synthesized netlist (an earlier build) | identical configuration data; the two `.bit` files differ only in the time stamp in their header |
 
-Not checked yet:
-
-- a module other than `null-v1`
-- whether synthesizing the static design twice gives the same netlist.  The
-  manifest hash covers the `.bit` file with its header, so two identical
-  builds have different hashes
+`spectrum-v1` and `fm-v1` have since passed the same `pr_verify` check, and a
+second build host reproduced the static design from source (`build.md`,
+"Second build host").  The manifest hash covers the `.bit` file with the date
+in its header, so two identical builds have different hashes.
 
 ## RTL simulation
 
@@ -743,9 +740,11 @@ Simulation exercises the FIFO's logic, not metastability.  The crossing
 itself is covered by the XPM macro's built-in synchronizers and constraints,
 and by the timing and CDC reports of the build.
 
-Requires `verilator` and `iverilog` on the build host (Verilator 5.020 and
-Icarus Verilog 12.0 used), Python 3 with numpy for the `fm_v1` model, and
-Vivado on `PATH` or `VIVADO_SETTINGS` set for the xsim run.
+Requires `verilator` and `iverilog` on the build host, Python 3 with numpy for
+the `fm_v1` model, and Vivado on `PATH` or `VIVADO_SETTINGS` set for the xsim
+runs.  Verilator 5.020 and Icarus Verilog 11.0 and 12.0 pass.  Ubuntu 22.04
+packages Verilator 4.038, which fails the lint of `capture_counters.v`: build
+5.020 from source there.
 
 `ingress_cdc.v` is not linted: Verilator cannot read the XPM sources.
 

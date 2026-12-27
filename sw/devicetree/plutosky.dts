@@ -1,3 +1,7 @@
+/*
+ * Device tree of the PlutoSky DFX kernel
+ * Modified from the vendor's devicetree.dtb, whose decompilation is vendor-decompiled.dts
+ */
 /dts-v1/;
 
 / {
