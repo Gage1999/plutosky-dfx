@@ -1,26 +1,52 @@
 #!/bin/sh
-# Copy the SSH login key and host key from the board's key store, mounted read-only
+# Copy the SSH login keys and the host key from the SD card, or else from the board's key store
 
 . /etc/plutosky.conf
 
+CARD=/mnt/sd
 STORE=/mnt/keys
+LOGIN_KEYS=/root/.ssh/authorized_keys
+HOST_KEYS=/etc/dropbear
+
+# fails when the file is missing or holds no public key, so the caller can try the next source
+install_login_keys() {
+	grep -q ' AAAA' "$1" 2>/dev/null || return 1
+	# a file saved on Windows has CR line ends
+	tr -d '\r' < "$1" > $LOGIN_KEYS && chmod 600 $LOGIN_KEYS
+}
+
+# takes an OpenSSH private key; fails when the file is missing or is not one
+convert_host_key() {
+	[ -f "$1" ] || return 1
+	new=$HOST_KEYS/converted
+	rm -f $new
+	dropbearconvert openssh dropbear "$1" $new >/dev/null 2>&1 && chmod 600 $new &&
+		mv $new $HOST_KEYS/dropbear_ed25519_host_key
+}
 
 case "$1" in
 start)
 	printf "Restoring SSH keys: "
-	mkdir -p $STORE /root/.ssh /etc/dropbear
+	mkdir -p $CARD $STORE /root/.ssh $HOST_KEYS
 	chmod 700 /root/.ssh
+	login=
+	host=
+	n=0
+	while [ ! -b $SD_DEVICE ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
+	# read-only, so a power cut cannot damage the card
+	if mount -t vfat -o ro $SD_DEVICE $CARD 2>/dev/null; then
+		install_login_keys $CARD/authorized_keys && login="SD card"
+		convert_host_key $CARD/ssh_host_key && host="SD card"
+		umount $CARD
+	fi
 	# read-only: a read-write jffs2 mount would write to the QSPI flash
 	if mount -t jffs2 -o ro $KEY_STORE $STORE 2>/dev/null; then
-		cp $STORE/ssh/authorized_keys /root/.ssh/authorized_keys 2>/dev/null &&
-			chmod 600 /root/.ssh/authorized_keys
-		cp $STORE/ssh/host_keys/dropbear_*_host_key /etc/dropbear/ 2>/dev/null &&
-			chmod 600 /etc/dropbear/dropbear_*_host_key
+		[ -n "$login" ] || { install_login_keys $STORE/ssh/authorized_keys && login="key store"; }
+		[ -n "$host" ] || { cp $STORE/ssh/host_keys/dropbear_*_host_key $HOST_KEYS/ 2>/dev/null &&
+			chmod 600 $HOST_KEYS/dropbear_*_host_key && host="key store"; }
 		umount $STORE
-		[ -f /root/.ssh/authorized_keys ] && echo "OK" || echo "no login key in the store"
-	else
-		echo "no key store"
 	fi
+	echo "login keys: ${login:-none found}, host key: ${host:-none found, a new one is made}"
 	;;
 stop)
 	;;

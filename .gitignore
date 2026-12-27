@@ -1,6 +1,8 @@
 # Generated output, machine-specific settings and local notes stay out of git
 /build/
 /backups/
+# holds the board's private host key
+/board-ssh/
 /notes/
 .env
 

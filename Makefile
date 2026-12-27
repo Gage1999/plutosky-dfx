@@ -12,7 +12,7 @@ DOWNLOADS := $(BUILD)/downloads
 ADI_HDL_DIR := $(REPO_ROOT)/third_party/adi-hdl
 LINUX_SRC := $(REPO_ROOT)/third_party/adi-linux
 BUILDROOT_SRC := $(REPO_ROOT)/third_party/adi-buildroot
-export ADI_HDL_DIR PLUTO_HOST BACKUP_DIR
+export ADI_HDL_DIR PLUTO_HOST BACKUP_DIR SSH_PUBLIC_KEY
 
 # empty VIVADO_SETTINGS means Vivado 2023.2 is already on PATH
 VIVADO_ENV := $(if $(VIVADO_SETTINGS),source $(VIVADO_SETTINGS) >/dev/null &&,)
@@ -126,7 +126,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 	KCFLAGS="$(KERNEL_PREFIX_MAP)" KAFLAGS="$(KERNEL_PREFIX_MAP)"
 
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
-	check-dts check-defconfig sim reports rm dfx-check release backup flash smoke shell-test load-rm exit-test \
+	check-dts check-defconfig sim reports rm dfx-check release ssh-setup backup flash smoke shell-test load-rm exit-test \
 	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test fm-audio-test long-run recorder-long-run failed-switch-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
 	clean distclean help FORCE
 
@@ -150,6 +150,7 @@ help:
 	@echo "check-defconfig  committed defconfig is stable under olddefconfig"
 	@echo "sim              lint and simulate the custom RTL in hw/ip (verilator, iverilog, xsim)"
 	@echo "reports          Vivado utilization and timing reports into build/hw/reports"
+	@echo "ssh-setup        make the SSH key files for the SD card and the SSH settings for this PC"
 	@echo "backup           snapshot the board's SD FAT partition (read only)"
 	@echo "flash            back up, then replace the SD card contents with build/sd"
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
@@ -396,6 +397,9 @@ sim:
 # written by the DFX implementation run itself
 reports: $(DFX_STATIC)/static_locked.dcp
 	@ls $(DFX_STATIC)/reports/*
+
+ssh-setup:
+	@tools/ssh-setup.py
 
 backup:
 	tools/backup-pluto-sd.py

@@ -2,8 +2,8 @@
 """Replace the contents of Pluto's SD card with the bundle in build/sd, over SSH.
 
 Takes a verified backup first, asks for confirmation, then writes the bundle
-so the card holds exactly the bundle files and their manifest. Does not
-reboot the board.
+so the card holds exactly the bundle files, their manifest and the user's own
+SSH keys, if there are any. Does not reboot the board.
 """
 
 import argparse
@@ -20,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_DIR = ROOT / "build" / "sd"
 FLASH_MOUNT_POINT = "/tmp/pluto-sd-flash"
 STAGING_SUFFIX = ".new"
+# the user's SSH keys: deleting them could lock the user out at the next boot
+KEPT_FILES = ("authorized_keys", "ssh_host_key")
 
 # the backup tool's filename has a hyphen, so it is loaded by path
 _spec = importlib.util.spec_from_file_location("backup_pluto_sd", ROOT / "tools" / "backup-pluto-sd.py")
@@ -72,13 +74,18 @@ def check_bundle():
     return files, manifest["repo"]
 
 
+def is_kept(name):
+    """Whether a flash leaves this card file alone; FAT names ignore case."""
+    return name.lower() in KEPT_FILES
+
+
 def describe_changes(card_files, bundle_files):
     """Print what the flash deletes, replaces, adds and keeps unchanged."""
     card = {name[2:]: digest for name, digest in card_files.items()}
     rows = []
     for name in sorted(set(card) | set(bundle_files)):
         if name not in bundle_files:
-            rows.append(("delete", name))
+            rows.append(("keep" if is_kept(name) else "delete", name))
         elif name not in card:
             rows.append(("add", name))
         elif card[name] != bundle_files[name]:
@@ -94,7 +101,7 @@ def confirm(assume_yes):
         return
     if not sys.stdin.isatty():
         raise RuntimeError("no terminal to confirm on; pass --yes to flash without a prompt")
-    answer = input("Erase the card and write this bundle? Type yes to continue: ")
+    answer = input("Replace the files on the card with this bundle? Type yes to continue: ")
     if answer.strip() != "yes":
         raise RuntimeError("not confirmed; the card is unchanged")
 
@@ -135,21 +142,23 @@ def write_card(mount, bundle_files):
         remote(f"mv -f {target}{STAGING_SUFFIX} {target} && sync")
 
     listing = remote(f"find {shlex.quote(mount)} -mindepth 1 -maxdepth 1").decode().splitlines()
-    leftovers = [path for path in listing if path[len(mount) + 1:] not in bundle_files]
-    for path in leftovers:
-        print(f"Deleting {path[len(mount) + 1:]}", flush=True)
+    for path in listing:
+        name = path[len(mount) + 1:]
+        if name in bundle_files or is_kept(name):
+            continue
+        print(f"Deleting {name}", flush=True)
         remote(f"rm -rf {shlex.quote(path)}")
     remote("sync")
 
 
-def verify_card(bundle_files):
-    """Remount read-only and require the card to hold exactly the bundle."""
+def verify_card(bundle_files, kept_files):
+    """Remount read-only and require the card to hold exactly the bundle and the kept files."""
     remote(f"mount -t vfat -o ro {backup.CARD_DEVICE} {FLASH_MOUNT_POINT}")
     try:
         found = backup.inventory(FLASH_MOUNT_POINT)
     finally:
         remote(f"umount {FLASH_MOUNT_POINT}")
-    expected = {f"./{name}": digest for name, digest in bundle_files.items()}
+    expected = kept_files | {f"./{name}": digest for name, digest in bundle_files.items()}
     if found != expected:
         raise RuntimeError("card contents differ from the bundle after remount")
 
@@ -167,6 +176,7 @@ def main():
     card_files = json.loads((snapshot / "manifest.json").read_text())["files"]
     print(f"Card changes, backup in {snapshot}:")
     describe_changes(card_files, bundle_files)
+    kept_files = {name: digest for name, digest in card_files.items() if is_kept(name[2:])}
     confirm(args.yes)
 
     # the backup leaves the card unmounted unless it was mounted by hand
@@ -182,7 +192,7 @@ def main():
         raise
     finally:
         remote(f"umount {FLASH_MOUNT_POINT}")
-    verify_card(bundle_files)
+    verify_card(bundle_files, kept_files)
 
     print(f"VERIFIED: card holds bundle {revision}, {len(bundle_files)} files")
     print("Next: reboot with the console attached, then run make smoke")

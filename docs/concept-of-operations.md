@@ -334,8 +334,8 @@ Applies to maintainers.
 
 1. Commit, then build the bundle (`make bundle`).
 2. Run `make flash`: it snapshots the card, shows the changes, and on `yes`
-   replaces the whole card with the bundle, so bitstream, kernel and device
-   tree always change together.  See "Flashing the SD card" in `build.md`.
+   replaces the files on the card with the bundle, so bitstream, kernel and
+   device tree always change together.  See "Flashing the SD card" in `build.md`.
 3. Reboot with the console attached and run `make smoke`.
 4. To roll back, restore the snapshot on another machine; a bad `BOOT.bin`
    leaves no U-Boot prompt but the card stays rewritable.

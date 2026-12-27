@@ -211,7 +211,7 @@ Start-up order, after Buildroot's own logging and device scripts:
 | `S23usbgadget` | creates the USB gadget with one RNDIS network function |
 | `S40network` | Buildroot's script: loopback |
 | `S41usbnet` | gives `usb0` its fixed address and starts `udhcpd`, which hands the host one address |
-| `S45sshkeys` | mounts the QSPI key store read-only, copies `ssh/authorized_keys` and `ssh/host_keys/` out of it, unmounts |
+| `S45sshkeys` | copies the SSH login keys and the host key from the SD card or the QSPI key store; see "SSH access" |
 | `S50avahi-daemon`, `S50dropbear` | mDNS name and SSH |
 | `S60plutosky` | mounts the SD card read-only, copies the module files and `manifest.json` to `/opt/plutosky`, unmounts, starts the device service on port 80 of the USB address and loopback |
 
@@ -222,6 +222,49 @@ QSPI read-write.
 
 The root account takes its password from `ROOTFS_ROOT_PASSWORD` in `.env`;
 with none the account is locked and only SSH key login works.
+
+### SSH access
+
+The web page needs no SSH; `make deploy`, `make flash` and the board tests do.
+To set it up, or to restore it from a new PC:
+
+1. Set `SSH_PUBLIC_KEY` in `.env` to the path of your public key
+2. Run `make ssh-setup`, which writes `board-ssh/`
+3. Copy the two files in `board-ssh/card/` to the SD card
+4. Add the `Include` line it prints at the top of `~/.ssh/config`
+5. Start the board with the card and run `ssh pluto`
+
+SSH then connects with no question about the host, because this PC already
+knows the board's host key.
+
+At each boot `S45sshkeys` reads two places, both mounted read-only.  The QSPI
+key store (`mtd2`, jffs2) is used only for a key the card does not provide:
+
+| Key | File on the SD card | Folder in the key store |
+|---|---|---|
+| Login keys, one per line | `authorized_keys` | `ssh/authorized_keys` |
+| The board's host key | `ssh_host_key`, in OpenSSH format | `ssh/host_keys/`, in dropbear format |
+
+- The card's login keys replace the key store's, so list every key that should
+  work.  `make ssh-setup` adds a key to its list and keeps those already there
+- `ssh_host_key` is the board's private key.  Give each board its own, and
+  never publish it or share a card image that holds it
+- `make flash` leaves both files on the card, and `make backup` copies them, so
+  keep snapshots private
+- With no host key in either place the board makes a new one at every boot, and
+  SSH reports a changed host
+
+To add a login key without a card reader, log in as `root` on the serial
+console, which needs `ROOTFS_ROOT_PASSWORD`:
+
+```sh
+. /etc/plutosky.conf
+mkdir -p /mnt/sd
+mount -t vfat $SD_DEVICE /mnt/sd
+echo '<public key>' >> /mnt/sd/authorized_keys
+umount /mnt/sd
+/etc/init.d/S45sshkeys start
+```
 
 ### Fallback boot
 
