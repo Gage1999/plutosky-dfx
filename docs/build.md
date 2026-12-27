@@ -17,7 +17,7 @@ how reproducibility was verified.
 | Vite, TypeScript, `playwright-core` | exact versions and integrity hashes in `sw/ui/package-lock.json` | build-time packages for the UI and its browser test, installed by `npm ci` into `sw/ui/node_modules/`; none ships in the bundle |
 | Node.js, npm | host packages, Node.js 22 | builds the UI; nothing from Node runs on the board |
 | Vivado | 2023.2, required by ADI's `adi_env.tcl` | a different version prompts IP upgrades |
-| `dtc`, `mkimage` | host packages | `mkimage` path overridable with `MKIMAGE` |
+| `dtc`, `mkimage` and the other build tools | host packages, listed in the README | `mkimage` path overridable with `MKIMAGE` |
 
 `tools/fetch.sh` downloads into `build/downloads/` and refuses any file whose
 hash does not match.  `FETCH_MIRROR` names a local directory checked by

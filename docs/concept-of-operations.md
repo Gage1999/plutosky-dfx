@@ -113,14 +113,14 @@ attached, and a known-good SD image to restore.
 stateDiagram-v2
     [*] --> OFF
     OFF --> BOOTING: power applied
-    BOOTING --> IDLE: Linux, network and service up
+    BOOTING --> SWITCHING: service up, loads null-v1
     BOOTING --> HUNG: no console output
-    IDLE --> SWITCHING: mode request
-    SWITCHING --> ACTIVE: new module verified
-    SWITCHING --> ACTIVE: failure, prior module or null-v1 restored
-    SWITCHING --> DEGRADED: failure, nothing restored
+    SWITCHING --> ACTIVE: new or restored module runs
+    SWITCHING --> DEGRADED: nothing restored
     ACTIVE --> SWITCHING: mode request
-    ACTIVE --> IDLE: stop
+    ACTIVE --> IDLE: stream stopped
+    IDLE --> ACTIVE: stream started
+    IDLE --> SWITCHING: mode request
     DEGRADED --> SWITCHING: mode request
     ACTIVE --> HUNG: PS stalls
     HUNG --> BOOTING: reset or power cycle
@@ -132,15 +132,16 @@ stateDiagram-v2
 |---|---|---|---|
 | OFF | no power | none | nothing |
 | BOOTING | FSBL loads the static design, U-Boot loads kernel, device tree and ramdisk, services start | `null-v1` | unreachable, then reachable |
-| IDLE | service up, radio configurable, no decoder stream | the loaded module | spectrum, status page, controls |
-| ACTIVE | a decoder is loaded and streaming | the selected module | spectrum and the decoder's output, such as audio |
+| IDLE | the loaded module's stream is stopped; radio configurable | the loaded module | spectrum, status page, controls |
+| ACTIVE | a module is loaded and streaming; after boot, `null-v1` | the selected module | spectrum and the decoder's output, such as audio |
 | SWITCHING | DFX transaction in progress, the decoder's stream gated | changing | switching indicator; decoder buffers reset; the spectrum continues |
 | DEGRADED | last switch failed and no module could be restored | held in reset | spectrum; failing stage and log reference |
 | HUNG | PS stalled, no network or console | any | board absent |
 
 These are the partition's states.  The spectrum and the recorder are in the
-static design, so they run in every state from IDLE on, SWITCHING included.
-The spectrum has its own states, `RUNNING`, `STOPPED` and `FAILED` (`api.md`).
+static design, so they run in every state once the service is up, SWITCHING
+included.  The spectrum has its own states, `RUNNING`, `STOPPED` and `FAILED`
+(`api.md`).
 
 `null-v1` is the initial module in the boot bitstream.  It does nothing except
 provide the health and transport test, and the UI lists it as "No decoder";
@@ -196,8 +197,8 @@ switch is a state machine:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> RUNNING
-    RUNNING --> SWITCHING: mode request, no other transition active
+    [*] --> ACTIVE
+    ACTIVE --> SWITCHING: mode request, no other transition active
 
     state SWITCHING {
         direction LR
@@ -208,12 +209,14 @@ stateDiagram-v2
         LOAD_RM --> APPLY_OVERLAY
         APPLY_OVERLAY --> PROBE_AND_SELF_TEST
         PROBE_AND_SELF_TEST --> CONFIGURE
+        CONFIGURE --> PARK: fm-v1
         CONFIGURE --> [*]
+        PARK --> [*]
     }
 
-    SWITCHING --> RUNNING: new stream epoch
+    SWITCHING --> ACTIVE: new stream epoch
     SWITCHING --> ROLLBACK: any failure
-    ROLLBACK --> RUNNING: previous RM or null-v1 restored, new stream epoch
+    ROLLBACK --> ACTIVE: previous RM or null-v1 restored, new stream epoch
     ROLLBACK --> DEGRADED: nothing restored
 ```
 
@@ -231,7 +234,8 @@ stateDiagram-v2
 5. Read module ID and ABI version from the fixed identity register and compare
    them with the manifest; run a short self-test with a known pattern.
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
-   stream epoch to clients.
+   stream epoch to clients.  For `fm-v1`, then move the radio's center to a
+   quiet spot (`PARK`).
 7. On any failure, gate the stream, report the failing stage and kernel log
    reference, and restore the module that ran before with the parameters
    it had, or `null-v1` when that fails.  Restart the stream of the restored
@@ -332,7 +336,7 @@ reboot; to keep a change, build a new bundle and flash it.
 
 Applies to maintainers.
 
-1. Commit, then build the bundle (`make bundle`).
+1. Commit, then build (`make release`).
 2. Run `make flash`: it snapshots the card, shows the changes, and on `yes`
    replaces the files on the card with the bundle, so bitstream, kernel and
    device tree always change together.  See "Flashing the SD card" in `build.md`.
@@ -389,7 +393,7 @@ after the first stable data path is measured.
 | Recordings at a time | 1 | S6 |
 | Recording sample width | 16 bit | S6 |
 | Spectrum row time | 100 ms by default, kept by automatic averaging; at most 20 rows per second to a client | S4 |
-| Audio format | 48 kHz, mono, 16 bit | S5 |
+| Audio format | 48 kHz, mono, 24 bit in a 32-bit word | S5 |
 | Quiesce timeout | 1 s | S3 |
 | Supported sample rate | 2.083 to 30.72 MSPS; higher rates up to 61.44 MSPS are accepted but flagged | S2 |
 
@@ -402,7 +406,7 @@ Updated 2026-12-04.
 | Scenario | Phase | Status |
 |---|---|---|
 | S8 recover a hung board | Pre-1 | works |
-| S10 update or roll back boot files | 0 | works: `make bundle`, `make flash` |
+| S10 update or roll back boot files | 0 | works: `make release`, `make flash` |
 | S1 power up and connect | 0 | works through the build host: the service and UI start at boot.  The direct laptop run is not made yet |
 | S2 configure the radio | 2 | works: API and UI |
 | S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API; the page offers "No decoder" and "FM broadcast" |

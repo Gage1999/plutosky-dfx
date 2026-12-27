@@ -36,8 +36,9 @@ flowchart LR
     ADC[axi_ad9361 ADC] --> WF[util_wfifo]
     WF --> CP[util_cpack2] --> D1[adc DMA, IIO]
     WF --> CDC[ingress CDC FIFO] --> IG[ingress gate]
-    IG -->|RM input, ABI 1.0| RM[reconfigurable partition]
-    RM -->|RM output, ABI 1.0| EG[egress gate] --> D2[egress DMA]
+    IG -->|RM input, ABI 1.2| RM[reconfigurable partition]
+    RM -->|RM output, ABI 1.2| EG[egress gate] --> D2[egress DMA]
+    CDC --> SP[static spectrum]
 ```
 
 - The ingress path is a tee after `util_wfifo`.  The existing IIO capture path
@@ -45,6 +46,8 @@ flowchart LR
   loaded in the partition (DFX-11)
 - The CDC FIFO moves samples from the variable ADC clock to the fixed RM
   clock, so no RM timing depends on the sample rate
+- The always-on spectrum reads the same FIFO through its own gates and DMA; see
+  `static-spectrum.md`
 - Both gates and the egress DMA are static.  Everything between the gates is
   the RM
 

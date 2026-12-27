@@ -320,12 +320,12 @@ detect.
 
 Whole design, Vivado 2023.2.  The current build has `null-v1` in the partition:
 
-| Metric | First build, 2026-09-07 | Release `8dddcbd`, 2026-12-10 |
+| Metric | First build, 2026-09-07 | Release `1ed4d8d`, 2026-12-26 |
 |---|---|---|
 | Contents | radio datapath only | datapath, static shell, always-on spectrum, capture counters |
-| Setup slack (WNS) | +0.292 ns | +0.407 ns |
-| Hold slack (WHS) | +0.045 ns | +0.016 ns |
-| Slice LUTs, of 53200 | 11658 (21.9%) | 16943 (31.8%) |
+| Setup slack (WNS) | +0.292 ns | +0.404 ns |
+| Hold slack (WHS) | +0.045 ns | +0.011 ns |
+| Slice LUTs, of 53200 | 11658 (21.9%) | 16950 (31.9%) |
 | Slice registers, of 106400 | 19908 (18.7%) | 29757 (28.0%) |
 | Block RAM, of 140 | 8.5 (6.1%) | 38 (27.1%) |
 | DSPs, of 220 | 28 (12.7%) | 38 (17.3%) |
@@ -335,10 +335,10 @@ Compressed bitstreams of that release:
 
 | Bitstream | Size |
 |---|---|
-| Full | 2.27 MB |
-| `null-v1` partial | 0.51 MB |
-| `spectrum-v1` partial | 0.98 MB |
-| `fm-v1` partial | 1.02 MB |
+| Full | 2.23 MB |
+| `null-v1` partial | 0.50 MB |
+| `spectrum-v1` partial | 1.06 MB |
+| `fm-v1` partial | 1.03 MB |
 
 What the static shell added, from the placed design of 2026-11-12:
 

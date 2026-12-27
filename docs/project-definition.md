@@ -137,6 +137,7 @@ synthetic data and doubles as an API contract test.
 | `PUT /api/v1/radio` | validate and apply AD9363 receive settings |
 | `POST /api/v1/mode` | request a decoder change, a partial load; returns transition ID and state |
 | `PUT /api/v1/mode/parameters` | validate and apply parameters for the active RM |
+| `POST /api/v1/mode/park` | move the radio's center to a quiet spot while `fm-v1` runs |
 | `PUT /api/v1/stream` | stop or restart the active RM's stream without a reload |
 | `PUT /api/v1/spectrum` | settings of the static spectrum, or stop and start it |
 | capture endpoints | start and stop a recording, and stream it with its metadata as a download; defined in `recorder.md` |
@@ -153,7 +154,7 @@ names; the browser never supplies a filesystem path to a partial bitstream.
 ## Device service build and deployment
 
 - cross-compiled on the build host with the pinned Linaro GCC 7.3 toolchain,
-  which matches the vendor ramdisk's C library
+  which also builds the root filesystem, so both share one C library
 - the kernel uses Arm GCC 13.3 instead (see `build.md`); the service
   follows the root filesystem's toolchain, not the kernel's
 - deployed with a script over SSH, which also installs the UI bundle so the
@@ -209,10 +210,10 @@ before.
 | AXI or DMA access during reconfiguration | Static stream gates, explicit quiesce sequence, the service alone owns transitions |
 | PS hang from an unanswered AXI access | The Zynq PS-PL interface has no bus timeout; always unbind PL drivers before reprogramming (see `hardware-design.md`) |
 | 7020 resource and timing pressure | One small RP, streaming fixed-point DSP, output decimation, utilization budgets before adding modes |
-| Speed grade unverified | Timing closes with 0.41 ns margin on the `-2` assumption; see `hardware-design.md` open items |
+| Speed grade unverified | Timing closes with 0.40 ns margin on the `-2` assumption; see `hardware-design.md` open items |
 | Browser or network overload | Send derived frames to the live page, backpressure and drop counters; a recording is a download whose rate the link sets |
 | Link slower than the radio while recording | A buffer on the board absorbs the difference; when it is full the recording ends and is marked, never continues with a gap |
-| Static timing with the spectrum inside | Met: WNS +0.407 ns at release `8dddcbd`.  Every change to the static design rebuilds every module |
+| Static timing with the spectrum inside | Met: WNS +0.404 ns at release `1ed4d8d`.  Every change to the static design rebuilds every module |
 | Regulatory or RF harm | RX-only default, conservative gain and bandwidth controls, no transmit in version 1 |
 | Bitstream and device tree mismatch | Build bitstream, overlay, manifest and software together; reject unmatched artifacts at runtime |
 | RAM root filesystem loses the deployed service on every reboot | Met: the root filesystem is built from source and holds the service and UI; `make deploy` is for development only |

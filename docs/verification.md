@@ -742,9 +742,9 @@ and by the timing and CDC reports of the build.
 
 Requires `verilator` and `iverilog` on the build host, Python 3 with numpy for
 the `fm_v1` model, and Vivado on `PATH` or `VIVADO_SETTINGS` set for the xsim
-runs.  Verilator 5.020 and Icarus Verilog 11.0 and 12.0 pass.  Ubuntu 22.04
-packages Verilator 4.038, which fails the lint of `capture_counters.v`: build
-5.020 from source there.
+runs.  Verilator 5.020 and 5.049 and Icarus Verilog 11.0 and 12.0 pass.  Ubuntu
+22.04 packages Verilator 4.038, which fails the lint of `capture_counters.v`:
+use a newer one there, for example from OSS CAD Suite.
 
 `ingress_cdc.v` is not linted: Verilator cannot read the XPM sources.
 

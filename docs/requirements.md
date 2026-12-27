@@ -72,7 +72,7 @@ Out of scope for version 1:
 | BLD-06 | The build shall fail if the packaged `BOOT.bin` header does not carry the expected `fsbl_length` | 0 | T | met: `tools/make-boot.sh` |
 | BLD-07 | The pristine vendor device tree decompilation shall recompile to the vendor DTB byte for byte | 0 | T | met: `make check-dts` |
 | BLD-08 | The committed kernel defconfig shall be stable under `olddefconfig` plus `savedefconfig` | 0 | T | met: `make check-defconfig` |
-| BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.292 ns |
+| BLD-09 | A bitstream shall be deployed only if implementation reports no errors and all timing constraints met | 0 | T, A | met: WNS +0.404 ns at release `1ed4d8d` |
 | BLD-10 | Machine-specific paths and hosts shall come from `.env`, which is not committed | 0 | I | met |
 | BLD-11 | The device service shall be cross-compiled with the toolchain matching the root filesystem's C library, independent of the kernel toolchain | 2 | I | met 2026-11-15: `make svc` and the Buildroot build both use Linaro GCC 7.3 (glibc 2.25); the kernel is built with Arm GCC 13.3 |
 
@@ -283,8 +283,8 @@ documents.
 
 | Item | Blocks | Resolve by |
 |---|---|---|
-| Custom board name in place of `pluto`, kept across reboots | NET-07 | with the source-built root filesystem |
-| Speed grade `-2` unverified, 0.29 ns timing margin | BLD-09 | see `hardware-design.md` open items |
+| Custom board name in place of `pluto` | NET-07 | optional; one line in `sw/rootfs/configs/plutosky_defconfig` |
+| Speed grade `-2` unverified, 0.40 ns timing margin | BLD-09 | see `hardware-design.md` open items |
 | TX power amplifier fitted or not on this board | RAD-05 | inspect the TX paths; see `hardware-design.md` |
 
 ## Traceability: scenarios

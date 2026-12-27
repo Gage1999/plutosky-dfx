@@ -63,8 +63,14 @@ station such as 99.9 and press Switch.  If port 8080 is taken, use
 
 ## Build it for the board
 
-Needs Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`), `curl`,
-Python 3 with numpy, and Node.js 22 or later with npm.
+Needs Linux x86-64, Vivado 2023.2, Node.js 22 or later with npm, and these
+packages (Ubuntu names):
+
+    sudo apt install git build-essential bc bison flex cpio file rsync unzip \
+        wget curl device-tree-compiler u-boot-tools python3-numpy \
+        openssh-client libssl-dev
+
+Then:
 
     git submodule update --init   # about 3.6 GB, mostly the Linux kernel
     cp .env.example .env          # then set the paths for your machine
