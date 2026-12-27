@@ -692,17 +692,19 @@ async function run(base) {
     check('every setting beside the spectrum has a tooltip', unexplained.length === 0, unexplained.join(', '));
     const changes = await page.evaluate(async () => {
       const counts = {};
-      const observers = ['fm-queue', 'fm-rate', 'fm-signal-now', 'fm-swing-now', 'fm-level-now', 'spectrum-readout'].map((id) => {
-        counts[id] = 0;
-        const observer = new MutationObserver(() => counts[id]++);
-        observer.observe(document.getElementById(id), { subtree: true, childList: true, characterData: true });
+      const numbers = ['#fm-queue', '#fm-rate', '#fm-signal-now', '#fm-swing-now', '#fm-level-now',
+        '#spectrum-readout .readout-frequency', '#spectrum-readout .readout-level'];
+      const observers = numbers.map((selector) => {
+        counts[selector] = 0;
+        const observer = new MutationObserver(() => counts[selector]++);
+        observer.observe(document.querySelector(selector), { subtree: true, childList: true, characterData: true });
         return observer;
       });
       await new Promise((resolve) => setTimeout(resolve, 3000));
       observers.forEach((observer) => observer.disconnect());
       return counts;
     });
-    check('live numbers change at most twice a second', Object.values(changes).every((count) => count <= 7) && changes['fm-queue'] > 0,
+    check('live numbers change at most twice a second', Object.values(changes).every((count) => count <= 7) && changes['#fm-queue'] > 0,
       JSON.stringify(changes));
     const queueText = await fmText('fm-queue');
     const queued = Number(/^(\d+) ms/.exec(queueText)?.[1]);
