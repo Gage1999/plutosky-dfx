@@ -245,6 +245,25 @@ async function run(base) {
   await radioResult.filter({ hasText: 'Applied' }).waitFor();
   check('the original frequency is restored', (await getStatus()).radio.center_frequency_hz === originalHz);
 
+  // a whole number ending in zero, which trimming decimals must leave alone
+  await page.locator('#field-gain-mode').selectOption('manual');
+  await page.locator('#field-gain').fill('20');
+  await radioApply.click();
+  await radioResult.filter({ hasText: 'Applied' }).waitFor();
+  const gainShown = await page.locator('#field-gain').inputValue();
+  status = await getStatus();
+  check('a manual gain of 20 dB is applied and shown as 20', status.radio.gain_db === 20 && gainShown === '20',
+    `page "${gainShown}", radio at ${status.radio.gain_db}`);
+  await fetch(`${base}/api/v1/radio`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      gain_mode: before.radio.gain_mode,
+      ...(before.radio.gain_mode === 'manual' ? { gain_db: before.radio.gain_db } : {}),
+    }),
+  });
+  status = await statusWhen((latest) => latest.radio.gain_mode === before.radio.gain_mode);
+  check('the original gain mode is restored', status.radio.gain_mode === before.radio.gain_mode);
+
   // stream and module parameters
   if (!before.module?.profile) {
     check('a known module is loaded, so the stream can be tested', false, 'status has no module profile');

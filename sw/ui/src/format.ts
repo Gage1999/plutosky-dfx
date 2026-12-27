@@ -1,8 +1,9 @@
 /* Text formatting for values shown on the page */
 
-/* A number with at most `decimals` places and no trailing zeros */
+/* A number with at most `decimals` places and no trailing zeros after the point */
 export function trimmed(value: number, decimals: number): string {
-  return value.toFixed(decimals).replace(/\.?0+$/, '');
+  const text = value.toFixed(decimals);
+  return text.includes('.') ? text.replace(/\.?0+$/, '') : text;
 }
 
 export function formatHz(hz: number): string {

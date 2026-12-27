@@ -203,13 +203,16 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
     refreshControls();
     try {
       const radio = await putRadio(request);
+      // an "adjusted" warning describes this request only, so it is not kept with the settings
+      const settled = { ...radio, warnings: radio.warnings.filter((warning) => warning.code !== 'adjusted') };
       sent.forEach((field) => field.revert());
+      // drawn now: until the queued redraw the reverted fields would show the settings from before the request
+      showRadio(settled);
       const notes = describeDifferences(request, radio);
       setText(result, ['Applied.', ...notes].join(' '));
       result.classList.add(notes.length ? 'note' : 'ok');
       if (state.status) {
-        // an "adjusted" warning describes this request only, so it is not kept with the settings
-        state.status.radio = { ...radio, warnings: radio.warnings.filter((warning) => warning.code !== 'adjusted') };
+        state.status.radio = settled;
         changed();
       }
       // the gain range moves with the frequency, so the limits are read again
