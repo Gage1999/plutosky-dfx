@@ -16,6 +16,9 @@ export ADI_HDL_DIR PLUTO_HOST BACKUP_DIR
 
 # empty VIVADO_SETTINGS means Vivado 2023.2 is already on PATH
 VIVADO_ENV := $(if $(VIVADO_SETTINGS),source $(VIVADO_SETTINGS) >/dev/null &&,)
+# -n, -q or -t when given, for the sub-makes that do not inherit MAKEFLAGS: without it make -n builds for real
+SHORT_FLAGS := $(filter-out ---%,$(firstword -$(MAKEFLAGS)))
+DRY_RUN := $(findstring n,$(SHORT_FLAGS))$(findstring q,$(SHORT_FLAGS))$(findstring t,$(SHORT_FLAGS))
 MKIMAGE ?= mkimage
 JOBS ?= $(shell nproc)
 
@@ -199,14 +202,14 @@ $(BUILD)/toolchain/.extracted: $(TOOLCHAIN_TARBALL)
 
 # ADI's project make owns dependency tracking for the IP library and project
 # and synthesizes the static design; the DFX flow then implements it
-# MAKEFLAGS is emptied: ADI's make turns every command-line variable it inherits,
+# MAKEFLAGS keeps only DRY_RUN: ADI's make turns every command-line variable it inherits,
 # such as RMS, into a separate project directory and builds the design there
 bitstream:
 	# the IP cache keys our own RTL modules by parameters only: kept, a changed source reuses a stale netlist
 	@for xci in $(ADI_HDL_DIR)/ipcache/*/*/*/*.xci; do \
 		if grep -qs 'library="module_ref"' "$$xci"; then rm -rf "$$(dirname "$$xci")"; fi; \
 	done
-	$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT)
+	$(VIVADO_ENV) MAKEFLAGS=$(DRY_RUN) $(MAKE) -C $(HDL_PROJECT)
 	@! grep -n "s_axis_adc_t[a-z]*(.*1'b0" $(HDL_PROJECT)/plutosky.gen/sources_1/bd/system/synth/system.v || \
 		{ echo "bitstream: the block design tied a shell's sample input to 0"; exit 1; }
 	$(MAKE) $(DFX)/manifest.json
@@ -371,14 +374,15 @@ RELEASE_IDS_MATCH = head=$$(git rev-parse HEAD); manifest=$(DFX)/manifest.json; 
 
 # make rebuilds on file changes, not on commits, so after a commit the build
 # IDs would stay at the older commit: this forces synthesis when they differ
+# rm has its own line: make -n runs every line that names MAKE
 release:
 	@test -z "$$(git status --porcelain)" || { echo "release: uncommitted changes, commit first"; exit 1; }
 	@if $(RELEASE_IDS_MATCH); then \
 		echo "release: build IDs already match HEAD"; \
 	else \
-		$(VIVADO_ENV) MAKEFLAGS= $(MAKE) -C $(HDL_PROJECT) clean; \
-		rm -f $(foreach rm,$(RMS),$(DFX)/rm/$(rm)/synth.dcp); \
+		$(VIVADO_ENV) MAKEFLAGS=$(DRY_RUN) $(MAKE) -C $(HDL_PROJECT) clean; \
 	fi
+	@$(RELEASE_IDS_MATCH) || rm -f $(foreach rm,$(RMS),$(DFX)/rm/$(rm)/synth.dcp)
 	$(MAKE) bitstream RMS="$(RMS)"
 	$(MAKE) dfx-check
 	$(MAKE) bundle RMS="$(RMS)"
