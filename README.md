@@ -71,11 +71,11 @@ Python 3 with numpy, and Node.js 22 or later with npm.
     make fetch                    # pinned downloads, hash checked
     make release                  # bitstreams, kernel, root filesystem
 
-The files for the SD card are then in `build/sd`.  Keep a copy of the card's
-original files before replacing them.  With the board connected by USB, its
-page is at `http://192.168.2.1/`.  Tested from Ubuntu.
+Save a copy of the SD card's original files, then copy everything in `build/sd`
+to the card.  With the board connected by USB, its page is at
+`http://192.168.2.1/`.  Tested from Ubuntu.
 
-To develop on the board, run `make ssh-setup` and follow the steps it prints.
+To develop on the board, set `SSH_PUBLIC_KEY` in `.env` before `make release`.
 `make deploy` and `make flash` then update the board over USB; see "SSH access"
 in `docs/boot-chain.md`.
 

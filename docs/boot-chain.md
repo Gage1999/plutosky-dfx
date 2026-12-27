@@ -226,31 +226,30 @@ with none the account is locked and only SSH key login works.
 ### SSH access
 
 The web page needs no SSH; `make deploy`, `make flash` and the board tests do.
-To set it up, or to restore it from a new PC:
+To set it up:
 
-1. Set `SSH_PUBLIC_KEY` in `.env` to the path of your public key
-2. Run `make ssh-setup`, which writes `board-ssh/`
-3. Copy the two files in `board-ssh/card/` to the SD card
-4. Add the `Include` line it prints at the top of `~/.ssh/config`
-5. Start the board with the card and run `ssh pluto`
+1. Set `SSH_PUBLIC_KEY` in `.env` to the path of your existing public key, or
+   of several, one for each PC that should log in
+2. Run `make release`, or `make ssh-setup` if `build/sd` is already built
+3. Copy everything in `build/sd` to the SD card
+4. Start the board, run `ssh root@192.168.2.1` and answer yes once
 
-SSH then connects with no question about the host, because this PC already
-knows the board's host key.
-
-At each boot `S45sshkeys` reads two places, both mounted read-only.  The QSPI
-key store (`mtd2`, jffs2) is used only for a key the card does not provide:
+Two files in `build/sd` do this.  At each boot `S45sshkeys` reads them from
+the card, and for one that is missing it tries the board's QSPI key store
+(`mtd2`, jffs2).  Both are mounted read-only.
 
 | Key | File on the SD card | Folder in the key store |
 |---|---|---|
 | Login keys, one per line | `authorized_keys` | `ssh/authorized_keys` |
 | The board's host key | `ssh_host_key`, in OpenSSH format | `ssh/host_keys/`, in dropbear format |
 
-- The card's login keys replace the key store's, so list every key that should
-  work.  `make ssh-setup` adds a key to its list and keeps those already there
-- `ssh_host_key` is the board's private key.  Give each board its own, and
-  never publish it or share a card image that holds it
-- `make flash` leaves both files on the card, and `make backup` copies them, so
-  keep snapshots private
+- The board's host key is made once and kept in `.board_host_key` in the
+  repository folder, which Git ignores, so deleting `build/` does not change it.
+  In a new clone, first copy `ssh_host_key` from the card to `.board_host_key`
+- `ssh_host_key` is a private key.  Give each board its own, and remove it
+  before sharing `build/sd` or a card image
+- `make flash` writes both files; one that `build/sd` lacks stays as it is on
+  the card.  `make backup` copies them, so keep snapshots private
 - With no host key in either place the board makes a new one at every boot, and
   SSH reports a changed host
 

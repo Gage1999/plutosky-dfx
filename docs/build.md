@@ -32,8 +32,8 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH host or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test`, `make capture-test`, `make radio-limits`, `make recorder-test` and `make recorder-gap-test` |
-| `SSH_PUBLIC_KEY` | path to your SSH public key, the `.pub` file, for `make ssh-setup` |
+| `PLUTO_HOST` | SSH login or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test`, `make capture-test`, `make radio-limits`, `make recorder-test` and `make recorder-gap-test` |
+| `SSH_PUBLIC_KEY` | path to your existing SSH public key, the `.pub` file, or several separated by spaces; empty for no SSH login |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 | `ROOTFS_ROOT_PASSWORD` | root password built into the root filesystem, for the serial console; empty locks the account |
 
@@ -51,13 +51,13 @@ lists them.
 | `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see `boot-chain.md`.  The first run downloads and builds every package, about half an hour |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
 | `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image`, `devicetree_image` and `ramdisk_image` set from `KERNEL_IMAGE`, `DTB_IMAGE` and `RAMDISK_IMAGE`, `bootargs` from `KERNEL_BOOTARGS`, and the `stockboot` fallback command (see `boot-chain.md`) |
-| `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, both ramdisks, `uEnv.txt`, the module files staged by `tools/stage-dfx.py` and `manifest.json`; the directory is emptied first |
+| `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, both ramdisks, `uEnv.txt`, the module files staged by `tools/stage-dfx.py`, `manifest.json`, and the SSH files if `SSH_PUBLIC_KEY` is set; the directory is emptied first |
 | `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
 | `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog`, Python 3 with numpy and Vivado's xsim |
 | `make reports` | none | lists the reports in `build/dfx/static/reports/`, written by the implementation run |
-| `make ssh-setup` | `board-ssh/` | the SSH key files for the SD card and the SSH settings for this PC; see `boot-chain.md`, "SSH access" |
+| `make ssh-setup` | `build/sd/` | adds the SSH files without a rebuild; see `boot-chain.md`, "SSH access" |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
-| `make flash` | the board's SD card | backs up, then replaces everything on the card except the SSH keys with `build/sd`; see below |
+| `make flash` | the board's SD card | backs up, then replaces everything on the card with `build/sd`; see below |
 | `make smoke` | none | on-board checks over SSH, see `verification.md` |
 | `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
 | `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
@@ -123,17 +123,17 @@ sources.
 `make flash` (`tools/flash-pluto-sd.py`) writes the last `make bundle` output
 to the card over SSH.  It does not rebuild and does not reboot.
 
-1. Refuse unless `build/sd` matches its manifest, `uEnv.txt` selects only
-   bundle files, and the manifest names the current clean revision
+1. Refuse unless `build/sd` matches its manifest, the SSH files aside,
+   `uEnv.txt` selects only bundle files, and the manifest names the current
+   clean revision
 2. Take a verified snapshot, as `make backup`
 3. List what will be deleted, replaced and added; continue only on `yes`
 4. Mount the card read-write, upload every file as `<name>.new`, then re-read
    each from the card with the page cache dropped and compare hashes
 5. Rename the staged files into place, `uEnv.txt` then `BOOT.bin` last, and
-   delete everything else on the card except the user's SSH keys,
-   `authorized_keys` and `ssh_host_key` (`boot-chain.md`, "SSH access")
-6. Remount read-only and require the card to hold exactly the bundle,
-   `manifest.json` and the unchanged SSH keys, if there are any
+   delete everything else on the card.  An SSH file that `build/sd` lacks
+   stays (`boot-chain.md`, "SSH access")
+6. Remount read-only and require the card to hold exactly those files
 
 The card must not already be mounted.  `--yes` (`FLASH_ARGS=--yes`) skips the
 prompt.  A cut between steps 4 and 5 leaves the old files bootable; a cut

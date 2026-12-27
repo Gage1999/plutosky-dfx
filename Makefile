@@ -150,7 +150,7 @@ help:
 	@echo "check-defconfig  committed defconfig is stable under olddefconfig"
 	@echo "sim              lint and simulate the custom RTL in hw/ip (verilator, iverilog, xsim)"
 	@echo "reports          Vivado utilization and timing reports into build/hw/reports"
-	@echo "ssh-setup        make the SSH key files for the SD card and the SSH settings for this PC"
+	@echo "ssh-setup        add the SSH files for the SD card to build/sd; make bundle does it too"
 	@echo "backup           snapshot the board's SD FAT partition (read only)"
 	@echo "flash            back up, then replace the SD card contents with build/sd"
 	@echo "smoke            run the on-board checks over SSH, pass or fail per step"
@@ -330,6 +330,7 @@ bundle: boot kernel dtb uenv rootfs
 		$(BUILD)/rootfs/$(RAMDISK_IMAGE) $(DOWNLOADS)/vendor/$(STOCK_RAMDISK) $(UENV) $(SD_DIR)/
 	tools/stage-dfx.py $(DFX)/manifest.json $(SD_DIR)
 	tools/write-manifest.py $(SD_DIR) $(BITSTREAM)
+	@tools/ssh-setup.py --optional $(SD_DIR)
 
 rootfs: $(BUILD)/rootfs/$(RAMDISK_IMAGE)
 
@@ -378,6 +379,7 @@ RELEASE_IDS_MATCH = head=$$(git rev-parse HEAD); manifest=$(DFX)/manifest.json; 
 # rm has its own line: make -n runs every line that names MAKE
 release:
 	@test -z "$$(git status --porcelain)" || { echo "release: uncommitted changes, commit first"; exit 1; }
+	@tools/ssh-setup.py --optional --check $(SD_DIR)
 	@if $(RELEASE_IDS_MATCH); then \
 		echo "release: build IDs already match HEAD"; \
 	else \
@@ -399,7 +401,7 @@ reports: $(DFX_STATIC)/static_locked.dcp
 	@ls $(DFX_STATIC)/reports/*
 
 ssh-setup:
-	@tools/ssh-setup.py
+	@tools/ssh-setup.py $(SD_DIR)
 
 backup:
 	tools/backup-pluto-sd.py

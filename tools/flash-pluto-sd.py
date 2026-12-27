@@ -2,8 +2,9 @@
 """Replace the contents of Pluto's SD card with the bundle in build/sd, over SSH.
 
 Takes a verified backup first, asks for confirmation, then writes the bundle
-so the card holds exactly the bundle files, their manifest and the user's own
-SSH keys, if there are any. Does not reboot the board.
+so the card holds exactly the bundle files, their manifest and the SSH files.
+An SSH file that build/sd lacks stays as it is on the card. Does not reboot the
+board.
 """
 
 import argparse
@@ -20,8 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_DIR = ROOT / "build" / "sd"
 FLASH_MOUNT_POINT = "/tmp/pluto-sd-flash"
 STAGING_SUFFIX = ".new"
-# the user's SSH keys: deleting them could lock the user out at the next boot
-KEPT_FILES = ("authorized_keys", "ssh_host_key")
+# not in the manifest; deleting them from the card could lock the user out at the next boot
+SSH_FILES = ("authorized_keys", "ssh_host_key")
 
 # the backup tool's filename has a hyphen, so it is loaded by path
 _spec = importlib.util.spec_from_file_location("backup_pluto_sd", ROOT / "tools" / "backup-pluto-sd.py")
@@ -39,16 +40,16 @@ def sha256(path):
 
 
 def check_bundle():
-    """Return {name: sha256} for every file to write, including manifest.json.
+    """Return ({name: sha256} of every file to write, revision), with manifest.json and any SSH files.
 
-    Raises unless build/sd matches its manifest exactly, uEnv.txt selects only
+    Raises unless build/sd matches its manifest, SSH files aside, uEnv.txt selects only
     bundle files, and the manifest was written from the current, clean revision.
     """
     manifest_path = BUNDLE_DIR / "manifest.json"
     if not manifest_path.is_file():
         raise RuntimeError(f"no {manifest_path}; run make bundle first")
     manifest = json.loads(manifest_path.read_text())
-    present = {p.name for p in BUNDLE_DIR.iterdir() if p.is_file()} - {"manifest.json"}
+    present = {p.name for p in BUNDLE_DIR.iterdir() if p.is_file()} - {"manifest.json", *SSH_FILES}
     if present != set(manifest["files"]):
         raise RuntimeError(f"build/sd does not match its manifest: {sorted(present ^ set(manifest['files']))}")
     for name, expected in manifest["files"].items():
@@ -71,12 +72,13 @@ def check_bundle():
 
     files = dict(manifest["files"])
     files["manifest.json"] = sha256(manifest_path)
+    files |= {name: sha256(BUNDLE_DIR / name) for name in SSH_FILES if (BUNDLE_DIR / name).is_file()}
     return files, manifest["repo"]
 
 
-def is_kept(name):
+def is_kept(name, bundle_files):
     """Whether a flash leaves this card file alone; FAT names ignore case."""
-    return name.lower() in KEPT_FILES
+    return name.lower() in SSH_FILES and name.lower() not in bundle_files
 
 
 def describe_changes(card_files, bundle_files):
@@ -85,7 +87,7 @@ def describe_changes(card_files, bundle_files):
     rows = []
     for name in sorted(set(card) | set(bundle_files)):
         if name not in bundle_files:
-            rows.append(("keep" if is_kept(name) else "delete", name))
+            rows.append(("keep" if is_kept(name, bundle_files) else "delete", name))
         elif name not in card:
             rows.append(("add", name))
         elif card[name] != bundle_files[name]:
@@ -141,10 +143,12 @@ def write_card(mount, bundle_files):
         target = shlex.quote(f"{mount}/{name}")
         remote(f"mv -f {target}{STAGING_SUFFIX} {target} && sync")
 
+    # FAT ignores case: deleting BOOT.BIN would delete the BOOT.bin just written
+    written = {name.lower() for name in bundle_files}
     listing = remote(f"find {shlex.quote(mount)} -mindepth 1 -maxdepth 1").decode().splitlines()
     for path in listing:
         name = path[len(mount) + 1:]
-        if name in bundle_files or is_kept(name):
+        if name.lower() in written or is_kept(name, bundle_files):
             continue
         print(f"Deleting {name}", flush=True)
         remote(f"rm -rf {shlex.quote(path)}")
@@ -159,7 +163,8 @@ def verify_card(bundle_files, kept_files):
     finally:
         remote(f"umount {FLASH_MOUNT_POINT}")
     expected = kept_files | {f"./{name}": digest for name, digest in bundle_files.items()}
-    if found != expected:
+    if {name.lower(): digest for name, digest in found.items()} != \
+            {name.lower(): digest for name, digest in expected.items()}:
         raise RuntimeError("card contents differ from the bundle after remount")
 
 
@@ -176,7 +181,7 @@ def main():
     card_files = json.loads((snapshot / "manifest.json").read_text())["files"]
     print(f"Card changes, backup in {snapshot}:")
     describe_changes(card_files, bundle_files)
-    kept_files = {name: digest for name, digest in card_files.items() if is_kept(name[2:])}
+    kept_files = {name: digest for name, digest in card_files.items() if is_kept(name[2:], bundle_files)}
     confirm(args.yes)
 
     # the backup leaves the card unmounted unless it was mounted by hand

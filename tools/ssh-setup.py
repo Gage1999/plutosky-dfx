@@ -1,62 +1,61 @@
 #!/usr/bin/env python3
-"""Prepare SSH access to the board: files for the SD card and settings for this PC.
+"""Put the SSH files for the SD card into the bundle folder.
 
-Writes board-ssh/ and nothing else. The board's host key is made once and kept,
-so the board stays the same machine to every PC that knows it.
+Writes authorized_keys from the user's public keys, and ssh_host_key from the
+board's host key. That key is made once and kept outside the build folder, so
+the board stays the same machine to every PC that knows it.
 """
 
+import argparse
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "board-ssh"
-CARD = OUTPUT / "card"
+SAVED_HOST_KEY = ROOT / ".board_host_key"
 APPLIANCE_CONF = ROOT / "sw/rootfs/board/plutosky/rootfs-overlay/etc/plutosky.conf"
-# the name known_hosts files the board under, independent of its address
-HOST_KEY_NAME = "plutosky"
 
 
-def read_public_key():
-    """Return (path, key line) of the user's public key; raises for anything else."""
-    setting = os.environ.get("SSH_PUBLIC_KEY")
-    if not setting:
-        raise RuntimeError("set SSH_PUBLIC_KEY in .env to the path of your public key, "
-                           "such as ~/.ssh/id_ed25519.pub; ssh-keygen makes one")
-    path = Path(setting).expanduser().absolute()
+def read_public_key(path):
+    """Return the key line of a public key file; raises for anything else."""
     if not path.is_file():
-        raise RuntimeError(f"no file {path}; check SSH_PUBLIC_KEY in .env")
+        raise RuntimeError(f"no file {path}; check SSH_PUBLIC_KEY in .env, or make a key with ssh-keygen")
     text = path.read_text(errors="replace").strip()
     if "PRIVATE KEY" in text:
         raise RuntimeError(f"{path} is a private key; SSH_PUBLIC_KEY must name the .pub file")
     if len(text.splitlines()) != 1 or " AAAA" not in text:
         raise RuntimeError(f"{path} is not an SSH public key")
-    return path, text
+    return text
 
 
-def add_login_key(key):
-    """Add the key to the card's list, keeping keys already there."""
-    path = CARD / "authorized_keys"
-    lines = path.read_text().splitlines() if path.exists() else []
-    blob = key.split(" AAAA", 1)[1].split()[0]
-    if not any(f" AAAA{blob}" in line for line in lines):
-        lines.append(key)
-        path.write_text("\n".join(lines) + "\n")
-    return sum(" AAAA" in line for line in lines)
+def login_keys():
+    """Return the key lines of every file SSH_PUBLIC_KEY names, or an empty list when it is unset."""
+    setting = os.environ.get("SSH_PUBLIC_KEY", "").strip()
+    # one path may hold spaces without quotes
+    names = [setting] if Path(setting).expanduser().is_file() else shlex.split(setting)
+    return [read_public_key(Path(name).expanduser().absolute()) for name in names]
 
 
-def host_public_key():
-    """Return the board's public host key, making the key pair on the first run."""
-    path = CARD / "ssh_host_key"
-    if not path.exists():
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", HOST_KEY_NAME, "-f", path],
+def require_keygen():
+    if not SAVED_HOST_KEY.exists() and not shutil.which("ssh-keygen"):
+        raise RuntimeError("ssh-keygen not found; install openssh-client")
+
+
+def host_key():
+    """Return the board's private host key, making it on the first run."""
+    if not SAVED_HOST_KEY.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "plutosky", "-f", SAVED_HOST_KEY],
                        stdin=subprocess.DEVNULL, check=True)
-        # the card needs only the private half
-        path.with_suffix(".pub").unlink()
-    public = subprocess.check_output(["ssh-keygen", "-y", "-f", path], stdin=subprocess.DEVNULL, text=True)
-    return " ".join(public.split()[:2])
+        # the public half can be had from the private one
+        SAVED_HOST_KEY.with_name(SAVED_HOST_KEY.name + ".pub").unlink()
+        print(f"ssh-setup: made the board's host key, kept in {SAVED_HOST_KEY.name}")
+    # a copy taken from the card comes with open permissions
+    SAVED_HOST_KEY.chmod(0o600)
+    return SAVED_HOST_KEY.read_text()
 
 
 def board_address():
@@ -66,37 +65,34 @@ def board_address():
     raise RuntimeError(f"no USB_ADDRESS in {APPLIANCE_CONF}")
 
 
-def write_client_config(public_key, host_key):
-    """Write known_hosts and an SSH config block for the name PLUTO_HOST uses."""
-    known_hosts = OUTPUT / "known_hosts"
-    known_hosts.write_text(f"{HOST_KEY_NAME} {host_key}\n")
-    host = (os.environ.get("PLUTO_HOST") or "pluto").rpartition("@")[2]
-    # with only the .pub file here, ssh takes the private key from its agent
-    private_key = public_key.with_suffix("")
-    identity = private_key if public_key.suffix == ".pub" and private_key.is_file() else public_key
-    (OUTPUT / "config").write_text(
-        f"Host {host}\n"
-        f"    HostName {board_address()}\n"
-        "    User root\n"
-        f'    IdentityFile "{identity}"\n'
-        "    IdentitiesOnly yes\n"
-        f"    HostKeyAlias {HOST_KEY_NAME}\n"
-        f'    UserKnownHostsFile "{known_hosts}"\n'
-        "    StrictHostKeyChecking yes\n")
-    return host
-
-
 def main():
-    public_key, key = read_public_key()
-    OUTPUT.mkdir(mode=0o700, exist_ok=True)
-    CARD.mkdir(exist_ok=True)
-    count = add_login_key(key)
-    host = write_client_config(public_key, host_public_key())
-    print(f"1. Copy both files in {CARD} to the SD card ({count} login key(s))\n"
-          f"2. Add this line at the top of ~/.ssh/config:\n"
-          f'   Include "{OUTPUT / "config"}"\n'
-          f"3. Start the board with that card and run: ssh {host}\n"
-          "ssh_host_key is private and belongs to one board: never publish it or put it on another")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("folder", type=Path, help="the folder that holds the files for the SD card")
+    parser.add_argument("--optional", action="store_true", help="do nothing when SSH_PUBLIC_KEY is unset")
+    parser.add_argument("--check", action="store_true", help="only check the settings, write nothing")
+    args = parser.parse_args()
+
+    keys = login_keys()
+    if not keys:
+        if args.optional:
+            if not args.check:
+                print("ssh-setup: SSH_PUBLIC_KEY is not set in .env, so the card gets no SSH login")
+            return
+        raise RuntimeError("set SSH_PUBLIC_KEY in .env to the path of your public key, "
+                           "such as ~/.ssh/id_ed25519.pub; ssh-keygen makes one")
+    require_keygen()
+    if args.check:
+        return
+
+    args.folder.mkdir(parents=True, exist_ok=True)
+    (args.folder / "authorized_keys").write_text("\n".join(keys) + "\n")
+    private = args.folder / "ssh_host_key"
+    private.unlink(missing_ok=True)
+    private.touch(mode=0o600)
+    private.write_text(host_key())
+    print(f"ssh-setup: authorized_keys ({len(keys)} login key(s)) and ssh_host_key are in {args.folder}\n"
+          f"ssh-setup: with them on the card, connect with ssh root@{board_address()}\n"
+          "ssh-setup: ssh_host_key is private, so do not share this folder with it inside")
 
 
 if __name__ == "__main__":
