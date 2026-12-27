@@ -1,91 +1,131 @@
 # PlutoSky DFX
 
-A browser-controlled software-defined radio on a Zynq-7020 + AD9363 board
-(PlutoSky / Fishball).  A spectrum runs at all times in the static FPGA
-design; signal decoders are swapped into one reconfigurable partition at
-runtime with Dynamic Function eXchange while Linux, the radio and the
-spectrum keep running.
+A software-defined radio you use from a browser, on a Zynq-7020 FPGA board with
+an AD9363 radio (PlutoSky, also sold as Fishball).  Signal decoders are swapped
+into the FPGA while it runs, using Dynamic Function eXchange (DFX): Linux, the
+network, the radio and the live spectrum carry on during a swap.
 
-The project owns the whole platform: a PL design reproduced from ADI's HDL and
-retargeted to this board, the boot image, a Linux 6.1 kernel with FPGA region
-and overlay support, and the device tree that ties them together.  Every
-artifact on the SD card is rebuilt from this repository, pinned upstream
-sources and hash-checked vendor binaries.
+![The browser UI playing an FM station](docs/img/ui.png)
+
+*The UI in a browser, with the board receiving and playing a broadcast FM
+station.*
+
+## What it does
+
+- Shows a live spectrum and waterfall at all times, computed in the FPGA
+- Plays broadcast FM in the browser, demodulated in the FPGA
+- Records raw IQ of the whole band, up to 61.44 MSPS, as a SigMF download
+- Swaps the decoder on request, and restores the previous one if a load fails
+- Needs only a USB cable and a browser: the board serves the page itself
+
+The project covers the whole stack: custom RTL, the DFX build flow, a patched
+Linux 6.1 kernel, the root filesystem, a C device service and a TypeScript UI.
+
+## Results
+
+Measured on the board.  Methods and full tables are in `docs/verification.md`.
+
+| Test | Result |
+|---|---|
+| 100 decoder swaps during a live 4 MSPS recording | no sample lost, 0.26 s per swap (median) |
+| 1 hour of FM playback with the spectrum open | no audio underrun, no frame lost on the board |
+| 1 hour recording at 4 MSPS | 14.4 billion samples checked, none lost |
+| Recording at 61.44 MSPS | no loss until the 512 MiB buffer fills, after about 2 s |
+| FPGA use with the static design and `null-v1` | 32% of LUTs, 27% of block RAM, 17% of DSPs, timing met |
+| Same commit built on two machines | kernel and partial bitstreams byte identical |
+
+## How it works
+
+![PlutoSky DFX architecture](docs/img/architecture.svg)
+
+- The static design holds the radio interface, the spectrum and the recording
+  path.  It is never reconfigured while running
+- One reconfigurable partition holds the decoder: `fm-v1` for FM, or `null-v1`,
+  a test module that is also the fallback
+- Stream gates and a decoupler isolate the partition during a swap, so the
+  rest of the design keeps running
+- The device service checks each module's hash, ID and self-test before it opens
+  the stream, and rolls back on any failure
+
+## Try it without hardware
+
+The device service also builds for a PC with a simulated board behind it.  This
+needs Linux, a C compiler, `make`, and Node.js 22 or later with npm:
+
+    git clone https://github.com/Gage1999/plutosky-dfx.git
+    cd plutosky-dfx
+    git submodule update --init third_party/civetweb third_party/cjson
+    make svc-mock
+
+Open `http://127.0.0.1:8080`, choose "FM broadcast" under Decoder, enter a
+station such as 99.9 and press Switch.  If port 8080 is taken, use
+`make svc-mock SVC_PORT=<port>`.
+
+## Build it for the board
+
+Needs Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`), `curl`,
+Python 3 with numpy, and Node.js 22 or later with npm.
+
+    git submodule update --init   # about 3.6 GB, mostly the Linux kernel
+    cp .env.example .env          # then set the paths for your machine
+    make fetch                    # pinned downloads, hash checked
+    make release                  # bitstreams, kernel, root filesystem
+
+The files for the SD card are then in `build/sd`.  Keep a copy of the card's
+original files before replacing them.  With the board connected by USB, its
+page is at `http://192.168.2.1/`.  Tested from Ubuntu.
+
+To develop on the board, run `make ssh-setup` and follow the steps it prints.
+`make deploy` and `make flash` then update the board over USB; see "SSH access"
+in `docs/boot-chain.md`.
+
+Every target and setting is in `docs/build.md`; checks are in
+`docs/verification.md`.
 
 ## Status
 
-| Phase | State |
-|---|---|
-| Linux 6.1 kernel with DFX support | done, verified on hardware |
-| Locally built PL design booted from SD | done: radio probes, PRBS bit exact on all four channels, DDS loopback tone through DMA, ten consecutive cold boots |
-| Reproducible build from this repo | done, see `docs/build.md` |
-| Static shell with stream gates and `null-v1` partial module | done: `null-v1` partial loads on the board in 0.05 to 0.06 s with SSH, network and IIO alive (`make exit-test`) |
-| Device service, API and browser UI | in progress: status, radio control, WebSocket stream and module switching with rollback work on the board; the root filesystem is built from source and starts the service at boot; `make phase2-test` passes; the laptop run of the exit criterion remains |
-| First DFX UI: `spectrum-v1` as a module, waterfall | done: 100 of 100 switches between `null-v1` and `spectrum-v1` with no kernel fault or DMA hang (`make phase3-test`) |
-| Always-on spectrum in the static design | done: on the page whatever decoder is loaded, with average and peak per bin and about half of the signal used at 30.72 MSPS, all of each row's FFTs at 14 MSPS and below.  Any number of FFTs per row, so rows keep the row time chosen |
-| Streamed IQ recorder | done: raw IQ of the whole band, at every rate to 61.44 MSPS, saved by the browser as it arrives; one hour at 4 MSPS with every sample checked and none lost (`make recorder-long-run`) |
-| FM decoder `fm-v1` | done: broadcast FM plays in the page with meters and presets; one hour with no audio underrun (`make long-run`).  8 hour runs of the decoder and the recorder remain |
-| Hardening: power-cycle, invalid-artifact and interrupted-client tests | not started; failed module switches already roll back on the board (`make failed-switch-test`) |
+Version 1 is receive only and works on the board.  Still to do:
 
-The full plan and exit criteria are in `docs/project-definition.md`.
+- a run from a laptop connected directly to the board, not through a build host
+- 8 hour runs of the FM decoder and the recorder (1 hour runs pass)
+- hardening tests: power cuts, damaged files, interrupted clients
 
-## Architecture
+Planned next, each as a module for the same partition: ADS-B, GOES HRIT and
+GPS L1.  The full plan is in `docs/project-definition.md`.
 
-![PlutoSky DFX architecture](docs/img/architecture.svg)
+## Problems worth reading about
+
+- ADI's kernel treated a partial bitstream as a full one and erased the running
+  FPGA design: `docs/hardware-design.md`, "Partial loads and the manager's
+  `flags`"
+- The network was missing after one of about 18 cold boots, because nothing
+  reset the USB PHY: `docs/bring-up-log.md`, 2026-10-13
+- The radio failed calibration, because the vendor device tree named a reset
+  line this design does not use: `docs/bring-up-log.md`, 2026-09-07
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `hw/plutosky/` | Vivado project: PS7 carrier, ADI AD936x datapath, static shell wiring, top level, constraints |
-| `hw/dfx/` | DFX build: partition floorplan, module synthesis, static and module implementation scripts |
-| `hw/ip/` | custom RTL with test benches: common RM control block, `null-v1`, `spectrum-v1`, `fm-v1`, the capture counters, and the static shell's control block, decoupler, stream gates and clock-crossing FIFO |
-| `sw/linux/` | kernel configuration and patches |
-| `sw/devicetree/` | device tree source, its pristine vendor decompilation, and one overlay per module |
-| `sw/rootfs/` | Buildroot configuration of the root filesystem |
-| `sw/service/` | the device service: HTTP API, WebSocket, radio, stream, spectrum, recorder and module control |
-| `sw/ui/` | the browser UI the service serves |
-| `tools/` | fetch, boot packaging, manifest, SD backup and flash, the board test scripts and the capture probe |
-| `third_party/` | ADI HDL, ADI Linux, ADI Buildroot, CivetWeb and cJSON submodules, `downloads.lock` for pinned binaries |
-| `docs/` | project definition, concept of operations, requirements, hardware design, RM interface, static shell, boot chain, build, verification, bring-up log |
-
-## Building
-
-Requirements: Linux x86-64, Vivado 2023.2, `dtc`, `mkimage` (`u-boot-tools`),
-`curl`, Python 3 with numpy, and Node.js 22 with npm for the UI.  `make sim`
-also needs Verilator 5 and Icarus Verilog 11 or later (`docs/verification.md`,
-"RTL simulation").
-
-    git clone --recurse-submodules <repo-url>
-    cd plutosky-dfx
-    cp .env.example .env        # set VIVADO_SETTINGS, MKIMAGE, PLUTO_HOST, BACKUP_DIR
-    make fetch                  # pinned vendor files and toolchain, hash checked
-    make bitstream              # about 30 minutes on a 4-core host
-    make bundle                 # BOOT.bin, kernel, DTB, uEnv.txt, manifest in build/sd
-    make check                  # device tree and kernel config checks
-    make sim                    # lint and simulate the custom RTL (verilator, iverilog, xsim)
-
-Details, individual targets and reproducibility results are in `docs/build.md`.
+| `hw/ip/` | custom RTL and test benches: decoders, static shell, capture counters |
+| `hw/plutosky/`, `hw/dfx/` | Vivado project and the DFX build flow |
+| `sw/service/`, `sw/ui/` | device service and browser UI |
+| `sw/linux/`, `sw/devicetree/`, `sw/rootfs/` | kernel configuration and patches, device tree, root filesystem |
+| `tools/` | build, flash and board test scripts |
+| `third_party/` | pinned upstream sources and download hashes |
 
 ## Documentation
 
-- `docs/project-definition.md`: goal, scope, architecture outline, phased plan
-- `docs/concept-of-operations.md`: users, environments, system states, operational scenarios
-- `docs/requirements.md`: numbered requirements with phase, verification method, status and traceability
-- `docs/hardware-design.md`: part identification, PL design, address map, GPIO contract, safety rules
-- `docs/rm-interface.md`: stream and control register ABI for reconfigurable modules
-- `docs/static-shell.md`: static shell registers, stream gates and decoupler
-- `docs/spectrum-v1.md`: spectrum module registers, arithmetic, payload scale and size
-- `docs/static-spectrum.md`: the always-on spectrum in the static design
-- `docs/fm-v1.md`: FM decoder registers, arithmetic, audio frames and browser playback
-- `docs/recorder.md`: the streamed IQ recorder: buffer, capture counters, file format
-- `docs/api.md`: the HTTP and WebSocket API of the device service
-- `docs/device-service.md`: the device service's structure and hardware layer
-- `docs/ui.md`: the browser UI
-- `docs/boot-chain.md`: boot stages, BOOT.bin packaging, kernel and device tree
-- `docs/build.md`: build system and reproducibility
-- `docs/verification.md`: build-time and on-board checks
-- `docs/bring-up-log.md`: dated record of failures, root causes and fixes
+| Topic | Files in `docs/` |
+|---|---|
+| Goals and design | `project-definition.md`, `concept-of-operations.md`, `requirements.md` |
+| FPGA | `hardware-design.md`, `static-shell.md`, `static-spectrum.md`, `rm-interface.md` |
+| Decoder modules | `fm-v1.md`, `spectrum-v1.md` |
+| Software | `device-service.md`, `api.md`, `ui.md`, `recorder.md` |
+| Build and test | `build.md`, `boot-chain.md`, `verification.md` |
+| History | `bring-up-log.md` |
+
+To add a decoder, start with `rm-interface.md` and "DFX build" in `build.md`.
 
 ## License
 
