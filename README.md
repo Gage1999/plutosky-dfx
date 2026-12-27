@@ -136,7 +136,6 @@ projects or modify them, and keep their licenses (texts in `LICENSES/`):
 |---|---|---|
 | `hw/plutosky/system_datapath_bd.tcl` | ADI HDL | ADI BSD |
 | `hw/plutosky/system_top.v` | ADI HDL, through the vendor's Vivado project | GPL-2.0 or ADI BSD |
-| `hw/plutosky/system_constr.xdc` | the vendor's Vivado project, linked from its repository | Apache-2.0, as the repository |
 | `sw/devicetree/vendor-decompiled.dts`, `plutosky.dts` | the vendor's `devicetree.dtb`, decompiled; the second is modified | Apache-2.0 as published by the vendor; built on Linux device trees, which are GPL-2.0 |
 | `sw/linux/` | patches and configuration for ADI's Linux kernel | GPL-2.0 |
 

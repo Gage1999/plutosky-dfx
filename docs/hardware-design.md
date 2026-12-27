@@ -154,7 +154,7 @@ sets 1; this board is LVDS.
 | `system_bd.tcl` | authored | sources the three above and applies three `axi_ad9361` overrides |
 | `system_project.tcl` | authored | creates the project, fixes the part, lists source files, runs synthesis only; implementation is the DFX flow in `hw/dfx/`, see `build.md` |
 | `system_top.v` | vendor, unmodified | synthesis top level, instantiates the BD wrapper and `ad_iobuf` |
-| `system_constr.xdc` | vendor, unmodified | 53 package pins, `rx_clk` timing, bitstream compression |
+| `system_constr.xdc` | authored | 53 package pins and `rx_clk` timing; see "Pin constraints" |
 | `Makefile` | authored | IP library dependencies and rebuild triggers for ADI's project make |
 
 The carrier and datapath split is the load-bearing idea: everything that knows
@@ -170,6 +170,20 @@ upstream checkout stays clean.
     ad_ip_parameter axi_ad9361 CONFIG.CMOS_OR_LVDS_N 0   ;# LVDS, not CMOS
     ad_ip_parameter axi_ad9361 CONFIG.MODE_1R1T 0        ;# 2R2T, full AD9363
     ad_ip_parameter axi_ad9361 CONFIG.ADC_INIT_DELAY 23  ;# this board's traces
+
+## Pin constraints
+
+The pins in `system_constr.xdc` come from the board schematic, sheets 3 and 7
+of `doc/schematics/fishball7020.pdf` in the `F5OEO/tezuka_fw` repository.  The
+I/O standards and the 4 ns `rx_clk` follow ADI's fmcomms2 projects, which use
+the same LVDS interface.
+
+- All pins match the vendor's Vivado project except one: `CTRL_IN2` is on R14,
+  where the vendor's constraints name L17, a pin the schematic leaves
+  unconnected.  Nothing uses `CTRL_IN2`, so this has no effect today and is
+  not tested on hardware
+- The vendor's `CLOCK_DEDICATED_ROUTE FALSE` on the receive clock is not
+  needed: U18 is a clock-capable pin and the clock takes the dedicated route
 
 ## PS7 configuration provenance
 
@@ -238,7 +252,7 @@ the device tree.  `system_top.v` inherits ADI's fmcomms2 layout, not Pluto's.
 | Signal | EMIO bit | Linux line | Package pin |
 |---|---|---|---|
 | `gpio_status[7:0]` | 32 to 39 | 86 to 93 | L20 L19 K19 T14 P15 M20 M19 N20 |
-| `gpio_ctl[3:0]` | 40 to 43 | 94 to 97 | J19 K14 L17 J20 |
+| `gpio_ctl[3:0]` | 40 to 43 | 94 to 97 | J19 K14 R14 J20 |
 | `gpio_en_agc` | 44 | 98 | P20 |
 | `gpio_sync` | 45 | 99 | T19 |
 | `gpio_resetb` | 46 | 100 | R19 |
@@ -472,10 +486,13 @@ ARM debug port, which cannot accept a bitstream.
 - `Performance_Explore` has no effect: `system_project.tcl` sets it after
   `adi_project_run` has already launched the runs.  Moving the line before
   `adi_project_run` changes the bitstream, so it is a separate, verified change.
-- The hierarchical net path in `system_constr.xdc`
-  (`i_system_wrapper/system_i/axi_ad9361/inst/i_dev_if/i_clk/clk_ibuf_s`)
-  assumes the vendor hierarchy.  A future `axi_ad9361` revision could rename
-  it, which shows up as `set_property expects at least one object`.
+- The schematic supplies FPGA banks 34 and 35 and the radio's interface with
+  1.8 V.  The radio allows that, but UG471 requires 2.5 V for `LVDS_25`
+  outputs and for the internal termination of its inputs, and these banks have
+  no 1.8 V LVDS.  The board has no termination resistors to use instead.
+  Measured 2026-12-26 at 61.44 MSPS, both directions pass over a similar
+  window, 4 to 5 of the radio's delay steps, and raising the radio's LVDS level
+  from 150 to 450 mV does not widen it.  Margin over temperature is unknown.
 - No device tree is generated from this project's XSA.  The hand-edited vendor
   tree works; a generated one would carry node coverage and interrupt numbering
   by construction.
