@@ -63,7 +63,7 @@ SETUP_TRIES = 10
 # file data in tmpfs, which the kernel may place in the DMA pool until the pool is needed
 LEND_MB = 250
 LEND_FILE = "/tmp/recorder-test-lend"
-# the ring setup time the user accepted for a recording's start (L4)
+# the longest acceptable ring setup time at a recording's start
 SETUP_ACCEPTED_MS = 3000
 # board memory kept free while recording, from the requirements' limits
 MEMORY_FREE_MIN_KB = 128 * 1024

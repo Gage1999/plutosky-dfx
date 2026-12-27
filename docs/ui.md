@@ -4,12 +4,11 @@ Structure, build and test of the single-page UI the device service serves.
 
 ## Status
 
-Phase 4, step C6: a status page, the radio form, the static spectrum with
+Working on the board: a status page, the radio form, the static spectrum with
 its settings, the decoder card, the recorder, stream start and stop, the
 loaded module's parameters, and the FM card that plays `fm-v1`'s audio.
-Laid out again 2026-12-21 for use by hand, see "Layout", with tuning by a
-click on the spectrum, step buttons on frequencies and a waterfall as
-tall as the window.
+A click on the spectrum tunes, and frequencies have step buttons.  See
+"Layout" and "Tuning".
 
 ## Layout
 
@@ -216,7 +215,7 @@ the player gives each frame; while stopped, when the frame arrives:
 | Playback rate | the play rate's deviation |
 | Audio dropped | the audio dropped since Play |
 
-The player (`src/player.ts`, F11) is the only part that touches Web Audio,
+The player (`src/player.ts`) is the only part that touches Web Audio,
 so an AudioWorklet could replace it:
 
 | Part | Design |

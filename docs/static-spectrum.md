@@ -3,15 +3,9 @@
 The spectrum as part of the static design: always running, beside whatever
 module the partition holds.
 
-Status: with `spectrum_v1` 1.2.0 (average and peak, two data memories, one
-butterfly per cycle, any count of FFTs per row): simulated (`make sim`),
-implemented with timing met, and on the board since 2026-11-30, now in
-static build `8dddcbd5`.  Before it, 1.1.0 was on the board from 2026-11-20
-(static build `f2c0d908`) and 1.0.0 from 2026-11-16 (`39920693`).  The
+Status: on the board since 2026-11-16, now with `spectrum_v1` 1.2.0.  The
 service proves it at start and streams its rows beside the loaded module's
-frames; the API is in `api.md`.  Since step A6 (2026-11-26) the UI
-shows it at all times, with its settings (`ui.md`, "Spectrum view"), and
-no longer offers the module `spectrum-v1` as a mode.
+frames (`api.md`); the UI shows it at all times (`ui.md`, "Spectrum view").
 
 ## Why
 
@@ -240,48 +234,7 @@ partition with a module that takes every beat.
 Changing the RX channel of the spectrum's gate, the delay in the partition
 check, or an expected count makes the bench fail, checked by hand.
 
-On the board, static build `39920693`, 2026-11-16, by hand with `devmem`:
-
-| Check | Result |
-|---|---|
-| spectrum shell `MAGIC`, `VERSION` | 0x4C485350, 0x00000100 |
-| read of the spectrum window while in reset | 0xFFFFFFFF at once, no hang |
-| after release: `MODULE_ID`, `BUILD_ID` | 3, 0x39920693 |
-| self-test | passes, signature 0x110AD392 (1.0.0) |
-| spectrum gate open onto the idle module | its dropped-beat counter runs: samples arrive |
-| spectrum DMA identification register | 0x444D4143 |
-
-With the spectrum left in reset, `make smoke`, `make phase2-test`,
-`make spectrum-test`, `make exit-test` and `make phase3-test` (100 of 100
-switches) pass on this build.
-
-Through the service, same build, 2026-11-16, with the service of the
-working tree deployed by `make deploy`:
-
-| Check | Result |
-|---|---|
-| service start | the spectrum is proven and streams: `RUNNING`, module 3, build ID `39920693`, no error |
-| `make svc-board-test` | passes, with the static spectrum checks of `verification.md` |
-| rows through one module switch (contract test) | 30 rows in 3.0 s, none lost, largest sequence step 1 |
-| `make spectrum-test`, static part | the loopback tone in bin N/8 at -12.05 to -12.07 dBFS at all five FFT sizes, 10.0 rows per second |
-| `make exit-test`, `make phase3-test` | pass; 100 of 100 switches |
-| the spectrum over the 100 switches | one spectrum epoch throughout, 760 rows, `dropped_frames` 0, no overrun, DMA or framing error |
-| `make ui-board-test` | passes: the UI ignores frame type 2 until it is taught to draw it |
-
-Step A6, 2026-11-26: API 1.3 and the UI that shows the static spectrum,
-service of the working tree deployed by `make deploy` on static build
-`f2c0d908`:
-
-| Check | Result |
-|---|---|
-| `make svc-board-test` | passes, with the automatic averaging, retune and `offered` checks |
-| rows through one module switch (contract test) | 30 rows in 3.0 s, none lost, largest sequence step 1 |
-| `make spectrum-test`, static part | the tone at -12.05 to -12.07 dBFS at all five FFT sizes; the service chose 8192, 2048 and 512 FFTs for N = 256, 1024 and 4096 at 30.72 MSPS, using 56.7 %, 52.3 % and 46.1 %, and 1024 and 256 for N = 1024 and 4096 at 7.68 MSPS, using 100.00 % |
-| `make phase3-test` | passes; 100 of 100 switches, ping 228 of 228 |
-| `make ui-board-test` | passes: the spectrum card shows the static spectrum with `null-v1` loaded, and it keeps its epoch and waterfall through a decoder switch |
-
-Step A8, 2026-11-30: `spectrum_v1` 1.2.0 and API 1.4, release `d9b93444`
-flashed and booted, boot service `d9b9344`:
+On the board, 2026-11-30, release `d9b93444`:
 
 | Check | Result |
 |---|---|

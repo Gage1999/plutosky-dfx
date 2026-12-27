@@ -2,26 +2,13 @@
 
 FM broadcast receiver module: tuner, filters, discriminator and audio; registers, scales, payload and timing.
 
-Status: reviewed in step C1 (drafted 2026-12-01, every call decided by
-2026-12-03).  Step C2, the integer model, done 2026-12-03.  Step C3, RTL
-and test bench, done 2026-12-04: equal to the model word for word in
-`make sim`.  Step C4, built and checked on the board 2026-12-04
-(`make fm-test`).  Step C5, the service and the mock, done 2026-12-04: the
-contract test passes on both.  Step C6, the browser side, done 2026-12-04:
-the FM card plays the audio (`ui.md`, "FM card"), and the profile is
-offered.  Left for the user and the long runs: listening to an underrun's
-fades and a center change, and 30 minutes of drift.
-The text follows the decisions in "Decided at review"; "Calls" keeps the
-options as first put.  Widths, rounding and
-coefficients are fixed by the model, `hw/ip/fm_v1/tb/fm_model.py`:
-"Arithmetic" lists them and "Changed by the model" what C2 changed.
+Status: version 1.0.0, on the board and offered in the UI.  It decodes
+broadcast FM in mono; "Later versions" lists what comes next.  Not yet
+checked by ear: the fades around an underrun and around a center change.
 
 The common registers, streams and frame header are in `rm-interface.md`.
-Decided before this draft (2026-11-30): the name `fm-v1`, module ID 4,
-payload `AUDIO_S16`, mono audio at 48 kHz in 16 bits (this review moved
-the audio to 24 bits in a 32-bit word, `AUDIO_S32`), broadcast (200 kHz)
-first with the width a setting, stereo and RDS in a later version
-(`project-definition.md`, NBFM-01 to NBFM-03).
+Exact widths, rounding and coefficients are set by the integer model,
+`hw/ip/fm_v1/tb/fm_model.py`; "Arithmetic" lists them.
 
 ## What it does
 
@@ -73,8 +60,8 @@ At the default radio rate, 30.72 MSPS:
 
 ## Sample rates it accepts
 
-R = radio rate / 480 kHz must be a whole number from 5 to 128 (F1,
-decided).  There is no fractional resampler.
+R = radio rate / 480 kHz must be a whole number from 5 to 128.
+There is no fractional resampler.
 
 | Radio rate | R | Works |
 |---|---|---|
@@ -117,7 +104,7 @@ Example: radio at 98.0 MHz and 30.72 MSPS, station 99.9 MHz.  The offset is
 - The phase is 32 bits; its top 12 bits address a quarter-wave sine table
   of 1024 entries of 18 bits, taken at the middle of each step.  The 20
   bits below them, the leftover angle d from that middle, correct the
-  table's values by one Taylor step (F3): sin(a + d) = sin(a) + d x
+  table's values by one Taylor step: sin(a + d) = sin(a) + d x
   cos(a), cos(a + d) = cos(a) - d x sin(a).  Three multipliers: one turns
   d into radians, two form the corrections
 - Spurs: the worst over 65 tuning steps, 17 on the US grid and 48 at
@@ -147,7 +134,7 @@ at all: -121 dB):
 
 - Stations on the US grid are 200 kHz apart, so every center frequency is
   within 100 kHz of some channel.  The service parks the center on a quiet
-  spot instead (call F10, "Service and browser")
+  spot instead ("Service and browser")
 
 ## Filters
 
@@ -164,7 +151,7 @@ per second.
 | Signals that fold onto the channel (380 kHz and more from the station) | at least 61 dB down at R = 64 and above; 60.9 dB at R = 16, 59.3 dB at R = 5 |
 | A station 400 kHz away, at its center | 71.9 dB down |
 
-- The channel filter after it undoes the droop (F2, decided), so a
+- The channel filter after it undoes the droop, so a
   station's level and power read the same anywhere in the channel
 - The CIC multiplies the level by R^5: 2^30 at R = 64.  The module divides
   by the next power of two up, 2^ceil(5 log2 R), which is exact when R is a
@@ -177,7 +164,7 @@ per second.
 
 63 taps at 480 kHz, symmetric: 32 different coefficients.  Only every
 second output is computed.  Its response rises toward the channel edges by
-what the CIC loses there, so the two together are flat (F2).
+what the CIC loses there, so the two together are flat.
 
 | Item | Value |
 |---|---|
@@ -201,7 +188,7 @@ what the CIC loses there, so the two together are flat (F2).
 FM puts the audio in the frequency, and frequency is how fast the phase
 turns.  The module takes the angle of each 240 kHz sample by CORDIC (a
 series of fixed small rotations, adders and shifts only) and subtracts the
-angle before it (call F4).
+angle before it.
 
 - Angles are 16-bit numbers where 65536 is one full turn.  The difference
   of two angles, kept to 16 bits, wraps by itself: +-32768 is half a turn,
@@ -222,7 +209,7 @@ angle before it (call F4).
 Transmitters boost the treble before sending (pre-emphasis), and the
 receiver cuts it back with a gentle low-pass, which also cuts the hiss FM
 adds at high frequencies.  The corner is set by a time constant: 75 us in
-the Americas and South Korea, 50 us almost everywhere else (call F5).
+the Americas and South Korea, 50 us almost everywhere else.
 
     y = y + alpha x (x - y),  alpha = 1 - exp(-1 / (240000 x tau))
 
@@ -272,7 +259,7 @@ settles in about 43 ms.  The error itself is reported in `FREQ_TOTAL`.
 With no station the discriminator turns pure noise into loud hiss: about
 -21 dBFS RMS with peaks at -10 dBFS, against -8 dBFS RMS for a full-swing
 tone.  The module decides when there is no usable station and marks those
-samples; it never changes them (call F6).  The service does the muting.
+samples; it never changes them.  The service does the muting.
 
 - Every 256 samples at 240 kHz, 1.07 ms, the module takes the mean of
   I^2 + Q^2 after the channel filter, in the units of `CHANNEL_POWER`
@@ -292,7 +279,7 @@ samples; it never changes them (call F6).  The service does the muting.
 
 ## Arithmetic
 
-Fixed by the model in C2.  "Round" is add half, then shift right.
+Fixed by the model.  "Round" is add half, then shift right.
 
 | Stage | Widths and rounding |
 |---|---|
@@ -331,7 +318,7 @@ below are in units of 2^16, the top 16 bits of the word:
 | 7.5 kHz | 2048 | -24.1 dBFS |
 | 2 kHz | 546 | -35.6 dBFS |
 
-- 24 bits carry signal, bits 31:8 (C2); bits 7:2 are 0 and bits 1:0 are
+- 24 bits carry signal, bits 31:8; bits 7:2 are 0 and bits 1:0 are
   `SETTLING` and `SQUELCHED`.  Each bit is about 6 dB: 16 bits would
   leave a floor 93 dB under a full-swing tone after de-emphasis, which a
   strong station reaches (1.4 dB more noise at 50 dB carrier-to-noise,
@@ -351,7 +338,7 @@ below are in units of 2^16, the top 16 bits of the word:
 ## Readouts
 
 All are updated at the end of each window of 8192 samples at 240 kHz,
-34.1 ms, back to back (calls F7 and F12):
+34.1 ms, back to back:
 
 | Register | Contents | Use |
 |---|---|---|
@@ -421,7 +408,7 @@ Peak swing:
   window read 75.8 kHz and 99 % of windows at most 81.8 kHz, but 6 of
   1757 windows held one sample of 93 to 107 kHz, each where the signal's
   size dipped for a moment, so 11 % of the 1.09 s readings showed over
-  90 kHz.  Kept as it is (C2 review): a median of 3 samples before the
+  90 kHz.  Kept as it is: a median of 3 samples before the
   peak, or the second highest sample per window, would reject most of
   them (0.1 % and 1.9 % of readings) but read real peaks low (2.5 and
   1.2 kHz at the median)
@@ -447,16 +434,16 @@ Peak swing:
 - `DECIMATION`, `WIDTH` and `FRAME_SAMPLES` are sampled at `RUN` 0 -> 1.  A
   value outside its range gives `ERROR_CODE` 0x0001 and the module stays
   idle.  `ERROR_CODE` 0x0002 is an internal overflow, see "Implementation"
-- Live registers (F8, decided) may be written while the module runs.
+- Live registers may be written while the module runs.
   Every live write takes effect at the next audio-sample boundary, every
-  10 x R input beats (C2), so the module and the model agree sample for
+  10 x R input beats, so the module and the model agree sample for
   sample.  The filters keep their state, so nothing restarts and none of
   these is heard as a click
 - A `TUNE_STEP` write is a retune.  For about 0.13 ms the channel filter
   holds both stations, and the discriminator turns that into a burst: on
   the recordings, three retunes from 99.9 MHz to 95.1 and 99.1 MHz, a
   peak of -7.5 to -13 dBFS, above -60 dBFS for at most 1 ms (48 samples)
-  from the new step (C2; the first estimate said 3.6 ms)
+  from the new step
 - To hide it, the module sets `SETTLING`, bit 1 of each audio sample, from
   the write on, and keeps the old step for 240 audio samples (5 ms) while
   the service fades out.  Then it takes the new step and keeps `SETTLING`
@@ -470,7 +457,7 @@ Peak swing:
   the radio and `TUNE_STEP`, then clears it.  However long the radio takes
   to settle, everything between is marked
 - The first 192 audio samples after `RUN` 0 -> 1 are marked `SETTLING`
-  too (C2): the filters fill from zero, and while the channel filter
+  too: the filters fill from zero, and while the channel filter
   fills, its outer taps' signs turn the angle by half a turn, spikes of
   up to 120 kHz in the discriminator
 - The DC removal carries the old station's slowest content across a
@@ -496,15 +483,15 @@ comes every 3.3 cycles of the 100 MHz clock.
 Everything after the CIC runs at fixed rates whatever the radio rate, so
 the shared stages have the same time at every rate.
 
-Latency, radio to speaker, as designed.  The limit, from the first long
-runs, is median 200 ms and worst 250 ms without the laptop's own output:
+Latency, radio to speaker, as designed.  Measured: median 129 and 158 ms,
+worst 178 ms (`verification.md`, "Long run measurements").  The limit is median 200 ms and worst 250 ms without the laptop's own output:
 
 | Part | Time |
 |---|---|
 | Filters | 0.6 ms |
 | Filling a 40 ms frame | 40 ms |
 | Board to browser | about 20 ms |
-| Browser buffer (F11) | 100 ms; up to 200 ms after underruns |
+| Browser buffer | 100 ms; up to 200 ms after underruns |
 | Laptop audio output | about 10 to 40 ms |
 | Total | about 170 to 200 ms; up to about 300 ms at the 200 ms buffer |
 
@@ -531,7 +518,7 @@ Frame header fields:
 
 ## Implementation
 
-Step C3.  Source `hw/ip/fm_v1/fm_v1.v`.  Its tables are in
+Source `hw/ip/fm_v1/fm_v1.v`.  Its tables are in
 `hw/ip/fm_v1/fm_v1_rom.v`, written by the model (`--write-rom`); `make
 sim` fails if the committed file differs.  Test bench
 `hw/ip/fm_v1/tb/fm_v1_tb.sv`.
@@ -562,42 +549,20 @@ sim` fails if the committed file differs.  Test bench
 
 ## Size
 
-Measured in the C4 build (2026-12-04, `make rm RM=fm_v1`, placed and
-routed in the partition), against the estimate made before the RTL:
+Placed and routed in the partition, 2026-12-04 (`make rm RM=fm_v1`):
 
-| Resource | Estimate | Built | Partition | Share | Budget (STA-09) |
-|---|---|---|---|---|---|
-| LUTs | about 3000 | 4157 | 14000 | 29.7 % | 70 % |
-| Flip-flops | | 4470 | 28000 | 16.0 % | 70 % |
-| Block RAM tiles | 5 to 6 | 8 | 40 | 20.0 % | 70 % |
-| DSP blocks | about 13 | 19 | 60 | 31.7 % | 70 % |
+| Resource | Used | Partition | Share | Budget (STA-09) |
+|---|---|---|---|---|
+| LUTs | 4157 | 14000 | 29.7 % | 70 % |
+| Flip-flops | 4470 | 28000 | 16.0 % | 70 % |
+| Block RAM tiles | 8 | 40 | 20.0 % | 70 % |
+| DSP blocks | 19 | 60 | 31.7 % | 70 % |
 
 - Timing is met at 100 MHz: 0.291 ns setup slack in the whole design,
   0.412 ns on the worst path inside the module
-- The estimate counted one DSP block per product.  A product wider than
-  one block's 25 x 18 bits takes two, chained
-- The estimate below is kept for its reasons; the build is the record
-
-- The CIC's 51-bit adders are most of the LUTs.  The block RAM holds the
-  two frame buffers, the audio filter's samples and coefficients, and the
-  sine and log tables
-- Far less block RAM than `spectrum-v1` (27.5 tiles): no filter holds
-  more than 255 samples
-- The oscillator's Taylor step (F3) costs 3 DSP blocks
-- The power sums square 24-bit samples: two DSP blocks, or two passes of
-  a shared one
-- 32-bit audio words double the two frame buffers, each up to 2048
-  samples: from about 2 tiles to 4
-- The droop correction (F2) costs 18 more coefficients and 12 more
-  samples than a half-band would, and no extra multiplier
-- The squelch (F6) costs about 100 LUTs: a second sum of the readout's
-  I^2 + Q^2 and a compare, sharing its log table
-- `SETTLING` (F8, F10) costs about 50 LUTs: the step held back, a counter
-  and the hold bit
-- The 64-bit frequency total (F7) costs about 32 flip-flops more than a
-  32-bit window sum
-- The peak swing (F12) costs about 100 LUTs: two compares at 240 kHz, the
-  32-entry ring in LUT memory and its scan
+- The CIC's 51-bit adders are most of the LUTs
+- The block RAM holds the two frame buffers, the audio filter's samples and
+  coefficients, and the sine and log tables
 
 ## Quiesce and self-test
 
@@ -613,7 +578,6 @@ routed in the partition), against the estimate made before the RTL:
 
 ## Service and browser
 
-Built in steps C5 and C6; listed here so the module's registers fit them.
 The service side is in `sw/service/fm.c` and `api.md`, the browser side in
 `sw/ui/src/fm.ts` and `player.ts` (`ui.md`, "FM card").
 
@@ -621,7 +585,7 @@ Parameters of the profile:
 
 | Name | Type | Default | Written | Contents |
 |---|---|---|---|---|
-| `station_hz` | integer, Hz, 88.1 to 107.9 MHz | none: required at load; the UI fills in the last one used | live | the station's frequency (F10); the service derives `TUNE_STEP` |
+| `station_hz` | integer, Hz, 88.1 to 107.9 MHz | none: required at load; the UI fills in the last one used | live | the station's frequency; the service derives `TUNE_STEP` |
 | `width` | enum | `broadcast` | at start | only `broadcast` in version 1 |
 | `deemphasis` | enum: `75us`, `50us`, `off` | `75us` | live | sets `DEEMPH_ALPHA` |
 | `frame_samples` | integer, 48 to 2048 | 1920 | at start | audio per frame; 1920 is 40 ms |
@@ -636,7 +600,7 @@ Rules:
   guaranteed for, so the radio card shows its "unguaranteed" note; the
   20 MHz setting measured 21 MHz wide.  The radio card shows the new
   values.  Unloading `fm-v1` leaves the radio as it is
-- Then it parks the center (F10): it steps the tuner across the spots
+- Then it parks the center: it steps the tuner across the spots
   100 kHz apart within 1 MHz of 98.0 MHz, reads `CHANNEL_POWER` at each,
   and moves the center to the quietest, under `SETTLING_HOLD` so none of
   it is heard.  About 1.5 s.  The band, 88.1 to 107.9 MHz, stays inside
@@ -655,7 +619,7 @@ Rules:
   over several seconds of `FREQ_TOTAL` and restarted after a retune
 - With each audio frame the service reads `CHANNEL_POWER` and
   `SWING_PEAK`, one read each in the real-time audio thread, and sends
-  channel power in dBFS and the swing in Hz with that frame (F12).  25
+  channel power in dBFS and the swing in Hz with that frame.  25
   readings a second feels live while turning an antenna, needs no extra
   messages, and goes on while the audio is squelched, as setting the
   squelch needs
@@ -675,10 +639,9 @@ Rules:
   thread was held off for up to 240 ms, more than the browser's buffer; a
   real-time one for 36 ms
 - Every audio frame goes to every client: 25 frames per second, exempt
-  from the 20 per second limit that paces the other streams (call F9)
-- As built (C5 review): the readouts travel in a 40-byte frame header,
-  channel power in 0.01 dBFS and the swing in Hz.  The park is the load's
-  `PARK` stage, so `ACTIVE` means parked, and `POST /api/v1/mode/park` runs
+  from the 20 per second limit that paces the other streams
+- The readouts travel in a 40-byte frame header, channel power in
+  0.01 dBFS and the swing in Hz.  The park is the load's `PARK` stage, so `ACTIVE` means parked, and `POST /api/v1/mode/park` runs
   it again.  The hardware thread, which takes the frames, and the
   WebSocket senders run at real-time priority, below the recorder's
   capture thread
@@ -690,7 +653,7 @@ Rules:
 Browser:
 
 - Playback starts from a button; browsers refuse sound before a click
-- Each frame is played as a scheduled audio buffer at 48 kHz (F11), each
+- Each frame is played as a scheduled audio buffer at 48 kHz, each
   starting where the one before ends; the browser converts to the
   laptop's own rate.  An AudioWorklet would need HTTPS or localhost, and
   the board serves plain HTTP
@@ -718,16 +681,15 @@ Browser:
   100 ms target.  It happens when the audio device stalls after Play while
   frames keep coming, or when frames held up by the network arrive at once.
   The audio dropped since Play is shown beside the queue; it is not an
-  underrun.  Added 2026-12-21
-- The page does its own interpolation, 32 taps, about 1.5 million
-  multiplies a second, not the browser's playback rate: Chrome's
-  interpolates linearly, which can dull 15 kHz by up to 5 dB
+  underrun
+- The page does its own interpolation, 32 taps, not the browser's playback
+  rate: Chrome's interpolates linearly, which can dull 15 kHz by up to 5 dB
 - Each time a frame is scheduled, the page also schedules the volume to
   ramp to 0 over the last 5 ms of the audio queued so far, replacing the
   ramp before.  A frame in time moves the ramp on; if none comes the ramp
   runs, so a gap starts with a fade, not a click.  The first frame after
   an underrun fades in over 5 ms
-- Three meters (F12), each shown when the audio it describes plays, not
+- Three meters, each shown when the audio it describes plays, not
   when its frame arrives 100 to 200 ms earlier; the page knows each
   frame's play time:
   - Signal: channel power in dBFS, from the frame
@@ -740,9 +702,8 @@ Browser:
 - A new epoch empties the buffer (UI-05)
 - Presets (UI-09): stations the user saves with "Save as preset", kept in
   the browser; none are built in
-- As built (C6): the interpolator blends the two nearest of 512 phases of
-  its 32 taps, about 3 million multiplies a second.  The target eases back
-  10 ms every 10 s after 30 s without an underrun.  The queue shown is the
+- The interpolator blends the two nearest of 512 phases of its 32 taps,
+  about 3 million multiplies a second.  The target eases back 10 ms every 10 s after 30 s without an underrun.  The queue shown is the
   audio ahead when a frame comes, before it is added, which the steering
   holds at the target
 
@@ -758,15 +719,19 @@ The structure takes these as additions, not rework:
 
 ## Verification
 
-| Step | Check |
-|---|---|
-| C2, model | the integer model against floating point; the filter responses against the tables above, the CIC and channel filter flat as listed at R = 5, 16, 64 and 128; the oscillator's worst spur at least 120 dB down over many tuning steps; with the same 12-bit samples in, carrying a station at 60 dB carrier-to-noise, the module's rounding, the output word included, raises the audio noise by at most 0.1 dB over floating point; a retune between two stations of the recording leaves nothing above -60 dBFS outside the samples marked `SETTLING`; WAV files from recordings of 99.9 and 95.1 MHz, listened to by the user; `SWING_PEAK` on the same recordings as under "Readouts".  Passed 2026-12-03, and the user listened to both: `hw/ip/fm_v1/tb/fm_model.py --check`; `--decode FILE --station HZ` writes the WAV files and readouts; `--retune FILE --station HZ --station HZ` |
-| C3, test bench | every output word equal to the model, at several R, with live writes at audio-sample boundaries, quiesce, invalid settings and self-test, in the manner of `spectrum-v1`.  Passed 2026-12-04 in `make sim`: five cases at R = 5, 8, 16, 64 and 128, all 5184 audio words of 91 frames equal to the model, every header field, with retunes, a retune under `SETTLING_HOLD`, de-emphasis changes, the squelch opening and closing, readouts at two window ends, random output back-pressure, frames dropped while the output stalled, quiesce with a frame held, clipping and `SATURATED`, seven invalid settings, and the self-test signature |
-| C4, board | through the AD9363 digital loopback, nothing transmitted: one DDS tone at a known offset reads that offset from two `FREQ_TOTAL` readings in a row and its level in `CHANNEL_POWER`; the tone stepped in level opens the squelch at `SQUELCH_THRESHOLD` and closes it 3 dB lower; a `TUNE_STEP` write marks about 10 ms `SETTLING`.  Two tones, the second at r times the first's size and df away, make an audio tone at df swinging exactly r x df: 1.5 kHz at r = 0.5 and df = 3 kHz, 410 counts, 237 with 75 us de-emphasis.  The same tones read in `SWING_PEAK` from r / (1 - r) x df below the first tone to r / (1 + r) x df above it: 3 kHz below and 1 kHz above, within about a count, with df a little off a divisor of 240 kHz so the samples slide across the cycle.  Passed 2026-12-04 in `make fm-test`, see "Board test": the offset within 0.0001 Hz, `CHANNEL_POWER` within 0.003 dB, the squelch, 432 samples `SETTLING`, the audio tone within 0.01 % flat and with de-emphasis.  At df = 2812.5 Hz, the DDS step nearest 3 kHz, the audio tone is exactly 384 counts.  `SWING_PEAK` is predicted from a capture through the module's own filters, not from the ideal tones: see "Readouts" |
-| C5 and C6, mock | the mock plays a 1 kHz tone at full modulation: the level meter reads -4.1 dBFS peak and -7.1 dBFS RMS, within 0.1 dB; channel power and swing arrive with every frame, and the three meters move when the audio plays.  C5 part passed 2026-12-04 in `make svc-test`: the tone at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, readouts in every frame, the park on the mock's quietest spot, live writes, retune marks of 432 samples muted after a 5 ms fade, squelch and monitor, the radio rules.  The meters passed 2026-12-04 in `make ui-test`: the level meter at -4.1 dBFS peak and -7.1 RMS within 0.1 dB, signal and swing from the frames, the offset |
-| C5, board | the same contract test against the board, real air at 99.9 MHz: passed 2026-12-04 in `make svc-board-test`, and `make fm-test` through the service |
-| C6, board | `make ui-board-test` and `make fm-audio-test` passed 2026-12-04.  While a 30.72 MSPS recording downloaded at 24.5 MB/s for 20 s, all 670 audio frames arrived, none flagged, at most 27 ms behind their own 40 ms clock (3 ms before and after), against the 100 ms queue; the service's longest frame wait was 10.7 ms.  A held page thread made one counted underrun.  Still open: hearing that underrun's fades and a center change, and the 30-minute run |
-| C5 and C6, board | audio while a 30.72 MSPS recording downloads at the link's full rate, with the board's network work at its peak: every audio frame arrives, none missing from the frame count, and the browser's underruns are counted.  The service's audio thread logs its longest delay.  Frames held back on purpose make an underrun that starts and ends with a fade, no click.  Over 30 minutes the buffer stays near its target and the play rate within 0.1 %.  A center change while playing is heard only as the marked dip; the park picks a quiet spot |
+| Check | Command | What it covers |
+|---|---|---|
+| Model | `hw/ip/fm_v1/tb/fm_model.py --check` | the integer model against floating point: filter responses, oscillator spurs, and at most 0.1 dB of added audio noise at 60 dB carrier-to-noise |
+| Model on a recording | `fm_model.py --decode FILE --station HZ`, or `--retune FILE --station HZ --station HZ` | writes WAV files and readouts; nothing above -60 dBFS outside the samples marked `SETTLING` |
+| Test bench | `make sim` | five cases at R = 5, 8, 16, 64 and 128: all 5184 audio words equal to the model, with retunes, squelch, back-pressure, dropped frames, quiesce, clipping, invalid settings and the self-test |
+| Board, module | `make fm-test` | tones through the radio's digital loopback, see "Board test" |
+| Service | `make svc-test`, `make svc-board-test` | parameters, park, mute fades, readouts in every frame, the radio rules |
+| Page | `make ui-test`, `make ui-board-test` | the three meters against a known tone, presets, playback |
+| Audio under load | `make fm-audio-test` | every audio frame arrives while a recording downloads at the link's full rate |
+| One hour of playback | `make long-run` | no underrun, the queue at its target; see `verification.md` |
+
+All pass.  Under a 30.72 MSPS recording downloading at 24.5 MB/s, audio
+frames ran at most 27 ms behind their own clock, against the 100 ms buffer.
 
 ### Board test
 
@@ -781,8 +746,6 @@ audio frames from the WebSocket.
   step and reports a rounded frequency
 - A capture of 65536 samples is then one whole period of the tones, so it
   gives their sizes and every error the module sees
-- `fm-v1` is a test profile in the service until C5: its parameters are
-  the start registers, and it is not offered in the UI
 
 | Check | Pass condition |
 |---|---|
@@ -810,55 +773,15 @@ Run 2026-12-04, three times, all passing:
 | audio, flat | 384.13 counts | 384.15 |
 | audio, 75 us | 231.43 counts | 231.44 |
 
-## Decided at review
+## Design choices
 
-| # | Decision | Date |
-|---|---|---|
-| F1 | whole multiples of 480 kHz, 2.4 to 61.44 MSPS, no fractional resampler.  Loading `fm-v1` sets the radio to 30.72 MSPS with the whole band in view; a rate written while it runs moves to the nearest multiple instead of being refused | 2026-12-02 |
-| F2 | correct the CIC's droop, built into the channel filter: 63 taps in place of the 51-tap half-band, flat within 0.002 dB over +-100 kHz at R = 32 to 128, at least 70 dB down from 140 kHz | 2026-12-02 |
-| F3 | a tuner in the module: 32-bit oscillator and mixer, the 1024-entry table with a Taylor step, worst spur 128 dB down; the station stays off the radio's center | 2026-12-02 |
-| F4 | CORDIC angle of each sample, then the 16-bit difference | 2026-12-02 |
-| Audio word | 24-bit audio in a 32-bit word, `AUDIO_S32` (0x0006, ABI 1.2) in place of `AUDIO_S16`; full scale +-2^31, the module fills the bits C2's rounding budget needs | 2026-12-02 |
-| F5 | de-emphasis a live setting, 75 us by default, 50 us and off, applied at 240 kHz | 2026-12-02 |
-| F6 | squelch in the module in version 1, as accepted for N6 (2026-11-16): power over 1.07 ms against a threshold with hysteresis, both live registers, off by default.  The module only marks squelched samples, in bit 0; the service mutes them with a 5 ms fade, and the audio stays in the frames | 2026-12-02 |
-| F7 | both readouts, every 34.1 ms: channel power over the last window, and the frequency as a 64-bit running total since the start, so the service averages any span exactly whatever its reading pace | 2026-12-02 |
-| F8 | live writes of `TUNE_STEP`, `DEEMPH_ALPHA` and the squelch registers; a retune holds the old step 5 ms and marks about 10 ms `SETTLING` (bit 1), which the service fades out like the squelch; `rm-interface.md` lets a module name live registers | 2026-12-02 |
-| F9 | audio frames 40 ms by default, `FRAME_SAMPLES` a register from 48 to 2048 set at start, exempt from the 20 per second limit on frames to each client, as N7 | 2026-12-02 |
-| F10 | the user sets the station's frequency, with no default; the service computes from the center the radio reports.  At load the center is parked on the quietest spot within 1 MHz of 98.0 MHz, `rf_bandwidth_hz` 22 MHz; the user may move it by hand or park again.  `SETTLING_HOLD` marks any radio change made while playing | 2026-12-02 |
-| F11 | scheduled audio buffers, the player behind a narrow interface; the buffer 100 ms, 40 ms more after each underrun up to 200 ms, easing back; drift taken up by resampling within 0.1 %, with the page's own 32-tap interpolation; a 5 ms fade scheduled ahead of every gap and a 5 ms fade-in after it; the service's audio path at real-time priority.  An AudioWorklet waits for HTTPS on the board, not planned | 2026-12-03 |
-| F12 | the level meter in the browser, from the audio as received, before the volume: RMS over 300 ms, the peak of the last second.  A peak swing readout in the module, `SWING_PEAK`: the highest and lowest discriminator output over the last 1.09 s, without `SETTLING` samples.  The service reads channel power and swing with each audio frame and sends them with it, 25 a second; all three meters move when their audio plays | 2026-12-03 |
-| C2 review | the model's changes below accepted.  `SWING_PEAK` keeps the highest sample, multipath spikes included: the alternatives read real peaks low | 2026-12-03 |
-| C5 API | readouts in a 40-byte audio frame header; the park as the load's `PARK` stage and `POST /api/v1/mode/park`; real-time priority by raising the hardware thread and the WebSocket senders, a separate audio thread kept as the fallback | 2026-12-04 |
-
-## Changed by the model
-
-Accepted by the user at the C2 review, 2026-12-03.
-
-| Change | Why |
+| Choice | Alternative, and why not |
 |---|---|
-| Three multipliers in the Taylor step, not two | d has to be turned into radians (x 2 pi) before the two corrections; 7 DSP blocks at the input rate, about 13 in all |
-| The first discriminator output after `RUN` is 0, and the first 192 audio samples are marked `SETTLING` | the filters fill from zero: the first difference had no angle before it, and the channel filter's filling turned the angle by half a turn, spikes that `SWING_PEAK` held for 1.09 s |
-| Every live write takes effect at the next audio-sample boundary | one rule for all live registers, so the test bench can compare every word with the model |
-| 24 bits of signal in the audio word | the rounding budget is met with room: 0.015 dB at 60 dB carrier-to-noise |
-| Retune marks: 432 samples, confirmed | the burst is over 1 ms after the new step, not the 3.6 ms first estimated |
-| Corrected figures | spurs 123 dB over 65 steps (128 dB was over 16); flatness 0.003 dB at R = 32; folding 59.3 to 61.1 dB by R; 400 kHz away 71.9 dB; filters 74 dB and 77 dB down |
-
-## Calls
-
-As put to the user at this review; the decisions are above.  The
-first-draft number (2026-11-16) is given where the call was raised then.
-
-| # | Call | Options | Recommendation | Why |
-|---|---|---|---|---|
-| F1 | Sample rates (G4) | whole multiples of 480 kHz, 2.4 to 61.44 MSPS; or any rate, with a fractional resampler | multiples of 480 kHz | every default rate is one; a fractional resampler is a project of its own |
-| F2 | Filter chain (N1) | CIC, half-band, audio filter, with no droop correction; or a correction filter after the CIC | no correction | the discriminator reads only the angle, so the 3 dB droop at the channel edge does not reach the audio; the half-band stays cheap |
-| F3 | Tuning (N2) | an oscillator and mixer in the module; or the station must sit at the radio's center | oscillator and mixer | any station in a 30 MHz view without retuning, and off the center bump |
-| F4 | Discriminator (N4) | CORDIC angle of each sample, then the difference; or each sample times the conjugate of the one before, then a CORDIC angle | angle, then difference | the same result without the complex multiply; the 16-bit difference wraps by itself |
-| F5 | De-emphasis (N5) | 75 us, 50 us, off; where | a setting, 75 us by default, applied at 240 kHz | 75 us is the Americas' standard; at 240 kHz it matches the analog curve to 0.05 dB |
-| F6 | Squelch (N6) | in the module in version 1; or with the narrowband widths | with the narrowband widths | broadcast stations send all the time; `CHANNEL_POWER` is there for it |
-| F7 | Readouts | channel power and frequency offset registers; or none | both | signal strength for tuning, the tuning error, and the C4 board check |
-| F8 | Live settings | tuning and de-emphasis written while running; or every change restarts the stream | live | changing station is the common action; a restart means a new epoch, a gap and an emptied audio buffer.  Needs one line in `rm-interface.md`: a module may name live registers |
-| F9 | Audio frames (N7) | 40 ms, a register 48 to 2048 samples; fixed; exempt from the 20 per second limit or not | 40 ms default, a register, exempt | 40 ms balances overhead and latency; the register lets C6 and D1 tune latency without a rebuild; a held-back frame is a click |
-| F10 | What the user sets | the station's frequency; or its offset from the radio's center | the station's frequency | "99.9 MHz" is what a listener means; the service does the arithmetic and refuses a radio change that would lose the station |
-| F11 | Playback (N8, N9) | scheduled audio buffers; or an AudioWorklet.  Buffer 60, 100 or 200 ms | scheduled buffers, 100 ms, drift fixed by dropping or repeating samples | an AudioWorklet runs only on HTTPS or localhost, and the board serves plain HTTP; 100 ms keeps the total near 200 ms, under 300 |
-| F12 | Level meter (N10) | in the browser from the audio; or in the module | browser | no hardware, and it shows what is actually played |
+| Whole multiples of 480 kHz only | a fractional resampler takes any rate, but is a project of its own |
+| A tuner in the module | tuning the radio instead puts the station on the radio's center bump |
+| Angle of each sample, then the difference | multiplying by the conjugate of the sample before gives the same result with a complex multiply more |
+| Droop corrected in the channel filter | a half-band filter is cheaper, but levels would read up to 3 dB low at the channel edge |
+| 24-bit audio in a 32-bit word | 16 bits leave a floor that a strong station reaches |
+| The module marks squelched and settling samples, the service mutes them | muting in the module would hide the audio from tests and from listening under the squelch |
+| Scheduled audio buffers in the page | an AudioWorklet needs HTTPS or localhost, and the board serves plain HTTP |
+| Clock drift taken up by resampling | dropping or repeating a sample is an audible tick |

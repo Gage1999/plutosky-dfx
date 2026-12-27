@@ -663,7 +663,7 @@ async function run(base) {
     const level = await fmText('fm-level');
     const levelMatch = /RMS (-?[\d.]+), peak (-?[\d.]+) dBFS/.exec(level);
     if (mock) {
-      check('the level meter reads the mock tone at full modulation: -4.1 dBFS peak and -7.1 dBFS RMS (F12)',
+      check('the level meter reads the mock tone at full modulation: -4.1 dBFS peak and -7.1 dBFS RMS',
         levelMatch !== null && Math.abs(Number(levelMatch[2]) + 4.08) <= 0.1 && Math.abs(Number(levelMatch[1]) + 7.09) <= 0.1, level);
       check('the signal and swing meters read the frame readouts: -20.0 dBFS and 75.0 kHz',
         (await fmText('fm-signal')) === '-20.0 dBFS' && (await fmText('fm-swing')).startsWith('75.0 kHz, 100 %'),
@@ -708,7 +708,7 @@ async function run(base) {
       JSON.stringify(changes));
     const queueText = await fmText('fm-queue');
     const queued = Number(/^(\d+) ms/.exec(queueText)?.[1]);
-    check('playback runs with no underrun and the queue near its 100 ms target (F11)',
+    check('playback runs with no underrun and the queue near its 100 ms target',
       (await fmText('fm-underruns')) === '0' && queued >= 60 && queued <= 140, `${await fmText('fm-underruns')}; ${queueText}`);
     // holding the page's thread keeps frames from being queued while the speaker plays on, as a late network would
     await page.evaluate(() => {

@@ -396,9 +396,9 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 - Run on 2026-12-21 with the tuning checks, service `2ba0039` on the
   board: all checks passed on the mock, and on the board through the dev
   server starting from No decoder
-- Run on 2026-12-01, step B4, against the mock and the board (service
+- Run on 2026-12-01 against the mock and the board (service
   `0946c24`, static `5d97d075`): all checks passed
-- Run on 2026-11-26, step A6, against the mock (three runs) and the board,
+- Run on 2026-11-26 against the mock (three runs) and the board,
   service of the working tree on static build `f2c0d908`: all checks passed
 - Run on 2026-11-16 with the mode and spectrum checks against the mock and
   the board: all checks passed
@@ -509,8 +509,8 @@ new kernel lines with no fault.
 
 `make ui-perf` (`sw/ui/test/ui-perf.mjs`) loads the page from the deployed
 service in headless Chromium on the build host and measures the spectrum
-view.  It reports numbers only and has no pass condition.  Since step A6 it
-drives the static spectrum, with fixed averaging of 16 FFTs per row, and
+view.  It reports numbers only and has no pass condition.  It drives
+the static spectrum, with fixed averaging of 16 FFTs per row, and
 stops the module's stream meanwhile; the run below was made with the
 module `spectrum-v1`.
 
@@ -1027,8 +1027,7 @@ order, and reports the board's CPU and memory over it.
 
 ## Long run measurements
 
-2026-12-04, static `f75aeb4d`, service built from `f316f7e` with the step
-C6 changes (committed as `445156a`).  One hour each.  Every limit met.
+2026-12-04, static `f75aeb4d`, service `445156a`.  One hour each.  Every limit met.
 
 FM and spectrum, `make long-run`, `fm-v1` at 99.9 MHz:
 

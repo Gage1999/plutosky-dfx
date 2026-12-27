@@ -5,7 +5,7 @@ Mirrors the fixed-point arithmetic of the fm_v1 module: oscillator with a
 Taylor step, mixer, CIC, channel filter, CORDIC discriminator, de-emphasis,
 audio filter, DC removal, squelch, SETTLING marks and readouts. It is the
 reference for the RTL test bench, the source of the coefficient and table
-contents, and the step C2 check of the design.
+contents, and the check of the design.
   --design            print freshly designed coefficient tables
   --check             check the design and the integer model against floating point
   --decode FILE       decode stations of a SigMF recording to 24-bit WAV files

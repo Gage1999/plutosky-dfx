@@ -1106,14 +1106,14 @@ def check_fm_audio(checker, base, epoch, synthetic):
     frames = fm_frames(base, seconds, epoch)
     rate = len(frames) / seconds
     problems = fm_frame_problems(frames, epoch, FM_DEFAULTS["frame_samples"])
-    checker.check("fm: every audio frame arrives, outside the 20 per second limit (F9), with readouts after a "
+    checker.check("fm: every audio frame arrives, outside the 20 per second limit, with readouts after a "
                   "40-byte header", not problems and rate >= FM_MIN_FRAMES_PER_SECOND,
                   f"{len(frames)} frames, {rate:.1f} per second; " + "; ".join(problems))
     readouts = [entry[2] for entry in frames[-10:] if entry[2]]
     valid = [values for values in readouts if values[0] != FM_NO_POWER and values[1] != FM_NO_SWING]
     detail = f"last {readouts[-1] if readouts else None}"
     if synthetic:
-        checker.check("fm: each frame carries the mock station's channel power and its 75 kHz swing (F12)",
+        checker.check("fm: each frame carries the mock station's channel power and its 75 kHz swing",
                       len(valid) == len(readouts) > 0 and all(abs(power - FAKE_FM_STATION_CENTI_DB) <= 5
                                                               and abs(swing - FAKE_FM_SWING_HZ) <= 100
                                                               for power, swing in valid), detail)
@@ -1128,7 +1128,7 @@ def check_fm_audio(checker, base, epoch, synthetic):
         else:
             checker.check("fm: the mock's tone arrives unmarked", False, "every frame had a flag bit set")
     else:
-        checker.check("fm: each frame carries a channel power and a swing (F12)", len(valid) == len(readouts) > 0, detail)
+        checker.check("fm: each frame carries a channel power and a swing", len(valid) == len(readouts) > 0, detail)
     time.sleep(2.5)
     status = get_status(base)
     module = status.get("module") or {}
@@ -1951,7 +1951,7 @@ def check_stopped_recording(checker, base, client, synthetic, radio):
     checker.check("capture: a second POST while one is armed gives 409 busy", status == 409 and error_code(reply) == "busy",
                   f"got {status} {reply}")
     status, reply = put_radio(base, {"gain_mode": radio["gain_mode"]})
-    checker.check("capture: a radio change while armed gives 409 wrong_state (L3)",
+    checker.check("capture: a radio change while armed gives 409 wrong_state",
                   status == 409 and error_code(reply) == "wrong_state", f"got {status} {reply}")
     check_error(checker, base, "GET", f"/api/v1/captures/{capture_id}/meta", 409, "wrong_state")
 

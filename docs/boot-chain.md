@@ -147,7 +147,7 @@ On the board, 2026-11-30, bundle `07ee19d`: the kernel log reads
 `cma: Reserved 640 MiB at 0x18000000` and `HighMem empty`; `/proc/meminfo`
 shows 1 GiB of low memory and no high memory; `make smoke`,
 `make spectrum-test`, `make exit-test`, `make shell-test` and
-`make capture-test` pass, the last with B1's numbers.
+`make capture-test` pass.
 
 ## Device tree
 

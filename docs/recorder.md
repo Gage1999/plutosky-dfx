@@ -3,15 +3,9 @@
 Raw IQ recording: from the static capture path into board memory, and out
 to the laptop as a SigMF download while it runs.
 
-Status: reviewed 2026-11-30 (Phase 4 step B2); the user took every
-recommendation, L1 to L7.  Built in step B3: the memory layout and the
-capture counters (on the board since 2026-12-01, release `5d97d075`), and
-the service and mock (2026-12-01, `sw/service/capture.c`,
-`hw_board_capture.c`, `hw_fake.c`; API 1.5), checked on the board
-2026-12-01 ("Verification, step B3"); the recorder card in the UI, step B4
-(`ui.md`, "Recorder card").  The capture
-path it stands on was measured in step B1 (`verification.md`, "Capture
-path measurements"), and the radio's range in "Radio limits measurements".
+Status: working on the board since 2026-12-01, at every sample rate to
+61.44 MSPS.  The source is `sw/service/capture.c`, with `hw_board_capture.c`
+for the board and `hw_fake.c` for the mock.  The recorder card is in `ui.md`.
 
 ## What it does
 
@@ -40,14 +34,14 @@ AD9363 -> axi_ad9361 -> util_wfifo -> util_cpack2 -> axi_dmac (HP1)
 ```
 
 The ring is made of the DMA blocks themselves.  Nothing copies the
-samples on the board: B1 measured a copy at 54 % of a core at 30.72 MSPS
+samples on the board: a copy measured 54 % of a core at 30.72 MSPS
 and short of 61.44 MSPS.
 
 | Item | Value | Why |
 |---|---|---|
 | Blocks | 64 of 8 MiB: a 512 MiB ring | 64 is the kernel's limit per buffer (`industrialio-buffer-dma.c`) |
 | Block time | 1.0 s at 2.083 MSPS, 68 ms at 30.72, 34 ms at 61.44 | 8 MiB holds 2097152 samples |
-| Channels | RX1 I and Q | RX2 is not recorded (G3) |
+| Channels | RX1 I and Q | RX2 is not recorded |
 | Kernel interface | the IIO buffer's block ioctls: allocate, map, enqueue, dequeue | the same blocks libiio uses, without libiio, as the rest of the service |
 
 How a block moves:
@@ -67,8 +61,7 @@ whatever the threads are doing.  Samples are lost only when no free block
 is queued at all, or when memory cannot take them fast enough ("Lost
 samples").
 
-The capture thread runs at real-time priority, as the B1 probe did:
-without it, network load stalled a normal thread for up to 240 ms.  It
+The capture thread runs at real-time priority: without it, network load stalled a normal thread for up to 240 ms.  It
 never waits on the hardware thread, which is busy for about 90 ms during a
 partial load.
 
@@ -85,8 +78,8 @@ so a gap inside it is known, and the file cut, before any of it is sent.
 
 ## Board memory
 
-Decided with the user 2026-11-30.  The pool must be one piece in one
-memory zone, which today's 3 GB / 1 GB split does not allow at this size.
+The pool must be one piece in one memory zone, which the kernel's default
+3 GB / 1 GB split does not allow at this size.
 
 | Change | Where | From | To |
 |---|---|---|---|
@@ -119,18 +112,9 @@ The result:
 | Recording created | the ring is allocated from the pool: the kernel first moves out any program pages it lent there |
 | Recording ends | the buffer is disabled and the ring freed back to the pool |
 
-Allocating per recording keeps the memory usable between recordings.  B3
-measures how long the allocation takes with the pool's pages lent out, and
-whether it ever fails; if it is slow or unreliable, the ring is allocated
-once at service start instead (L4).
-
-First measurement, 2026-11-30, with the B1 probe rather than the service:
-setting up and tearing down an IIO buffer costs about 2.8 ms per MiB, so
-about 1.4 s for 64 x 8 MiB with the pool idle.  With 250 MB of `/tmp`
-pages lent into the pool, the first setup took 1.3 s longer while the
-kernel moved them out; later ones were back to 1.4 s.  It never failed in
-8 tries.  The user accepted a start 1.5 to 3 s after the request, so the
-ring stays per recording; the service's own measurement in B3 confirms it.
+Allocating per recording keeps the memory usable between recordings.  It
+takes about 1.4 s, or 2.4 s the first time when programs have pages in the
+pool, and has not failed in testing.
 
 ## How a recording ends
 
@@ -170,7 +154,7 @@ fill: one block is being filled when the capture stops.
 
 While the link takes the samples as fast as they come, a recording has no
 length limit.  Above that the ring fills at the difference.  With the
-24 MB/s B1 measured on the USB link while capturing:
+24 MB/s measured on the USB link while capturing:
 
 | Sample rate | Data rate | Ring full after | Sending a full ring takes |
 |---|---|---|---|
@@ -260,30 +244,13 @@ register reads the last snapshot, not the live counters:
   REFUSED_NO_BLOCK grows while nothing captures: about 15 M beats per
   second at 30.72 MSPS.  Only the window counts matter to a recording
 
-On the board, 2026-12-01, release `5d97d075`: the B1 probe captured the
+On the board, 2026-12-01, release `5d97d075`: the capture probe took the
 counting pattern at 30.72 MSPS with 4 blocks of 262144 samples and was
 stopped for 0.3 s to force a gap.  The counters put the gap at sample
 49283072, where the probe found the pattern's first jump (block 188), and
 gave its length as 7286564 samples, which matches the jump modulo the
 pattern's period of 1048574; cause no block.  Words written plus words
 refused matched the elapsed time at the sample rate.
-
-### Kernel patch: reconsidered
-
-The kernel patch was chosen before the counters had a design.  Worked
-through, it adds nothing the counters do not give, and it cannot place a
-gap on its own:
-
-- The ADI core's overflow flag is one bit for the whole capture, so the
-  kernel only learns that some sample was refused since it last looked
-- Looking when a block completes is ambiguous: a gap that has just begun
-  after that block, because no next block was queued, sets the same flag
-  as a gap before it
-- The driver clears the flag on every block submit
-  (`cf_axi_adc_core.c`), so no other reader can rely on it either
-
-Decided at review (L1): the counters alone, no kernel patch.  This
-reverses the earlier choice of the patch.
 
 ### The cause of a gap
 
@@ -319,8 +286,8 @@ that recorded samples are exact is the radio limits test
 
 The recording ends at the last sample before the gap, marked
 `samples_lost`, with the number lost and the cause in the metadata (IQ-04,
-IQ-08, and the acceptance limit of 0 samples lost inside a recording); L2.  With exact
-counters a later version could instead continue and mark each gap in the
+IQ-08, and the acceptance limit of 0 samples lost inside a recording).
+With exact counters a later version could instead continue and mark each gap in the
 metadata, as SigMF allows with a new capture segment.
 
 ## API
@@ -419,7 +386,7 @@ When the data download ends, the UI fetches the metadata.
 
 | Request | While a recording is armed, recording or draining |
 |---|---|
-| `PUT /api/v1/radio` | refused, 409 `wrong_state`: the metadata holds one frequency, rate and bandwidth for the whole file (L3) |
+| `PUT /api/v1/radio` | refused, 409 `wrong_state`: the metadata holds one frequency, rate and bandwidth for the whole file |
 | `POST /api/v1/mode` | allowed: a decoder switch does not touch the recording (IQ-07) |
 | `PUT /api/v1/spectrum`, `PUT /api/v1/stream` | allowed |
 
@@ -475,8 +442,8 @@ in `core:extensions`.
 - `core:datetime` is `client_time` plus the board's own elapsed time from
   the `POST` to the first sample.  Absent without `client_time`
 - With automatic gain the gain changes during the file and is not
-  recorded per sample: only the values at the start and end.  B1's FM
-  recording clipped at its strongest moments under `slow_attack`; manual
+  recorded per sample: only the values at the start and end.  An
+  FM recording clipped at its strongest moments under `slow_attack`; manual
   gain gives a faithful level
 - The modules are named for context only: raw IQ comes from the static
   capture path and never passes through a module, so a module's build
@@ -502,15 +469,14 @@ the board's loopback does, so a gap shows as a jump in the count.
 `buffer_full` needs nothing from the mock: the test's client stops reading,
 so the sent blocks stop coming back.
 
-## Verification, step B3
+## Verification
 
-Results, 2026-12-01, static `5d97d075`, service `50d48e3` with the step 4
-changes.  The board tests are `make recorder-test` and
-`make recorder-gap-test` (`verification.md`, "Recorder board test").
+Results, 2026-12-01, static `5d97d075`.  The board tests are
+`make recorder-test` and `make recorder-gap-test` (`verification.md`, "Recorder board test").
 
 | Check | Result |
 |---|---|
-| Boot with the new memory layout | step 1: the kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
+| Boot with the new memory layout | the kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
 | `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Service contract test" |
 | `make ui-test`, mock | passes with API 1.5 |
 | `make svc-board-test`, board | every check passes, the capture checks among them |
@@ -519,7 +485,7 @@ changes.  The board tests are `make recorder-test` and
 | A forced gap: a test build that never stops at the reserve, so the ring runs out | the file ends at sample 165675008, where the counters place the gap; 3605758 lost, which equals the jump in the count modulo its period; cause `ring_exhausted` |
 | `refill_late` | not provoked, below |
 | `memory_slow` | in simulation: the `capture_counters` bench stalls the DMA's memory side across a block boundary and checks the counts against the words in memory (`make sim`) |
-| Ring allocation | 1392 to 1395 ms over 10 tries idle; with 250 MB of tmpfs lent into the pool, 1392 ms, the first 2430 ms.  Every try allocated: L4 stands |
+| Ring allocation | 1392 to 1395 ms over 10 tries idle; with 250 MB of tmpfs lent into the pool, 1392 ms, the first 2430 ms.  Every try allocated |
 | CPU and memory while recording (PRF-05) | board 18 to 54 % of both cores, the service 14 to 36 % of one, mostly sending; lowest MemAvailable 448 MiB |
 
 A `refill_late` gap needs free blocks queued with the kernel while the DMA
@@ -529,29 +495,14 @@ MSPS, so the interrupt would have to be held off for several blocks.  No
 test here can do that without changing the kernel; the mock covers the
 service's side of it.
 
-## Decided at review
+## Design choices
 
-All by the user, 2026-11-30, as recommended.
-
-| # | Call | Options | Decision | Why |
-|---|---|---|---|---|
-| L1 | Loss detection | capture counters only; or counters plus the kernel patch | counters only | the counters give position and length exactly; the patch cannot place a gap and adds a kernel change to keep |
-| L2 | On a gap | end the recording at the gap; or continue and mark each gap | end at the gap | IQ-04 and the acceptance limit say so; continuing can come later on the same counters |
-| L3 | Radio change while recording | refuse until stopped; end the recording; or allow frequency and gain as new segments | refuse | one setting per file keeps the metadata exact; a retune's settling samples would sit inside the file otherwise |
-| L4 | Ring allocation | per recording; or at service start | per recording, unless B3 finds it slow or unreliable | memory stays usable between recordings; B3 measures it |
-| L5 | When a recording starts | when its download starts; or at the `POST` | at the download | no samples are taken before someone receives them; an abandoned `POST` costs nothing |
-| L6 | Recording date | the laptop's clock sent with the `POST`; or none | the laptop's clock | the board has no clock; SigMF tools show the date |
-| L7 | Description field | optional text in the metadata; or none | optional, 200 characters | a file found later says what it was |
-| L8 | Cause of a loss | reported; or not | reported: `ring_exhausted`, `refill_late` or `memory_slow`, from a split dropped counter and the service's block count | each cause has a different fix: the stop margin, interrupt handling, or memory traffic |
-
-## Decided earlier
-
-| Decision | Choice | When |
-|---|---|---|
-| Recorder placement | static capture path, raw IQ of the whole band | 2026-11-16 |
-| Transport | streamed download, 512 MiB board buffer, 16-bit samples, USB for now | 2026-11-16 |
-| File format | SigMF, two files: a tar archive cannot be streamed, since its header holds the size | 2026-11-30, A7 review |
-| Ring | zero-copy, DMA blocks in a 640 MiB pool, the two 1 MiB regions moved below it | 2026-11-30 |
-| Address split | 2 GB / 2 GB, pool size in the kernel config | 2026-11-30 |
-| Lost samples | exact position and length | 2026-11-30 |
-| 61.44 MSPS | a real target, measured | 2026-11-30 |
+| Choice | Alternative, and why not |
+|---|---|
+| Counters in the static design find lost samples | the ADI core's overflow flag, through a kernel patch: one bit for the whole capture, so it cannot place a gap |
+| End the recording at a gap | continuing and marking each gap: possible later on the same counters |
+| Refuse radio changes while recording | a new segment per change: the retune's settling samples would sit inside the file |
+| Allocate the ring per recording | at service start: 512 MiB would be tied up between recordings |
+| Start when the download starts | at the `POST`: samples would be taken before anyone receives them |
+| The laptop's clock dates the file | none: the board has no clock |
+| Two files, as SigMF defines | one tar archive: its header holds the size, so it cannot be streamed |

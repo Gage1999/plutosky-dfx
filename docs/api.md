@@ -383,7 +383,7 @@ Rules:
   stream is not restarted for it
 - While a recording is being created, armed, recording or draining, any
   request is refused with 409 `wrong_state`: the recording's metadata holds
-  one set of settings for the whole file (`recorder.md`, L3)
+  one set of settings for the whole file (`recorder.md`)
 
 While `fm-v1` runs (`fm-v1.md`, "Service and browser"):
 
@@ -552,8 +552,8 @@ Reply, 200: all current values.
 
 ## POST /api/v1/mode/park
 
-Moves the center to the quietest spot near 98.0 MHz while `fm-v1` runs
-(call F10).  The load of `fm-v1` does the same in its `PARK` stage.
+Moves the center to the quietest spot near 98.0 MHz while `fm-v1` runs.
+The load of `fm-v1` does the same in its `PARK` stage.
 
 Request: an empty object.
 
@@ -837,7 +837,7 @@ endian.
   browser can then view it as a typed array of any element size without
   copying
 - A frame of `fm-v1` has a 40-byte header, `header_bytes` 40, with its
-  readouts after the first 32 bytes, read once per frame (call F12).  The
+  readouts after the first 32 bytes, read once per frame.  The
   payload starts at `header_bytes`
 
 | Offset | Type | Field | Meaning |
@@ -859,7 +859,7 @@ endian.
 
 | Limit | Provisional value |
 |---|---|
-| Binary frames forwarded per client | 20 per second of each frame type; every audio frame of `fm-v1` (call F9) |
+| Binary frames forwarded per client | 20 per second of each frame type; every audio frame of `fm-v1` |
 | Queue per client | 32 frames, plus 16 JSON events |
 | `status` event rate | 1 per second |
 | Clients | 4 |
