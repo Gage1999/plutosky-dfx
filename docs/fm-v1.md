@@ -176,7 +176,8 @@ what the CIC loses there, so the two together are flat.
 - It is not a half-band filter.  A half-band lets every other tap be zero
   only when its response is symmetric about 120 kHz, a quarter of
   480 kHz, and the rise toward the edges breaks that symmetry.  32
-  multiplies per output instead of 14 still fit the one shared multiplier
+  multiplies per output instead of 14 still fit one multiplier each for I
+  and Q
 - Together with the CIC, a signal more than 140 kHz from the station
   reaches the discriminator at least 61 dB down.  The CIC sets that limit,
   for signals 380 kHz and more away (table above)
@@ -476,7 +477,7 @@ comes every 3.3 cycles of the 100 MHz clock.
 | Stage | Runs at | Cycles per sample at 100 MHz | How |
 |---|---|---|---|
 | Tuner, CIC integrators | the input rate | 1.6 at 61.44 MSPS | every beat as it arrives |
-| CIC combs, channel filter | 480 kHz | 208 | one multiplier, shared by all taps, I and Q: 64 multiplies per 240 kHz output, which has 417 cycles |
+| CIC combs, channel filter | 480 kHz | 208 | one multiplier for I and one for Q, each shared by all taps: 32 multiplies each per 240 kHz output, which has 417 cycles |
 | Discriminator, de-emphasis | 240 kHz | 417 | CORDIC one rotation per cycle, about 18 cycles |
 | Audio filter, DC removal | 48 kHz | 2083 | one multiplier, 255 taps |
 
