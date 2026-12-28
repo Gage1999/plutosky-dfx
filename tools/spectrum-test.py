@@ -96,7 +96,7 @@ def switch(base, parameters):
     body = service.wait_settled(base)
     dfx = body.get("dfx", {})
     if dfx.get("state") != "ACTIVE" or (body.get("module") or {}).get("profile") != PROFILE:
-        return None, f"after the switch: state {dfx.get('state')}, error {dfx.get("last_error")}"
+        return None, f"after the switch: state {dfx.get('state')}, error {dfx.get('last_error')}"
     return body, time.monotonic() - began
 
 
