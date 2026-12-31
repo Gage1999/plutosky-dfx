@@ -1,0 +1,51 @@
+#!/bin/sh
+# Restart the USB network when the controller stops while Linux still reports a live link
+
+GADGET=/sys/kernel/config/usb_gadget/plutosky
+PID_FILE=/var/run/usbrecover.pid
+
+# FRINDEX of USB0: the host advances it 8000 times a second, even with no traffic
+FRAME_COUNTER=0xE000214C
+STUCK_SECONDS=3
+
+# never returns; logs each restart to syslog
+watch_link() {
+	controller=$(ls /sys/class/udc | head -n 1)
+	last=
+	still=0
+	# the counter wraps every 2.048 s: a period near a multiple of that reads as stuck
+	while sleep 1; do
+		frame=
+		[ "$(cat "/sys/class/udc/$controller/state")" = configured ] && frame=$(devmem $FRAME_COUNTER)
+		if [ -z "$frame" ] || [ "$frame" != "$last" ]; then
+			last=$frame
+			still=0
+			continue
+		fi
+		still=$((still + 1))
+		[ $still -lt $STUCK_SECONDS ] && continue
+		logger -t usbrecover -p daemon.warn "USB controller stuck at frame $frame, restarting the USB network"
+		echo "" > $GADGET/UDC
+		sleep 1
+		echo "$controller" > $GADGET/UDC
+		last=
+		still=0
+	done
+}
+
+case "$1" in
+start)
+	printf "Starting USB recovery: "
+	start-stop-daemon -S -q -b -m -p $PID_FILE -x /bin/sh -- "$0" watch && echo "OK" || echo "FAIL"
+	;;
+stop)
+	start-stop-daemon -K -q -p $PID_FILE 2>/dev/null
+	rm -f $PID_FILE
+	;;
+watch)
+	watch_link
+	;;
+*)
+	echo "Usage: $0 {start|stop}"
+	exit 1
+esac

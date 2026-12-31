@@ -209,6 +209,7 @@ Start-up order, after Buildroot's own logging and device scripts:
 |---|---|
 | `S15watchdog` | feeds the hardware watchdog, so a stalled CPU resets the board |
 | `S23usbgadget` | creates the USB gadget with one RNDIS network function |
+| `S24usbrecover` | restarts the gadget when the USB controller stops while Linux still reads `configured`: USB0's frame counter has not moved for 3 s |
 | `S40network` | Buildroot's script: loopback |
 | `S41usbnet` | gives `usb0` its fixed address and starts `udhcpd`, which hands the host one address |
 | `S45sshkeys` | copies the SSH login keys and the host key from the SD card or the QSPI key store; see "SSH access" |
