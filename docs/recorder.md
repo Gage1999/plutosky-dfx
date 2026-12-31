@@ -3,9 +3,9 @@
 Raw IQ recording: from the static capture path into board memory, and out
 to the laptop as a SigMF download while it runs.
 
-Status: working on the board since 2026-12-01, at every sample rate to
-61.44 MSPS.  The source is `sw/service/capture.c`, with `hw_board_capture.c`
-for the board and `hw_fake.c` for the mock.  The recorder card is in `ui.md`.
+Status: working on the board since 2026-12-01, at every sample rate to 61.44
+MSPS.  The source is `sw/service/capture.c`, with `hw_board_capture.c` for the
+board and `hw_fake.c` for the mock.  The recorder card is in [`ui.md`](ui.md).
 
 ## What it does
 
@@ -275,12 +275,12 @@ the capture thread takes a block within a millisecond or so of it filling.
 
 ### What the counters cannot see
 
-A bit error on the LVDS pins changes a sample's value without losing it.
-The counters count samples, not their values, and the AD9363's PRBS cannot
-run during a recording because it replaces the radio's data.  The evidence
-that recorded samples are exact is the radio limits test
-(`verification.md`): PN9 bit exact at every rate, and for 15 minutes at
-61.44 MSPS.
+A bit error on the LVDS pins changes a sample's value without losing it.  The
+counters count samples, not their values, and the AD9363's PRBS cannot run
+during a recording because it replaces the radio's data.  The evidence that
+recorded samples are exact is the radio limits test
+([`verification.md`](verification.md)): PN9 bit exact at every rate, and for 15
+minutes at 61.44 MSPS.
 
 ### On a gap
 
@@ -323,7 +323,7 @@ Only the latest recording is kept.  Its metadata stays until the next
 | `description` | optional; up to 200 printable characters, stored in the metadata only.  Never a path (SVC-06) |
 
 Answers 201 with `{"capture": <capture object>}`.  Errors as in
-`api.md`, plus:
+[`api.md`](api.md), plus:
 
 | Status | `code` | When |
 |---|---|---|
@@ -471,13 +471,15 @@ so the sent blocks stop coming back.
 
 ## Verification
 
-Results, 2026-12-01, static `5d97d075`.  The board tests are
-`make recorder-test` and `make recorder-gap-test` (`verification.md`, "Recorder board test").
+Results, 2026-12-01, static `5d97d075`.  The board tests are `make
+recorder-test` and `make recorder-gap-test`
+([`verification.md`](verification.md#recorder-board-test), "Recorder board
+test").
 
 | Check | Result |
 |---|---|
 | Boot with the new memory layout | the kernel log shows the 640 MiB pool at 0x18000000; `make smoke`, `make shell-test`, `make spectrum-test` and `make exit-test` pass |
-| `make svc-test`, mock | 277 checks pass; the capture checks are listed in `verification.md`, "Service contract test" |
+| `make svc-test`, mock | 277 checks pass; the capture checks are listed in [`verification.md`](verification.md#service-contract-test), "Service contract test" |
 | `make ui-test`, mock | passes with API 1.5 |
 | `make svc-board-test`, board | every check passes, the capture checks among them |
 | The loopback count recorded at each rate, every sample checked on the host | 0 errors from 2.083 to 61.44 MSPS, none lost; `limit` to 15.36 MSPS, `buffer_full` from 23.04 MSPS |

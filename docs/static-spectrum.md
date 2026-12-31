@@ -5,7 +5,8 @@ module the partition holds.
 
 Status: on the board since 2026-11-16, now with `spectrum_v1` 1.2.0.  The
 service proves it at start and streams its rows beside the loaded module's
-frames (`api.md`); the UI shows it at all times (`ui.md`, "Spectrum view").
+frames ([`api.md`](api.md)); the UI shows it at all times
+([`ui.md`](ui.md#spectrum-view), "Spectrum view").
 
 ## Why
 
@@ -20,7 +21,7 @@ A second, fixed slot in the static design, built from parts that exist:
 
 - the module `spectrum_v1`, unchanged, inside the wrapper
   `spectrum_static`.  Registers, arithmetic, payload and self-test are as
-  in `spectrum-v1.md`
+  in [`spectrum-v1.md`](spectrum-v1.md)
 - a second instance of the shell, `shell_top`, exactly as the partition
   has one: register block, decoupler, ingress gate, egress gate
 - a second egress DMA
@@ -66,7 +67,7 @@ Why a whole second shell, and not a few added gates:
 
 ## Address map and interrupts
 
-Additions to the maps in `static-shell.md`, in
+Additions to the maps in [`static-shell.md`](static-shell.md), in
 `hw/plutosky/system_shell_bd.tcl` and `sw/devicetree/plutosky.dts`.
 
 | Address | Size | Block | Linux user |
@@ -81,10 +82,10 @@ Additions to the maps in `static-shell.md`, in
 
 - Memory port: HP3, used by nothing else.  HP0 stays the decoder's
   alone, HP1 and HP2 the IIO paths'
-- Frame memory: a second reserved region of 1 MiB below the existing one,
-  at 0x17E00000 since 2026-11-30 (0x2FE00000 before; `boot-chain.md`,
-  "Memory layout"): 16 frames of 65536 bytes.  The largest spectrum frame is
-  16416 bytes
+- Frame memory: a second reserved region of 1 MiB below the existing one, at
+  0x17E00000 since 2026-11-30 (0x2FE00000 before;
+  [`boot-chain.md`](boot-chain.md#memory-layout), "Memory layout"): 16 frames of
+  65536 bytes.  The largest spectrum frame is 16416 bytes
 - Device tree: the nodes are in the base tree, not in an overlay, since
   the logic is always present
 - The shell and module interrupts of the fixed slot are not connected: the
@@ -93,7 +94,7 @@ Additions to the maps in `static-shell.md`, in
 ## Service view
 
 The service drives the static spectrum with the register sequences of
-`static-shell.md`, at the second shell's address:
+[`static-shell.md`](static-shell.md), at the second shell's address:
 
 1. at start: clear `RM_RESET`, wait for coupling, compare `MODULE_ID` 3 and
    the build ID with the static build, run the self-test
@@ -103,9 +104,10 @@ The service drives the static spectrum with the register sequences of
    wait for `IDLE`, close the gates, then step 2 again
 
 - With `avg_auto` true, the default, the service chooses `AVG_COUNT` before
-  every start: the most FFTs per row that fit in the row period, so rows
-  come on time (`api.md`, `PUT /api/v1/spectrum`).  The rule uses the engine
-  time of `spectrum_v1` 1.2, in `spectrum-v1.md`
+  every start: the most FFTs per row that fit in the row period, so rows come on
+  time ([`api.md`](api.md#put-apiv1spectrum), `PUT /api/v1/spectrum`).  The rule
+  uses the engine time of `spectrum_v1` 1.2, in
+  [`spectrum-v1.md`](spectrum-v1.md)
 
 - The spectrum is not part of a mode switch: no stage of a switch stops it
 - The hardware thread is busy for about 90 ms during a partial load.  Two
@@ -116,21 +118,21 @@ The service drives the static spectrum with the register sequences of
 - A failed self-test at start is reported in the status and the spectrum
   stays off; modules still work
 
-The API for the two streams is in `api.md`: the `spectrum` object of the
-status reply, `PUT /api/v1/spectrum`, binary frame type 2 and the
+The API for the two streams is in [`api.md`](api.md): the `spectrum` object of
+the status reply, `PUT /api/v1/spectrum`, binary frame type 2 and the
 `spectrum_epoch` and `spectrum_end` events.  The service side is in
-`device-service.md`, "Static spectrum".
+[`device-service.md`](device-service.md#static-spectrum), "Static spectrum".
 
 ## How much of the signal it sees
 
-The collector fills one data memory while the engine transforms the other,
-so the share of samples used is set by the engine's cycle count once a row
-holds as many FFTs as fit: 52.3 % at N = 1024 and 30.72 MSPS.  At 14 MSPS
-and below a row uses every sample of its blocks, and less than one block
-of each period goes unused: 99.87 % at 7.68 MSPS for N = 1024.  The table
-and the formula are in
-`spectrum-v1.md`, "How much of the signal a row sees".  The service reports
-the count as `spectrum.counters.samples_used`, so the share is measured:
+The collector fills one data memory while the engine transforms the other, so
+the share of samples used is set by the engine's cycle count once a row holds as
+many FFTs as fit: 52.3 % at N = 1024 and 30.72 MSPS.  At 14 MSPS and below a row
+uses every sample of its blocks, and less than one block of each period goes
+unused: 99.87 % at 7.68 MSPS for N = 1024.  The table and the formula are in
+[`spectrum-v1.md`](spectrum-v1.md#how-much-of-the-signal-a-row-sees), "How much
+of the signal a row sees".  The service reports the count as
+`spectrum.counters.samples_used`, so the share is measured:
 
     samples_used / input_samples, both differences over the same time
 

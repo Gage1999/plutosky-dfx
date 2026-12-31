@@ -44,47 +44,47 @@ lists them.
 | `make fetch` | `build/downloads/` | hash-verified downloads |
 | `make bitstream` | `build/hw/system_top.bit`, `build/hw/system_top.xsa`, `build/dfx/` | ADI's project make in `hw/plutosky/` builds the IP and synthesizes the static design; the DFX flow then implements it with `null-v1`; see "DFX build" |
 | `make rm RM=<name>` | `build/dfx/rm/<name>/` | one more module's partial bitstream, built against the locked static design, and its overlay |
-| `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see `verification.md` |
+| `make dfx-check` | `build/dfx/check/` | implements `null-v1` a second time against the locked static design and runs `pr_verify`, see [`verification.md`](verification.md) |
 | `make release` | `build/dfx/`, `build/sd/` | a build whose IDs all name the current commit; see "Release build" |
 | `make boot` | `build/boot/BOOT.bin` | `tools/make-boot.sh`: vendor FSBL and U-Boot plus the bitstream |
 | `make kernel` | `build/kernel/uImage-plutosky` | from `sw/linux/plutosky_dfx_defconfig`, with `sw/linux/patches/` applied to an export of the pinned source |
-| `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see `boot-chain.md`.  The first run downloads and builds every package: about 4 minutes on a 16-thread desktop, half an hour on an older machine |
+| `make rootfs` | `build/rootfs/uramdisk-plutosky.image.gz` | Buildroot with `sw/rootfs/`; builds `make svc` and `make ui` first and packs their output in; see [`boot-chain.md`](boot-chain.md).  The first run downloads and builds every package: about 4 minutes on a 16-thread desktop, half an hour on an older machine |
 | `make dtb` | `build/dt/devicetree-plutosky.dtb` | from `sw/devicetree/plutosky.dts` |
-| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image`, `devicetree_image` and `ramdisk_image` set from `KERNEL_IMAGE`, `DTB_IMAGE` and `RAMDISK_IMAGE`, `bootargs` from `KERNEL_BOOTARGS`, and the `stockboot` fallback command (see `boot-chain.md`) |
+| `make uenv` | `build/uenv/uEnv.txt` | vendor `uEnv.txt` with `kernel_image`, `devicetree_image` and `ramdisk_image` set from `KERNEL_IMAGE`, `DTB_IMAGE` and `RAMDISK_IMAGE`, `bootargs` from `KERNEL_BOOTARGS`, and the `stockboot` fallback command (see [`boot-chain.md`](boot-chain.md)) |
 | `make bundle` | `build/sd/` | `BOOT.bin`, kernel, device tree, both ramdisks, `uEnv.txt`, the module files staged by `tools/stage-dfx.py`, `manifest.json`, and the SSH files if `SSH_PUBLIC_KEY` is set; the directory is emptied first |
-| `make check` | none | `check-dts` and `check-defconfig`, see `verification.md` |
-| `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see `verification.md`; needs `verilator`, `iverilog`, Python 3 with numpy and Vivado's xsim |
+| `make check` | none | `check-dts` and `check-defconfig`, see [`verification.md`](verification.md) |
+| `make sim` | `build/sim/` | lint and simulation of the custom RTL in `hw/ip/`, see [`verification.md`](verification.md); needs `verilator`, `iverilog`, Python 3 with numpy and Vivado's xsim |
 | `make reports` | none | lists the reports in `build/dfx/static/reports/`, written by the implementation run |
-| `make ssh-setup` | `build/sd/` | adds the SSH files without a rebuild; see `boot-chain.md`, "SSH access" |
+| `make ssh-setup` | `build/sd/` | adds the SSH files without a rebuild; see [`boot-chain.md`](boot-chain.md#ssh-access), "SSH access" |
 | `make backup` | `$BACKUP_DIR/pluto-sd/<stamp>/` | read-only SD snapshot over SSH; mounts the card read-only for the run if it is not mounted |
 | `make flash` | the board's SD card | backs up, then replaces everything on the card with `build/sd`; see below |
-| `make smoke` | none | on-board checks over SSH, see `verification.md` |
-| `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see `verification.md` |
-| `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see `boot-chain.md` |
-| `make svc-host` | `build/svc/host/plutosky-service` | the device service built for the build host with the fake hardware layer and sanitizers, see `device-service.md`; needs a host C compiler, `HOST_CC` overrides `cc` |
-| `make svc-test` | none | starts the host service on a free local port and runs `tools/svc-contract-test.py` against it, see `verification.md` |
+| `make smoke` | none | on-board checks over SSH, see [`verification.md`](verification.md) |
+| `make shell-test` | none | static shell, `null-v1` and egress DMA checks over SSH, see [`verification.md`](verification.md) |
+| `make load-rm RM=<name>` | none | loads a module from the DFX manifest onto the board and checks its identity, see [`boot-chain.md`](boot-chain.md) |
+| `make svc-host` | `build/svc/host/plutosky-service` | the device service built for the build host with the fake hardware layer and sanitizers, see [`device-service.md`](device-service.md); needs a host C compiler, `HOST_CC` overrides `cc` |
+| `make svc-test` | none | starts the host service on a free local port and runs `tools/svc-contract-test.py` against it, see [`verification.md`](verification.md) |
 | `make svc` | `build/svc/target/plutosky-service` | the device service cross-built with Linaro GCC 7.3 and the board hardware layer.  The toolchain is extracted into `build/toolchain-linaro/` on first use |
-| `make deploy` | `build/svc/board-url` | builds `make svc`, then installs and starts the service on the board over SSH; see `device-service.md`.  `SVC_PORT` sets the port, default 8080 |
+| `make deploy` | `build/svc/board-url` | builds `make svc`, then installs and starts the service on the board over SSH; see [`device-service.md`](device-service.md).  `SVC_PORT` sets the port, default 8080 |
 | `make svc-attach` | `build/svc/board-url` | records the URL of the service the board's root filesystem started at boot, so the board tests run with nothing deployed |
 | `make svc-board-test` | none | runs `tools/svc-contract-test.py` against the URL `make deploy` or `make svc-attach` recorded |
-| `make ui` | `build/ui/` | type-checks and bundles the browser UI; see `ui.md` |
-| `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see `ui.md` |
-| `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see `verification.md` |
-| `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size, then the same tone from the static spectrum; see `spectrum-v1.md` and `static-spectrum.md` |
-| `make fm-test` | none | loads `fm-v1` through the deployed service and checks its readouts, squelch, retune marks and audio against loopback tones; see `fm-v1.md` |
+| `make ui` | `build/ui/` | type-checks and bundles the browser UI; see [`ui.md`](ui.md) |
+| `make svc-mock`, `make ui-dev` | none | run the mock backend and the UI dev server; see [`ui.md`](ui.md) |
+| `make ui-test`, `make ui-board-test` | none | the browser test against the mock and the board; see [`verification.md`](verification.md) |
+| `make spectrum-test` | none | loads `spectrum-v1` through the deployed service and checks a loopback tone at every FFT size, then the same tone from the static spectrum; see [`spectrum-v1.md`](spectrum-v1.md) and [`static-spectrum.md`](static-spectrum.md) |
+| `make fm-test` | none | loads `fm-v1` through the deployed service and checks its readouts, squelch, retune marks and audio against loopback tones; see [`fm-v1.md`](fm-v1.md) |
 | `make fm-audio-test` | none | plays `fm-v1` at 99.9 MHz while a 30.72 MSPS recording downloads at the link's full rate: every audio frame arrives, in time for the browser's 100 ms queue |
-| `make long-run` | `LONG_RUN_MINUTES` (60) | plays `fm-v1` in headless Chromium with the spectrum view open and checks the acceptance limits over the run (PRF-03); see `verification.md`, "Long runs" |
+| `make long-run` | `LONG_RUN_MINUTES` (60) | plays `fm-v1` in headless Chromium with the spectrum view open and checks the acceptance limits over the run (PRF-03); see [`verification.md`](verification.md#long-runs), "Long runs" |
 | `make recorder-long-run` | `LONG_RUN_MINUTES` (60) | one recording of the loopback count at 4 MSPS for the run, every sample checked (PRF-03) |
 | `make failed-switch-test` | `FAILED_SWITCH_ARGS` | deploys the service with modules that cannot load, checks each switch to them rolls back cleanly, then deploys the normal manifest; `--partial` for the wrong-device bitstream, with someone at the board |
-| `make phase3-test` | none | the Phase 3 exit test (DFX-14): 100 switches between `null-v1` and `spectrum-v1` through the deployed service, with switch times and the service's CPU and memory use; see `verification.md`.  `PHASE3_TEST_ARGS="--switches N"` changes the count |
-| `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see `verification.md`.  `UI_PERF_ARGS` passes options |
+| `make phase3-test` | none | the Phase 3 exit test (DFX-14): 100 switches between `null-v1` and `spectrum-v1` through the deployed service, with switch times and the service's CPU and memory use; see [`verification.md`](verification.md).  `PHASE3_TEST_ARGS="--switches N"` changes the count |
+| `make ui-perf` | none | browser measurements against the deployed service: frame rate and waterfall latency in headless Chromium; no pass condition, see [`verification.md`](verification.md).  `UI_PERF_ARGS` passes options |
 | `make capture-probe` | `build/capture/capture-probe` | the capture path probe for the board, linked against the root filesystem's libiio |
-| `make capture-test` | `build/capture/` | measures the raw IQ capture path stage by stage through the service `make svc-attach` or `make deploy` found, and saves an FM band recording; see `verification.md`.  `CAPTURE_TEST_ARGS` passes options |
-| `make radio-limits` | `build/radio-limits/` | measures the radio beyond the AD9363 datasheet through the service `make svc-attach` or `make deploy` found: LVDS timing and PN9 per sample rate, tuning from 70 MHz to 6 GHz, a 61.44 MSPS heat soak, and the passband with the antenna disconnected; see `verification.md`.  `RADIO_LIMITS_ARGS` passes options, `--antenna-off` enables the passband part |
-| `make recorder-test` | none | records the loopback count through the service `make deploy` installed and checks every sample on the host: a recording at each rate to 61.44 MSPS, decoder switches during recordings, ring setup times, CPU and memory; see `verification.md`.  `RECORDER_TEST_ARGS` passes options |
-| `make recorder-gap-test` | none | deploys a test build of the service whose recordings run past the reserve until the ring runs out, checks the gap against the loopback count, then deploys `make svc`'s build again; see `verification.md` |
-| `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see `verification.md` |
-| `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see `verification.md`.  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
+| `make capture-test` | `build/capture/` | measures the raw IQ capture path stage by stage through the service `make svc-attach` or `make deploy` found, and saves an FM band recording; see [`verification.md`](verification.md).  `CAPTURE_TEST_ARGS` passes options |
+| `make radio-limits` | `build/radio-limits/` | measures the radio beyond the AD9363 datasheet through the service `make svc-attach` or `make deploy` found: LVDS timing and PN9 per sample rate, tuning from 70 MHz to 6 GHz, a 61.44 MSPS heat soak, and the passband with the antenna disconnected; see [`verification.md`](verification.md).  `RADIO_LIMITS_ARGS` passes options, `--antenna-off` enables the passband part |
+| `make recorder-test` | none | records the loopback count through the service `make deploy` installed and checks every sample on the host: a recording at each rate to 61.44 MSPS, decoder switches during recordings, ring setup times, CPU and memory; see [`verification.md`](verification.md).  `RECORDER_TEST_ARGS` passes options |
+| `make recorder-gap-test` | none | deploys a test build of the service whose recordings run past the reserve until the ring runs out, checks the gap against the loopback count, then deploys `make svc`'s build again; see [`verification.md`](verification.md) |
+| `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see [`verification.md`](verification.md) |
+| `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see [`verification.md`](verification.md).  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow
 expects; all of it is gitignored.  `make bitstream` always defers to ADI's
@@ -132,7 +132,7 @@ to the card over SSH.  It does not rebuild and does not reboot.
    each from the card with the page cache dropped and compare hashes
 5. Rename the staged files into place, `uEnv.txt` then `BOOT.bin` last, and
    delete everything else on the card.  An SSH file that `build/sd` lacks
-   stays (`boot-chain.md`, "SSH access")
+   stays ([`boot-chain.md`](boot-chain.md#ssh-access), "SSH access")
 6. Remount read-only and require the card to hold exactly those files
 
 The card must not already be mounted.  `--yes` (`FLASH_ARGS=--yes`) skips the
@@ -222,7 +222,7 @@ New compiler warnings, none in this board's data path:
 Modules built later must use the same compiler and flags as the kernel.
 
 Deployed 2026-10-10; passed the ten PLT-04 cold boots on 2026-10-13, with the
-USB PHY reset fix.  See `bring-up-log.md`.
+USB PHY reset fix.  See [`bring-up-log.md`](bring-up-log.md).
 
 ## DFX build
 

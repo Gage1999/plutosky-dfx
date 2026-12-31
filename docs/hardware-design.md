@@ -3,8 +3,8 @@
 The PL design in `hw/plutosky/`: target part, structure, board-specific
 configuration, address map, GPIO contract and hardware safety rules.
 
-Build commands are in `build.md`; the boot chain and device tree are in
-`boot-chain.md`.
+Build commands are in [`build.md`](build.md); the boot chain and device tree are
+in [`boot-chain.md`](boot-chain.md).
 
 ## Target part
 
@@ -65,10 +65,11 @@ The driver can tune outside that range.  FM broadcast reception at 88 to 108
 MHz has worked on this board, which shows useful operation there but not
 datasheet-grade performance.
 
-The device tree names the chip `adi,ad9361`, so the driver applies the
-AD9361's limits, not the AD9363's: `adi,ad9363a` would clamp the analog
-bandwidth to 20 MHz.  Measured on this board with `make radio-limits`
-(`verification.md`, "Radio limits measurements"):
+The device tree names the chip `adi,ad9361`, so the driver applies the AD9361's
+limits, not the AD9363's: `adi,ad9363a` would clamp the analog bandwidth to 20
+MHz.  Measured on this board with `make radio-limits`
+([`measurements.md`](measurements.md#radio-limits-measurements), "Radio limits
+measurements"):
 
 | Parameter | Measured, this board |
 |---|---|
@@ -79,7 +80,7 @@ bandwidth to 20 MHz.  Measured on this board with `make radio-limits`
 
 Not yet measured: sensitivity, image rejection and spurs across the wide
 band, which need a tone from TX to RX through a cable; see "Planned" in
-`verification.md`.
+[`verification.md`](verification.md#planned).
 
 ### TX state at boot
 
@@ -93,9 +94,9 @@ up.  State after a cold boot, and once the device service has started:
 | TX attenuation | 89.75 dB on both outputs, the driver maximum | `adi,tx-attenuation-mdB` |
 | TX1 DDS | silent | `adi,axi-dds-default-scale = <0x00>` |
 
-Until the service starts, the LO leaks at that attenuation; output power has
-not been measured.  RAD-05 is met by the service.  See `bring-up-log.md`,
-2026-10-04.
+Until the service starts, the LO leaks at that attenuation; output power has not
+been measured.  RAD-05 is met by the service.  See
+[`bring-up-log.md`](bring-up-log.md#2026-10-04-tx-left-active), 2026-10-04.
 
 ### TX power amplifier variant
 
@@ -150,9 +151,9 @@ sets 1; this board is LVDS.
 |---|---|---|
 | `system_ps_bd.tcl` | authored | carrier: PS7 configuration, clocks, resets, interrupt concat, SPI and GPIO wiring |
 | `system_datapath_bd.tcl` | ADI `fmcomms2_bd.tcl`, verbatim under a provenance header | AD936x receive and transmit datapath |
-| `system_shell_bd.tcl` | authored | static shell: sample tee, CDC FIFO, gates, decoupler, egress DMA, `axi_sysid` and the placeholder for the reconfigurable partition; see `static-shell.md` |
+| `system_shell_bd.tcl` | authored | static shell: sample tee, CDC FIFO, gates, decoupler, egress DMA, `axi_sysid` and the placeholder for the reconfigurable partition; see [`static-shell.md`](static-shell.md) |
 | `system_bd.tcl` | authored | sources the three above and applies three `axi_ad9361` overrides |
-| `system_project.tcl` | authored | creates the project, fixes the part, lists source files, runs synthesis only; implementation is the DFX flow in `hw/dfx/`, see `build.md` |
+| `system_project.tcl` | authored | creates the project, fixes the part, lists source files, runs synthesis only; implementation is the DFX flow in `hw/dfx/`, see [`build.md`](build.md) |
 | `system_top.v` | vendor, unmodified | synthesis top level, instantiates the BD wrapper and `ad_iobuf` |
 | `system_constr.xdc` | authored | 53 package pins and `rx_clk` timing; see "Pin constraints" |
 | `Makefile` | authored | IP library dependencies and rebuild triggers for ADI's project make |
@@ -229,11 +230,11 @@ reference to calibrate the taps that align the LVDS receive data.
 | 0x44A30000 | spectrum shell registers | UIO, `spectrum-shell` |
 | 0x44A40000 | spectrum window | UIO, `spectrum-window` |
 | 0x7C460000 | spectrum DMA | UIO, `spectrum-dma`, with its frame memory |
-| 0x44A50000 | `capture_counters` (`recorder.md`) | UIO, `capture-counters` |
+| 0x44A50000 | `capture_counters` ([`recorder.md`](recorder.md)) | UIO, `capture-counters` |
 
 The first four match the radio addresses the vendor firmware used.  The rest
-belong to the static shell (`static-shell.md`), the always-on spectrum
-(`static-spectrum.md`) and the recorder.
+belong to the static shell ([`static-shell.md`](static-shell.md)), the always-on
+spectrum ([`static-spectrum.md`](static-spectrum.md)) and the recorder.
 
 PL interrupts: ps-13 ADC DMA, ps-12 DAC DMA, ps-11 egress DMA, ps-10
 `shell_ctrl`, ps-9 RM, ps-8 spectrum DMA.
@@ -272,10 +273,11 @@ EMIO bits 0 to 31 go to `gpio_bd`, an internal wire with no ports, so they are
 optimized away.  Bits 49 and 50 carry `gpio_muxout_rx` and `gpio_muxout_tx`,
 also unported.
 
-A device tree naming the wrong lines does not fail loudly: `ad9361_reset`
-drives whatever GPIO it is given and returns success without checking, so the
-radio reaches charge-pump calibration and times out there.  See
-`bring-up-log.md`, 2026-09-07.
+A device tree naming the wrong lines does not fail loudly: `ad9361_reset` drives
+whatever GPIO it is given and returns success without checking, so the radio
+reaches charge-pump calibration and times out there.  See
+[`bring-up-log.md`](bring-up-log.md#2026-09-07-ad9363-reset-gpio-fix),
+2026-09-07.
 
 ## Dropped from the ZC702 carrier
 
@@ -350,8 +352,8 @@ What the static shell added, from the placed design of 2026-11-12:
 | `axi_rm_egress_dma` | 462 | 653 | 1 |
 | `axi_sysid_0` and `rom_sys_0` | 159 | 235 | 0 |
 
-Slack differs from run to run with placement; hold slack is thin in every
-build so far.  The partition's floorplan is in `static-shell.md`.
+Slack differs from run to run with placement; hold slack is thin in every build
+so far.  The partition's floorplan is in [`static-shell.md`](static-shell.md).
 
 ## Loading bitstreams safely
 
@@ -463,12 +465,15 @@ Either USB-C port powers the board on its own.  The vendor diagram also shows a
 | Role | `dr_mode = "otg"`; device mode is chosen on every boot so far |
 
 Without the reset pulse the PHY once came up reporting ID 0 and no VBUS, and the
-controller started in host mode with no network.  See `bring-up-log.md`,
+controller started in host mode with no network.  See
+[`bring-up-log.md`](bring-up-log.md#2026-10-13-usb-phy-reset-fix-ten-cold-boots-on-the-gcc-133-kernel),
 2026-10-13.  Host mode on this port is untested.
 
 A short loss of the PHY's 60 MHz clock (MIO 36) can stop the controller while
 Linux still reads `configured`.  `S24usbrecover` detects it and restarts the
-gadget.  See `bring-up-log.md`, 2026-12-31.
+gadget.  See
+[`bring-up-log.md`](bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery),
+2026-12-31.
 
 The FT2232HL reports `Manufacturer: Digilent`, so Vivado's shipped cable udev
 rules match with no custom rule.  Install the cable drivers before plugging in,

@@ -2,15 +2,15 @@
 
 Structure, build and options of the native service that owns the board's hardware and serves the UI.
 
-The HTTP and WebSocket contract is in `api.md`.  Its place in the system is in
-`project-definition.md`.
+The HTTP and WebSocket contract is in [`api.md`](api.md).  Its place in the
+system is in [`project-definition.md`](project-definition.md).
 
 ## Status
 
 API 1.6, release `1ed4d8d`: the service runs on the build host with a fake
 hardware layer and on the board with the real one, where the root filesystem
 starts it at boot on port 80.  It serves status, profiles and the UI bundle
-(`ui.md`), sets the radio, loads modules into the partition, starts and
+([`ui.md`](ui.md)), sets the radio, loads modules into the partition, starts and
 stops the loaded module's stream, runs the static spectrum, records raw IQ
 as a download, runs the service side of `fm-v1`, and sends frames and JSON
 events over the WebSocket.
@@ -34,9 +34,10 @@ Rules:
   job with `hwthread_call` and waits.  Jobs run one at a time in arrival
   order, so hardware access needs no further locking.  A module switch is
   queued with `hwthread_post`, which does not wait
-- the one exception is the capture path, `hw_capture_*`: it uses no device
-  the other calls use, and the recorder calls it from its own threads so a
-  module switch never holds up a recording (`recorder.md`, "Data path")
+- the one exception is the capture path, `hw_capture_*`: it uses no device the
+  other calls use, and the recorder calls it from its own threads so a module
+  switch never holds up a recording ([`recorder.md`](recorder.md#data-path),
+  "Data path")
 - web handlers may block: CivetWeb runs each connection on its own thread.
   A recording's download holds one of the 8 worker threads for as long as
   it runs
@@ -163,13 +164,13 @@ number or address.
 
 | State | Source |
 |---|---|
-| Static shell registers and counters | UIO device `shell-ctrl` (`static-shell.md`) |
+| Static shell registers and counters | UIO device `shell-ctrl` ([`static-shell.md`](static-shell.md)) |
 | Static build ID | UIO device `sysid`: commit, clean flag and commit time from the `axi_sysid` ROM, read once at start |
-| Module registers | UIO device `rm` (`rm-interface.md`) |
+| Module registers | UIO device `rm` ([`rm-interface.md`](rm-interface.md)) |
 | FPGA manager | `state` and `flags` under `/sys/class/fpga_manager/` |
 | Radio settings and limits | the `ad9361-phy` folder under `/sys/bus/iio/devices/` |
 | Recorder ring | the `cf-ad9361-lpc` IIO device: its `scan_elements` and `buffer` sysfs files, and the IIO DMA buffer's block ioctls on its `/dev` node (`hw_board_capture.c`) |
-| Capture counters | UIO device `capture-counters` (`recorder.md`) |
+| Capture counters | UIO device `capture-counters` ([`recorder.md`](recorder.md)) |
 | Kernel release | `uname` |
 
 Start: the service checks the shell's `MAGIC` and `VERSION`, then writes
@@ -178,10 +179,10 @@ module answers; both gates stay closed and nothing streams.
 Exit: it sets `RM_RESET` again, the state the Phase 1 tools leave.
 
 The module device exists only after a module's overlay was applied
-(`boot-chain.md`).  After a boot with no load there is none, and the service
-reports no module.  The service looks the device up again on each read, so a
-load by `make load-rm` is picked up; that tool leaves the module in reset, so
-the module shows as absent until the service restarts.
+([`boot-chain.md`](boot-chain.md)).  After a boot with no load there is none,
+and the service reports no module.  The service looks the device up again on
+each read, so a load by `make load-rm` is picked up; that tool leaves the module
+in reset, so the module shows as absent until the service restarts.
 
 Before each module read the service checks the shell's `STATUS.DECOUPLED`.
 A decoupled window would return 0xFFFFFFFF and count in `DECOUPLED_ACCESSES`.
@@ -206,11 +207,11 @@ thread.
 | Sample-rate change | `radio.c` stops the stream before the write and starts it after, reason `radio_change` |
 | Egress fault | the stream is stopped with reason `fault` and `dma_errors` counts it.  Restarting is left to the client until the service has a recovery path |
 
-Frames: between jobs the hardware thread calls `stream_poll`, every 2 ms
-while a stream runs and not at all otherwise.  Each finished frame is
-checked (`magic`, header size, payload length), given the WebSocket header
-from `api.md`, and handed to `ws.c` without its padding.  A frame that fails
-the check is dropped and counted in `dma_errors`.  `stream_poll` keeps the
+Frames: between jobs the hardware thread calls `stream_poll`, every 2 ms while a
+stream runs and not at all otherwise.  Each finished frame is checked (`magic`,
+header size, payload length), given the WebSocket header from
+[`api.md`](api.md), and handed to `ws.c` without its padding.  A frame that
+fails the check is dropped and counted in `dma_errors`.  `stream_poll` keeps the
 longest gap between two of its calls in the epoch, `frame_wait_max_ms`.
 
 Parameters are held by the service, because a module reset returns the
@@ -218,7 +219,8 @@ registers to their defaults.  They are read from the module once, then
 written back at every start.  For most profiles each parameter is one
 register; `fm-v1`'s values are turned into registers by `fm.c`.
 
-`fm.c`, for `fm-v1` (`fm-v1.md`, "Service and browser"):
+`fm.c`, for `fm-v1` ([`fm-v1.md`](fm-v1.md#service-and-browser), "Service and
+browser"):
 
 | Part | Design |
 |---|---|
@@ -228,7 +230,6 @@ register; `fm-v1`'s values are turned into registers by `fm.c`.
 | Radio rules | `radio.c` asks `fm.c` to fit a rate to a whole R and to refuse a setting the station cannot follow; before the writes it sets `SETTLING_HOLD` and waits 5 ms for the audio to fade out, and after them rewrites `TUNE_STEP` from the new center before clearing it |
 | Park | a job on the hardware thread that calls `stream_poll` and `spectrum_poll` while it waits on each window, so frames keep flowing |
 
-
 Board specifics, in `hw_board_stream.c`:
 
 - Frame memory: the egress DMA device's second region, 1 MiB, used as 16
@@ -237,9 +238,9 @@ Board specifics, in `hw_board_stream.c`:
 - Two transfers are kept queued in the DMA, so the module is not held up
   while a finished frame waits to be read.  Completion is read from
   `TRANSFER_DONE` by transfer ID.  The DMA interrupt is not used
-- Start order: frame size, DMA, egress gate, module `RUN`, ingress gate.
-  Stop order: ingress gate, `RUN` off, wait for `IDLE` while the DMA keeps
-  taking frames, egress gate, DMA.  Both follow `static-shell.md`
+- Start order: frame size, DMA, egress gate, module `RUN`, ingress gate.  Stop
+  order: ingress gate, `RUN` off, wait for `IDLE` while the DMA keeps taking
+  frames, egress gate, DMA.  Both follow [`static-shell.md`](static-shell.md)
 - A module that is not idle 1 s after `RUN` is cleared is put into reset,
   which closes both gates; `recoverable_errors` counts it (DFX-03)
 - Both receive channels are enabled
@@ -247,8 +248,8 @@ Board specifics, in `hw_board_stream.c`:
 ## Static spectrum
 
 `spectrum.c` owns the always-on spectrum of the static design
-(`static-spectrum.md`): its state, its epoch number and its parameters.
-Every change runs on the hardware thread.
+([`static-spectrum.md`](static-spectrum.md)): its state, its epoch number and
+its parameters.  Every change runs on the hardware thread.
 
 | Event | What happens |
 |---|---|
@@ -317,7 +318,8 @@ no other request sees a half-applied change.
   it clamps an out-of-range bandwidth silently instead of refusing it
 - The receive port is checked but never written: the board connects one
 - The gain range depends on the frequency band.  After a frequency move the
-  limits are read again and a manual gain is fitted to them; see `api.md`
+  limits are read again and a manual gain is fitted to them; see
+  [`api.md`](api.md)
 
 Board specifics, in `hw_board_radio.c`:
 
@@ -334,7 +336,7 @@ Board specifics, in `hw_board_radio.c`:
 ## Module switching
 
 `mode.c` runs the switch behind `POST /api/v1/mode`; the stages and failure
-codes are in `api.md`.
+codes are in [`api.md`](api.md).
 
 | Part | Where it runs | Why |
 |---|---|---|
@@ -371,10 +373,10 @@ Hardware layer calls for a switch, in `hw_board_module.c` on the board:
 
 Two kernel hazards shape `hw_module_load`:
 
-- With `flags` at 0 ADI's kernel loads a partial bitstream as a full one
-  and erases the PL, so the load is refused unless `flags` reads back 1.
-  Kernel patch 0002 (`boot-chain.md`) honors the overlay's own flag; the
-  write and read-back stay, so the service is also safe on a kernel without
+- With `flags` at 0 ADI's kernel loads a partial bitstream as a full one and
+  erases the PL, so the load is refused unless `flags` reads back 1.  Kernel
+  patch 0002 ([`boot-chain.md`](boot-chain.md)) honors the overlay's own flag;
+  the write and read-back stay, so the service is also safe on a kernel without
   the patch
 - On ADI's kernel an overlay whose apply failed must not be removed: the
   removal faults the kernel.  With kernel patch 0001 the kernel reverts a
@@ -406,21 +408,21 @@ and may be required (no default) or live (written while running).
 | Command | Result |
 |---|---|
 | `make svc-host` | `build/svc/host/plutosky-service`, with sanitizers |
-| `make svc-test` | runs the contract test against it; see `verification.md` |
+| `make svc-test` | runs the contract test against it; see [`verification.md`](verification.md) |
 | `make svc` | `build/svc/target/plutosky-service`, cross-built for the board |
 | `make deploy` | copies it to the board with the UI bundle and the DFX files and starts it |
 | `make svc-mock` | runs the host build on `SVC_PORT`, serving the UI bundle: the offline development backend |
 | `make svc-board-test` | runs the contract test against the board |
 
-CivetWeb and cJSON are pinned submodules, compiled into the binary;
-see `build.md`.  The service's build ID is the repository revision at build
-time.
+CivetWeb and cJSON are pinned submodules, compiled into the binary; see
+[`build.md`](build.md).  The service's build ID is the repository revision at
+build time.
 
 ## Start at boot
 
-The root filesystem (`sw/rootfs/`, see `boot-chain.md`) holds the service in
-`/opt/plutosky/bin` and the UI in `/opt/plutosky/ui`.  Its start script
-`S60plutosky`:
+The root filesystem (`sw/rootfs/`, see [`boot-chain.md`](boot-chain.md)) holds
+the service in `/opt/plutosky/bin` and the UI in `/opt/plutosky/ui`.  Its start
+script `S60plutosky`:
 
 | Step | Action |
 |---|---|

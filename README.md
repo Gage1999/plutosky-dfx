@@ -23,7 +23,9 @@ Linux 6.1 kernel, the root filesystem, a C device service and a TypeScript UI.
 
 ## Results
 
-Measured on the board.  Methods and full tables are in `docs/verification.md`.
+Measured on the board.  Full tables are in
+[`docs/measurements.md`](docs/measurements.md), methods in
+[`docs/verification.md`](docs/verification.md).
 
 | Test | Result |
 |---|---|
@@ -83,10 +85,10 @@ to the card.  With the board connected by USB, its page is at
 
 To develop on the board, set `SSH_PUBLIC_KEY` in `.env` before `make release`.
 `make deploy` and `make flash` then update the board over USB; see "SSH access"
-in `docs/boot-chain.md`.
+in [`docs/boot-chain.md`](docs/boot-chain.md#ssh-access).
 
-Every target and setting is in `docs/build.md`; checks are in
-`docs/verification.md`.
+Every target and setting is in [`docs/build.md`](docs/build.md); checks are in
+[`docs/verification.md`](docs/verification.md).
 
 ## Status
 
@@ -95,22 +97,31 @@ Version 1 is receive only and works on the board.  Still to do:
 - an 8 hour run of the recorder (1 hour passes, and 8 hours of FM pass)
 - hardening tests: power cuts, damaged files, interrupted clients
 
-Planned next, each as a module for the same partition: ADS-B, GOES HRIT and
-GPS L1.  The full plan is in `docs/project-definition.md`.
+Planned next, each as a module for the same partition: ADS-B, GOES HRIT and GPS
+L1.  The full plan is in
+[`docs/project-definition.md`](docs/project-definition.md), and the status of
+each phase and requirement in [`docs/requirements.md`](docs/requirements.md).
 
 ## Problems worth reading about
 
 - ADI's kernel treated a partial bitstream as a full one and erased the running
-  FPGA design: `docs/hardware-design.md`, "Partial loads and the manager's
-  `flags`"
+  FPGA design:
+  [`docs/hardware-design.md`](docs/hardware-design.md#partial-loads-and-the-managers-flags),
+  "Partial loads and the manager's `flags`"
 - The network was missing after one of about 18 cold boots, because nothing
-  reset the USB PHY: `docs/bring-up-log.md`, 2026-10-13
-- The network froze just after a cold boot while Linux still reported the link as
-  up.  Cutting the USB PHY's clock for a few milliseconds reproduces the stuck
-  controller, and the board now recovers by itself.  What disturbed it the first
-  time is still unknown: `docs/bring-up-log.md`, 2026-12-31
+  reset the USB PHY:
+  [`docs/bring-up-log.md`](docs/bring-up-log.md#2026-10-13-usb-phy-reset-fix-ten-cold-boots-on-the-gcc-133-kernel),
+  2026-10-13
+- The network froze just after a cold boot while Linux still reported the link
+  as up.  Cutting the USB PHY's clock for a few milliseconds reproduces the
+  stuck controller, and the board now recovers by itself.  What disturbed it the
+  first time is still unknown:
+  [`docs/bring-up-log.md`](docs/bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery),
+  2026-12-31
 - The radio failed calibration, because the vendor device tree named a reset
-  line this design does not use: `docs/bring-up-log.md`, 2026-09-07
+  line this design does not use:
+  [`docs/bring-up-log.md`](docs/bring-up-log.md#2026-09-07-ad9363-reset-gpio-fix),
+  2026-09-07
 
 ## Repository layout
 
@@ -127,14 +138,15 @@ GPS L1.  The full plan is in `docs/project-definition.md`.
 
 | Topic | Files in `docs/` |
 |---|---|
-| Goals and design | `project-definition.md`, `concept-of-operations.md`, `requirements.md` |
-| FPGA | `hardware-design.md`, `static-shell.md`, `static-spectrum.md`, `rm-interface.md` |
-| Decoder modules | `fm-v1.md`, `spectrum-v1.md` |
-| Software | `device-service.md`, `api.md`, `ui.md`, `recorder.md` |
-| Build and test | `build.md`, `boot-chain.md`, `verification.md` |
-| History | `bring-up-log.md` |
+| Goals and design | [`project-definition.md`](docs/project-definition.md), [`concept-of-operations.md`](docs/concept-of-operations.md), [`requirements.md`](docs/requirements.md) |
+| FPGA | [`hardware-design.md`](docs/hardware-design.md), [`static-shell.md`](docs/static-shell.md), [`static-spectrum.md`](docs/static-spectrum.md), [`rm-interface.md`](docs/rm-interface.md) |
+| Decoder modules | [`fm-v1.md`](docs/fm-v1.md), [`spectrum-v1.md`](docs/spectrum-v1.md) |
+| Software | [`device-service.md`](docs/device-service.md), [`api.md`](docs/api.md), [`ui.md`](docs/ui.md), [`recorder.md`](docs/recorder.md) |
+| Build and test | [`build.md`](docs/build.md), [`boot-chain.md`](docs/boot-chain.md), [`verification.md`](docs/verification.md), [`measurements.md`](docs/measurements.md) |
+| History | [`bring-up-log.md`](docs/bring-up-log.md) |
 
-To add a decoder, start with `rm-interface.md` and "DFX build" in `build.md`.
+To add a decoder, start with [`rm-interface.md`](docs/rm-interface.md) and "DFX
+build" in [`build.md`](docs/build.md#dfx-build).
 
 ## License
 

@@ -16,7 +16,7 @@ Status:
 
 The decisions for each part are listed at the end.
 
-## Facts this draft rests on
+## Facts this design rests on
 
 Read from the running board on 2026-10-10 and from `hw/plutosky/`:
 
@@ -25,7 +25,7 @@ Read from the running board on 2026-10-10 and from `hw/plutosky/`:
 | ADC sample format | `le:S12/16>>0`: 12-bit two's complement, sign extended to 16 bits | IIO `scan_elements/in_voltage0_type` |
 | ADC channels | 4 lanes, scan order I0, Q0, I1, Q1 (two complex RX channels) | IIO scan indexes, `util_ad9361_adc_fifo` |
 | Sample rate range | 2.083 to 61.44 MSPS per channel | `in_voltage_sampling_frequency_available` |
-| ADC-side clock | interface clock, varies with sample rate: about 123 MHz at 30.72 MSPS in 2R2T | `hardware-design.md` |
+| ADC-side clock | interface clock, varies with sample rate: about 123 MHz at 30.72 MSPS in 2R2T | [`hardware-design.md`](hardware-design.md) |
 | Fixed fabric clocks | `FCLK_CLK0` 100 MHz (`sys_cpu_clk`), `FCLK_CLK1` 200 MHz (fixed for `IDELAYCTRL`) | `system_ps_bd.tcl` |
 | Existing capture path | `util_wfifo` -> `util_cpack2` -> `axi_ad9361_adc_dma`, 64-bit | `system_datapath_bd.tcl` |
 
@@ -47,7 +47,7 @@ flowchart LR
 - The CDC FIFO moves samples from the variable ADC clock to the fixed RM
   clock, so no RM timing depends on the sample rate
 - The always-on spectrum reads the same FIFO through its own gates and DMA; see
-  `static-spectrum.md`
+  [`static-spectrum.md`](static-spectrum.md)
 - Both gates and the egress DMA are static.  Everything between the gates is
   the RM
 
@@ -172,10 +172,10 @@ A framing error is `tlast` at any beat other than the last beat of a
 `FRAME_BYTES` frame, or no `tlast` on that beat.  The egress gate then:
 
 1. stops accepting from the RM, holding `m_axis_tready` low
-2. completes the DMA transfer in progress with zero beats up to
-   `FRAME_BYTES`, so the DMA never waits on a partial transfer.  The padded
-   buffer may still start with a valid `magic`, so the service discards
-   every buffer in flight when it sees the fault (`static-shell.md`)
+2. completes the DMA transfer in progress with zero beats up to `FRAME_BYTES`,
+   so the DMA never waits on a partial transfer.  The padded buffer may still
+   start with a valid `magic`, so the service discards every buffer in flight
+   when it sees the fault ([`static-shell.md`](static-shell.md))
 3. increments a static `EGRESS_FRAMING_ERRORS` counter, sets a sticky error
    bit and raises its interrupt
 
@@ -261,7 +261,7 @@ extension.
 
 This covers the RM's registers only.  The static shell has its own block
 (gates, `INGRESS_DROPPED`, `EGRESS_FRAMING_ERRORS`, `rm_resetn`), defined in
-`static-shell.md`.
+[`static-shell.md`](static-shell.md).
 
 ### Access rules
 
@@ -272,17 +272,17 @@ This covers the RM's registers only.  The static shell has its own block
 | Upper offsets | the RM decodes the full 16-bit offset: 0x1000 to 0xFFFF read 0 and ignore writes.  Dropping the upper bits would alias them onto the common block |
 | Width | 32-bit, word-aligned accesses only |
 | Owner | the device service is the only reader and writer.  The kernel binds the window with `uio_pdrv_genirq` (already in the defconfig) and touches no register |
-| Response | the RM answers every address in its window with OKAY, reserved ones included, within 16 `rm_clk` cycles.  It never stalls and never returns an error.  The shell gives up after 256 cycles and decouples the RM until it is reset (`static-shell.md`) |
+| Response | the RM answers every address in its window with OKAY, reserved ones included, within 16 `rm_clk` cycles.  It never stalls and never returns an error.  The shell gives up after 256 cycles and decouples the RM until it is reset ([`static-shell.md`](static-shell.md)) |
 | Reserved | registers and bits marked reserved read 0; writes to them are ignored |
 | Reset values | as listed; all set by `rm_resetn` |
 | Configuration | extension registers are written only while `STATUS.IDLE` is 1, and take effect at the next `CONTROL.RUN` 0 -> 1.  The exception is a register the module's spec names live: it may be written at any time and takes effect as that spec says.  A module that names none is unchanged |
 
 ### Decoupling: the static-side rule
 
-While a partial bitstream loads, the RM's registers do not exist, and the
-Zynq PS-PL interface has no bus timeout (`hardware-design.md`).  An access to
-the window then would stall the CPU forever.  The RM's own logic is also not
-running while `rm_resetn` is low, so the same applies during reset.
+While a partial bitstream loads, the RM's registers do not exist, and the Zynq
+PS-PL interface has no bus timeout ([`hardware-design.md`](hardware-design.md)).
+An access to the window then would stall the CPU forever.  The RM's own logic is
+also not running while `rm_resetn` is low, so the same applies during reset.
 
 The static shell therefore puts a decoupler on the RM side of `s_axil` and on
 the RM interrupt line.  While decoupled:
@@ -306,7 +306,7 @@ legitimately, so the service relies on the `MAGIC` check and
 `DECOUPLED_ACCESSES`, not on spotting all ones.
 
 The decoupler is a small custom block in the shell, not Xilinx IP; see
-`static-shell.md` for the choice and for what engages it.
+[`static-shell.md`](static-shell.md) for the choice and for what engages it.
 
 ### Common block
 

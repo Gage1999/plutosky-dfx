@@ -4,10 +4,11 @@ How the system is used and operated: who uses it, in which environments, the
 system states, and the operational scenarios, including the runtime DFX
 transaction and the development setup.
 
-Scope and design rationale are in `project-definition.md`; hardware facts and
-safety rules are in `hardware-design.md`.  This document describes behavior as
-seen from outside the system.  Items marked "planned" do not exist yet; the
-status table at the end says which scenarios work today.
+Scope and design rationale are in
+[`project-definition.md`](project-definition.md); hardware facts and safety
+rules are in [`hardware-design.md`](hardware-design.md).  This document
+describes behavior as seen from outside the system.  Which scenarios work today
+is under "Status" in [`requirements.md`](requirements.md#status).
 
 ## System in one paragraph
 
@@ -141,7 +142,7 @@ stateDiagram-v2
 These are the partition's states.  The spectrum and the recorder are in the
 static design, so they run in every state once the service is up, SWITCHING
 included.  The spectrum has its own states, `RUNNING`, `STOPPED` and `FAILED`
-(`api.md`).
+([`api.md`](api.md)).
 
 `null-v1` is the initial module in the boot bitstream.  It does nothing except
 provide the health and transport test, and the UI lists it as "No decoder";
@@ -227,10 +228,11 @@ stateDiagram-v2
    explicit timeout.  Mark the current WebSocket stream discontinuous.
 3. Stop the affected DMA stream and remove the old RM's device tree overlay
    and driver before programming the new partial bitstream.
-4. Load only the allow-listed image through the Linux FPGA manager over
-   PCAP, then apply the matching overlay when the RM needs a driver node.  The
+4. Load only the allow-listed image through the Linux FPGA manager over PCAP,
+   then apply the matching overlay when the RM needs a driver node.  The
    manager's `flags` reads 1 before the load and goes back to 0 after it; see
-   "Partial loads and the manager's `flags`" in `hardware-design.md`.
+   "Partial loads and the manager's `flags`" in
+   [`hardware-design.md`](hardware-design.md#partial-loads-and-the-managers-flags).
 5. Read module ID and ABI version from the fixed identity register and compare
    them with the manifest; run a short self-test with a known pattern.
 6. Apply user settings, re-arm DMA, open the ingress gate and publish a new
@@ -249,9 +251,10 @@ Rules that hold at every step:
   static shell: a partial image is built against one exact static design, so
   the ID of that build must equal the ID the running design reports through
   `axi_sysid` (see
-  "Artifact traceability" in `project-definition.md`)
+  "DFX build" in [`build.md`](build.md#dfx-build))
 - every PL driver is unbound before reprogramming; see "Loading bitstreams
-  safely" in `hardware-design.md`
+  safely" in
+  [`hardware-design.md`](hardware-design.md#loading-bitstreams-safely)
 
 ### S4: watch the spectrum
 
@@ -287,12 +290,13 @@ never share one.
 | Outcome | a raw IQ file of the whole band plus metadata (frequency, rate, gain, the static design and service builds, the modules running by name, counters) on the laptop |
 | Failure | link slower than the radio: the board buffers the difference; when the buffer is full the recording ends, marked as ended early, never with a gap |
 
-The live page never receives raw AD936x-rate samples; a recording is the
-only way they leave the board, as a download the operator starts.  The board
-holds a recording only in its buffer while it streams; permanent storage is
-the laptop's.  The recorder is in the static design, so a decoder switch
-during a recording does not interrupt it.  The API and the file format
-(SigMF) are in `recorder.md`; the controls are the recorder card in `ui.md`.
+The live page never receives raw AD936x-rate samples; a recording is the only
+way they leave the board, as a download the operator starts.  The board holds a
+recording only in its buffer while it streams; permanent storage is the
+laptop's.  The recorder is in the static design, so a decoder switch during a
+recording does not interrupt it.  The API and the file format (SigMF) are in
+[`recorder.md`](recorder.md); the controls are the recorder card in
+[`ui.md`](ui.md).
 
 ### S7: recover from a failed switch
 
@@ -316,7 +320,7 @@ Applies to developers and maintainers.
 | Data at risk | none; no flash is written |
 
 The command sequence and the SD controller caveat are in "Recovering a hung
-board" in `hardware-design.md`.
+board" in [`hardware-design.md`](hardware-design.md#recovering-a-hung-board).
 
 ### S9: develop and deploy a change
 
@@ -339,7 +343,8 @@ Applies to maintainers.
 1. Commit, then build (`make release`).
 2. Run `make flash`: it snapshots the card, shows the changes, and on `yes`
    replaces the files on the card with the bundle, so bitstream, kernel and
-   device tree always change together.  See "Flashing the SD card" in `build.md`.
+   device tree always change together.  See "Flashing the SD card" in
+   [`build.md`](build.md#flashing-the-sd-card).
 3. Reboot with the console attached and run `make smoke`.
 4. To roll back, restore the snapshot on another machine; a bad `BOOT.bin`
    leaves no U-Boot prompt but the card stays rewritable.
@@ -353,7 +358,7 @@ Applies to maintainers.
 | Remote access | development only through SSH to the build host over an authenticated private VPN; the board itself is never reachable from the VPN |
 | PL reprogramming | only through the service's transaction; never over JTAG under running Linux |
 | Artifacts | only a bundle matching the booted static build ID may load |
-| Limits | see "Provisional limits"; requests beyond them are rejected before start |
+| Limits | see "Limits" in [`requirements.md`](requirements.md#limits); requests beyond them are rejected before start |
 | Boot files | changed only with console attached and a restorable SD image |
 
 ## Board naming
@@ -380,41 +385,6 @@ The source-built root filesystem keeps the responder and the name `pluto`
 (`pluto.local` resolved from the build host 2026-11-15); it no longer
 announces `_iio._tcp`.  A custom `<board-name>` is one line,
 `BR2_TARGET_GENERIC_HOSTNAME` in `sw/rootfs/configs/plutosky_defconfig`.
-
-## Provisional limits
-
-Artificial starting values so the first implementation has bounds.  Tune them
-after the first stable data path is measured.
-
-| Limit | Value | Applies to |
-|---|---|---|
-| Recording buffer | 512 MiB of board memory; no length limit while the link keeps up | S6 |
-| Board memory kept free while recording | 128 MiB | S6 |
-| Recordings at a time | 1 | S6 |
-| Recording sample width | 16 bit | S6 |
-| Spectrum row time | 100 ms by default, kept by automatic averaging; at most 20 rows per second to a client | S4 |
-| Audio format | 48 kHz, mono, 24 bit in a 32-bit word | S5 |
-| Quiesce timeout | 1 s | S3 |
-| Supported sample rate | 2.083 to 30.72 MSPS; higher rates up to 61.44 MSPS are accepted but flagged | S2 |
-
-The recording buffer is in the board's RAM, so a reboot ends a recording.
-
-## Availability of scenarios by phase
-
-Updated 2026-12-31.
-
-| Scenario | Phase | Status |
-|---|---|---|
-| S8 recover a hung board | Pre-1 | works |
-| S10 update or roll back boot files | 0 | works: `make release`, `make flash` |
-| S1 power up and connect | 0 | works, with a laptop directly on the board's USB cable or through the build host: the service and UI start at boot |
-| S2 configure the radio | 2 | works: API and UI |
-| S3 switch decoder | 1 | works: 100 of 100 switches between `null-v1` and `spectrum-v1` through the API; the page offers "No decoder" and "FM broadcast" |
-| S9 develop and deploy a change | 2 | works: `make deploy`, `make ui-dev` |
-| S4 watch the spectrum | 4 | works: the static spectrum on the page |
-| S6 record IQ | 4 | works through the build host: the recorder card saves the raw IQ and its metadata as it arrives, at every rate to 61.44 MSPS (`recorder.md`).  Saving one on a laptop is not tried yet |
-| S5 listen to FM | 4 | works, with a laptop directly on the board's USB cable or through the build host: `fm-v1` plays in the page with its meters and presets, 8 hours with no underrun on the build host and 30 minutes on a laptop |
-| S7 failed switch recovery | 5 | rollback and the failure message work, tested with injected faults on the build host, and on the board with a partial image that fails its hash, a refused overlay and a partial image for another device (`make failed-switch-test`); Phase 5 hardens it |
 
 ## Open questions
 

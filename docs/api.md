@@ -2,43 +2,40 @@
 
 The HTTP and WebSocket contract between the device service and the browser UI.
 
-Status: agreed 2026-11-14.  Every endpoint here is implemented, on the
-build host and on the board: `GET /api/v1/status`, `GET /api/v1/profiles`,
-`PUT /api/v1/radio`, `PUT /api/v1/stream`, `POST /api/v1/mode`,
-`PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park`,
-`PUT /api/v1/spectrum`, the capture endpoints, the WebSocket and static files.
-Version 1.1 (2026-11-16) added the static spectrum: the `spectrum` object,
-`PUT /api/v1/spectrum`, binary frame type 2 and the `spectrum_epoch` and
-`spectrum_end` events.  Nothing of 1.0 was removed or renamed.
-Version 1.2 (2026-11-19) added `spectrum.counters.samples_used`.  With it
-came `spectrum-v1` 1.1.0, whose rows carry the average and the peak of each
-bin as payload format `SPEC_AVG_PEAK_U16` and whose `avg_log2` goes to 13;
-the API passes payloads and parameter schemas through, so only their values
-changed.
-Version 1.3 (2026-11-26) added `avg_auto` to the static spectrum, so the
-service chooses its FFTs per row, and `offered` to each profile.  `null-v1`
-is titled "No decoder", and a center-frequency change restarts the static
-spectrum under a new spectrum epoch.  Nothing was removed or renamed.
-Version 1.4 (2026-11-30) added `avg_count`, any number of FFTs per row from
-1 to 65535, with `spectrum-v1` 1.2.0.  With `avg_auto` the service now sets
-`avg_count`, so the rows come on time; `avg_log2` is used only while
-`avg_count` is 0.  A client of 1.3 that read `avg_log2` as the count in use
-reads `avg_count` instead.  Nothing was removed or renamed.
-Version 1.5 (2026-12-01) added the recorder: the capture endpoints,
+Status: agreed 2026-11-14.  Every endpoint here is implemented, on the build
+host and on the board: `GET /api/v1/status`, `GET /api/v1/profiles`, `PUT
+/api/v1/radio`, `PUT /api/v1/stream`, `POST /api/v1/mode`, `PUT
+/api/v1/mode/parameters`, `POST /api/v1/mode/park`, `PUT /api/v1/spectrum`, the
+capture endpoints, the WebSocket and static files.  Version 1.1 (2026-11-16)
+added the static spectrum: the `spectrum` object, `PUT /api/v1/spectrum`, binary
+frame type 2 and the `spectrum_epoch` and `spectrum_end` events.  Nothing of 1.0
+was removed or renamed.  Version 1.2 (2026-11-19) added
+`spectrum.counters.samples_used`.  With it came `spectrum-v1` 1.1.0, whose rows
+carry the average and the peak of each bin as payload format `SPEC_AVG_PEAK_U16`
+and whose `avg_log2` goes to 13; the API passes payloads and parameter schemas
+through, so only their values changed.  Version 1.3 (2026-11-26) added
+`avg_auto` to the static spectrum, so the service chooses its FFTs per row, and
+`offered` to each profile.  `null-v1` is titled "No decoder", and a
+center-frequency change restarts the static spectrum under a new spectrum epoch.
+Nothing was removed or renamed.  Version 1.4 (2026-11-30) added `avg_count`, any
+number of FFTs per row from 1 to 65535, with `spectrum-v1` 1.2.0.  With
+`avg_auto` the service now sets `avg_count`, so the rows come on time;
+`avg_log2` is used only while `avg_count` is 0.  A client of 1.3 that read
+`avg_log2` as the count in use reads `avg_count` instead.  Nothing was removed
+or renamed.  Version 1.5 (2026-12-01) added the recorder: the capture endpoints,
 `capture` in the status object and the `capture` event, specified in
-`recorder.md`.  `capabilities.captures` is true where the static design has
-the capture path.  A radio change is refused while a recording holds the
-radio.  Nothing was removed or renamed.
-Version 1.6 (2026-12-04) added what `fm-v1` needs (`fm-v1.md`, "Service and
-browser"): parameter schemas with `required`, `live` and `accepts_off`;
-live parameters, written without a new epoch; the `PARK` switch stage and
-`POST /api/v1/mode/park`; the radio rules while `fm-v1` runs;
-`module.readouts`; `counters.frame_wait_max_ms`; `module` in the `status`
-event; and audio frames with a 40-byte header, sent outside the frame rate
-limit.  Nothing was removed or renamed.
-The endpoint list comes from `project-definition.md`; the scenarios are in
-`concept-of-operations.md`.  The mock backend and the board must both pass the
-same contract test against this file.
+[`recorder.md`](recorder.md).  `capabilities.captures` is true where the static
+design has the capture path.  A radio change is refused while a recording holds
+the radio.  Nothing was removed or renamed.  Version 1.6 (2026-12-04) added what
+`fm-v1` needs ([`fm-v1.md`](fm-v1.md#service-and-browser), "Service and
+browser"): parameter schemas with `required`, `live` and `accepts_off`; live
+parameters, written without a new epoch; the `PARK` switch stage and `POST
+/api/v1/mode/park`; the radio rules while `fm-v1` runs; `module.readouts`;
+`counters.frame_wait_max_ms`; `module` in the `status` event; and audio frames
+with a 40-byte header, sent outside the frame rate limit.  Nothing was removed
+or renamed.  The scenarios are in
+[`concept-of-operations.md`](concept-of-operations.md).  The mock backend and
+the board must both pass the same contract test against this file.
 
 ## Conventions
 
@@ -202,7 +199,7 @@ Field notes:
 | `module.frame_bytes` | read from the module's control registers |
 | `module.parameters` | the values the module runs with, in the forms of its schema |
 | `module.readouts` | `fm-v1` only, `null` while its stream is stopped: `channel_power_dbfs` and `swing_hz` from the latest frame, `frequency_offset_hz` averaged over up to the last 5 s of `FREQ_TOTAL` and `offset_seconds`, the span averaged.  The average restarts after a retune; each value is `null` until it has a reading |
-| `dfx.state` | `IDLE`, `ACTIVE`, `SWITCHING` or `DEGRADED`; the system states in `concept-of-operations.md` |
+| `dfx.state` | `IDLE`, `ACTIVE`, `SWITCHING` or `DEGRADED`; the system states in [`concept-of-operations.md`](concept-of-operations.md) |
 | `dfx.stage` | during `SWITCHING`, the stage from scenario S3: `STOP_INGRESS`, `DRAIN`, `QUIESCED`, `LOAD_RM`, `APPLY_OVERLAY`, `PROBE_AND_SELF_TEST`, `CONFIGURE`, `PARK` or `ROLLBACK`; otherwise `null` |
 | `dfx.transition_id` | ID of the latest transition; 0 before the first |
 | `dfx.stream_epoch` | counts up each time the stream restarts; see "Stream epochs" |
@@ -214,9 +211,9 @@ Field notes:
 | `capabilities.*.guaranteed_*` | the supported range; values outside it are accepted and flagged (RAD-03, RAD-07) |
 | `capabilities.rf_ports` | the AD9363 input pin pairs this board wires to a connector, a subset of what the driver lists.  Only the A pair is wired on this board, so the setting has one value |
 | `capabilities.tx` | always false in version 1 (RAD-05) |
-| `capabilities.captures` | true when the static design has the capture counters and the radio's capture device (`recorder.md`) |
-| `capture` | the latest recording's capture object (`recorder.md`), or `null` before the first |
-| `spectrum` | the static spectrum (`static-spectrum.md`), which runs beside whatever module is loaded; see `PUT /api/v1/spectrum` |
+| `capabilities.captures` | true when the static design has the capture counters and the radio's capture device ([`recorder.md`](recorder.md)) |
+| `capture` | the latest recording's capture object ([`recorder.md`](recorder.md)), or `null` before the first |
+| `spectrum` | the static spectrum ([`static-spectrum.md`](static-spectrum.md)), which runs beside whatever module is loaded; see `PUT /api/v1/spectrum` |
 | `spectrum.state` | `RUNNING`, `STOPPED`, or `FAILED` when the spectrum could not be proven at service start |
 | `spectrum.spectrum_epoch` | counts up each time the spectrum's stream starts; 0 before the first.  It is separate from `dfx.stream_epoch` |
 | `spectrum.module_id`, `version`, `rm_abi`, `build_id` | read from the spectrum's identity registers; `null` when it did not answer |
@@ -224,7 +221,7 @@ Field notes:
 | `spectrum.parameters` | the settings in use; `avg_count` is the count in use, also while `avg_auto` chooses it.  See `PUT /api/v1/spectrum` |
 | `spectrum.error` | `null`, or why the state is `FAILED`, or why the last start or run ended |
 | `spectrum.counters` | the first seven counters of the table below, read from the spectrum and its own shell and output path, and `samples_used`; the first four and `samples_used` restart at each spectrum epoch |
-| `spectrum.counters.samples_used` | spectrum `SAMPLES_USED`: samples that went into an FFT.  Its difference over a time divided by that of `input_samples` is the share of the signal the spectrum saw (`spectrum-v1.md`) |
+| `spectrum.counters.samples_used` | spectrum `SAMPLES_USED`: samples that went into an FFT.  Its difference over a time divided by that of `input_samples` is the share of the signal the spectrum saw ([`spectrum-v1.md`](spectrum-v1.md)) |
 
 Counters:
 
@@ -297,7 +294,7 @@ The list is the DFX manifest's module list; nothing else can be loaded
 | `name` | what a mode request names; lower case, digits and hyphens only.  It is the `name` field of the module's DFX manifest entry |
 | `loadable` | false when the manifest entry's files are missing or the static build ID does not match |
 | `offered` | false for a module kept for tests, which the UI does not list as a choice; it can still be named in a mode request.  `spectrum-v1` is one |
-| `payload_format` | name from the payload format registry in `rm-interface.md` |
+| `payload_format` | name from the payload format registry in [`rm-interface.md`](rm-interface.md) |
 | `parameters` | ordered list; the UI builds the mode's controls from it |
 
 Parameter schema entry:
@@ -383,9 +380,10 @@ Rules:
   stream is not restarted for it
 - While a recording is being created, armed, recording or draining, any
   request is refused with 409 `wrong_state`: the recording's metadata holds
-  one set of settings for the whole file (`recorder.md`)
+  one set of settings for the whole file ([`recorder.md`](recorder.md))
 
-While `fm-v1` runs (`fm-v1.md`, "Service and browser"):
+While `fm-v1` runs ([`fm-v1.md`](fm-v1.md#service-and-browser), "Service and
+browser"):
 
 - A sample rate moves to the nearest whole multiple of 480 kHz from 2.4 to
   61.44 MSPS: 20 MSPS gives 20.16 MSPS.  The reply gives the rate set, and
@@ -641,11 +639,11 @@ Parameters:
 
 Automatic averaging, `avg_auto` true:
 
-- At every start the service sets `avg_count` to the most FFTs whose
-  blocks, and the sending of the row after them, fit in `row_period_us`,
-  from 1 to 65535.  It works from the FFT size, the radio's sample rate and
-  the engine time in `spectrum-v1.md`.  Rows then come on time and the
-  spectrum uses as much of the signal as it can
+- At every start the service sets `avg_count` to the most FFTs whose blocks, and
+  the sending of the row after them, fit in `row_period_us`, from 1 to 65535.
+  It works from the FFT size, the radio's sample rate and the engine time in
+  [`spectrum-v1.md`](spectrum-v1.md).  Rows then come on time and the spectrum
+  uses as much of the signal as it can
 - One FFT takes the longer of collecting its N samples and transforming
   them: at N = 1024 and 30.72 MSPS, 63.76 us.  Sending a row takes N + 3
   cycles, 10.27 us.  So 1568 FFTs fit in 100 ms: a row every 100 ms, 52.3 %
@@ -712,7 +710,7 @@ A switch takes on the order of a second.  What a request does in that time:
 ## Captures
 
 Version 1.5.  The requests, the capture object, the downloads and the
-metadata are specified in `recorder.md`, "API".
+metadata are specified in [`recorder.md`](recorder.md#api), "API".
 
 | Request | Does |
 |---|---|
@@ -749,7 +747,7 @@ Every event has a `type`.
 | `stream_end` | when a stream stops | `stream_epoch` and `reason`: `stopped`, `switch`, `radio_change`, `parameter_change` or `fault` |
 | `spectrum_epoch` | when the static spectrum starts, and after `hello` and `epoch` to a client that connects while it runs | the description below |
 | `spectrum_end` | when the static spectrum stops | `spectrum_epoch` and `reason`: `stopped`, `radio_change`, `parameter_change` or `fault` |
-| `capture` | when a recording is created and at each change of its state | the capture object under `capture` (`recorder.md`) |
+| `capture` | when a recording is created and at each change of its state | the capture object under `capture` ([`recorder.md`](recorder.md)) |
 
 ```json
 {
@@ -816,7 +814,7 @@ endian.
 | 2 | u8 | `frame_type` | 1 = module result frame; 2 = static spectrum row; other values reserved |
 | 3 | u8 | `service_flags` | below |
 | 4 | u16 | `module_id` | from the module's frame header |
-| 6 | u16 | `payload_format` | code from the registry in `rm-interface.md` |
+| 6 | u16 | `payload_format` | code from the registry in [`rm-interface.md`](rm-interface.md) |
 | 8 | u32 | `epoch` | epoch this frame belongs to: the stream epoch for type 1, the spectrum epoch for type 2 |
 | 12 | u32 | `sequence` | from the module's frame header |
 | 16 | u64 | `first_sample_index` | from the module's frame header |
@@ -857,7 +855,7 @@ endian.
 
 ### Rate and overload
 
-| Limit | Provisional value |
+| Limit | Value |
 |---|---|
 | Binary frames forwarded per client | 20 per second of each frame type; every audio frame of `fm-v1` |
 | Queue per client | 32 frames, plus 16 JSON events |

@@ -55,7 +55,7 @@ A click on the spectrum line or the waterfall tunes:
   "Click to tune 101.2 MHz", and the pointer is a crosshair.  Where a click
   would do nothing neither shows: outside the FM band, while the card's
   request waits, and for the center while a recording holds the radio.
-  A center picked during a switch is applied when it ends, as `api.md`
+  A center picked during a switch is applied when it ends, as [`api.md`](api.md)
   says for `PUT /api/v1/radio`
 - While `fm-v1` is loaded the station is marked on the plot with a line
   and its frequency, and the mark follows each tune
@@ -184,7 +184,7 @@ module until another entry is chosen.
 ## FM card
 
 Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
-`fm-v1.md`, "Service and browser".
+[`fm-v1.md`](fm-v1.md#service-and-browser), "Service and browser".
 
 - Play starts the sound; browsers refuse it before a click.  Stop ends it,
   and the frames still arrive and feed the meters
@@ -231,7 +231,7 @@ so an AudioWorklet could replace it:
 ## Recorder card
 
 The recorder is in `src/recorder.ts`; the API and the file format are in
-`recorder.md`.
+[`recorder.md`](recorder.md).
 
 - Record sends `POST /api/v1/captures` with the laptop's clock as
   `client_time`, the length in seconds times the radio's sample rate as
@@ -268,10 +268,10 @@ The recorder is in `src/recorder.ts`; the API and the file format are in
 
 ## Spectrum view
 
-Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.
-It shows the static spectrum (`static-spectrum.md`), which runs beside
-whatever module is loaded, so it is on the page at all times and goes on
-through a decoder switch.
+Drawn on two plain canvases by `src/spectrum.ts`, with no plotting library.  It
+shows the static spectrum ([`static-spectrum.md`](static-spectrum.md)), which
+runs beside whatever module is loaded, so it is on the page at all times and
+goes on through a decoder switch.
 
 Settings, applied as soon as one is chosen:
 
@@ -280,12 +280,12 @@ Settings, applied as soon as one is chosen:
 | FFT size | the sizes of the schema's `fft_log2`, each with its bin width at the radio's sample rate: "1024 points, 30 kHz bins" | `fft_log2` |
 | Row time | 50, 100, 200, 500 and 1000 ms, and the value in use when it is another | `row_period_us` |
 
-- Every change sends `avg_auto` true as well: the service chooses the
-  FFTs per row, the most that fit in the row time, so rows come on time
-  (`api.md`, `PUT /api/v1/spectrum`).  "Averaging", under Diagnostics, shows the count in use:
-  `avg_count`, or 2^`avg_log2` while it is 0.  Averaging fixed through the
-  API is shown as fixed, and the next change on the page makes it automatic
-  again
+- Every change sends `avg_auto` true as well: the service chooses the FFTs per
+  row, the most that fit in the row time, so rows come on time
+  ([`api.md`](api.md#put-apiv1spectrum), `PUT /api/v1/spectrum`).  "Averaging",
+  under Diagnostics, shows the count in use: `avg_count`, or 2^`avg_log2` while
+  it is 0.  Averaging fixed through the API is shown as fixed, and the next
+  change on the page makes it automatic again
 - While the request runs both lists are off.  A refused request is
   reported under them and the lists go back to the values in use
 
@@ -300,7 +300,7 @@ out of it.  Readings repeated during a switch are not used.  It reads
 | Part | Rule |
 |---|---|
 | Vertical scale | fixed, -120 to 0 dBFS, grid every 20 dB; no auto-ranging |
-| dBFS | (value - 11263) x 3.0103 / 256, the scale of `SPEC_AVG_PEAK_U16` in `spectrum-v1.md` |
+| dBFS | (value - 11263) x 3.0103 / 256, the scale of `SPEC_AVG_PEAK_U16` in [`spectrum-v1.md`](spectrum-v1.md) |
 | Frequency axis | RF frequency in MHz, from the `spectrum_epoch` event: center minus half the sample rate on the left, plus half on the right.  While `fm-v1` is loaded only 88 to 108 MHz is shown, or the part of it the radio receives; the range comes from the profile's `station_hz`.  The axis then has a mark at every station frequency, 200 kHz apart from 88.1 MHz, and a label at every one, or every 1, 2 or 5 MHz, as fits the width; the canvas attribute `data-labels` lists them.  The strongest bin and the color fit then use only the bins shown |
 | Bin order | the payload holds N average values, then N peak values; in each, the two halves are swapped, so the center frequency is in the middle |
 | Line | the newest row: the average as a thick trace in the accent color, the peak as a thin one in the peak color behind it.  With more bins than pixels each pixel column shows its strongest bin |
@@ -426,7 +426,7 @@ unless that name is in `PLUTOSKY_ALLOWED_HOSTS`, a comma-separated list.
 ## Test
 
 `make ui-test` loads the built page in headless Chromium against the mock and
-compares what it shows with the API; see `verification.md`.
+compares what it shows with the API; see [`verification.md`](verification.md).
 
 | Command | Tests |
 |---|---|

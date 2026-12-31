@@ -13,7 +13,7 @@ and the rules that keep kernel, device tree and bitstream consistent.
 | Device tree | `devicetree-plutosky.dtb` | `devicetree_image` | `sw/devicetree/plutosky.dts` |
 | Root filesystem | `uramdisk-plutosky.image.gz` | `ramdisk_image` | ADI Buildroot + `sw/rootfs/`, holding the device service and the UI |
 | Fallback root filesystem | `uramdisk.image.gz` | `run stockboot` at the U-Boot prompt | vendor binary, unmodified |
-| Module files | `dfx-manifest.json`, `<name>_partial.bit.bin`, `<name>.dtbo` | read by the root filesystem at boot | the DFX build, see `build.md` |
+| Module files | `dfx-manifest.json`, `<name>_partial.bit.bin`, `<name>.dtbo` | read by the root filesystem at boot | the DFX build, see [`build.md`](build.md) |
 | U-Boot environment | `uEnv.txt` | imported by U-Boot | vendor file with the three selectors above and the load limits `initrd_high` and `fdt_high` rewritten, and a `bootargs` and a `stockboot` line added |
 
 `make bundle` produces this whole set in `build/sd/`.  Only the FSBL and U-Boot
@@ -29,11 +29,11 @@ A QSPI fallback exists (`run qspiboot_verbose` reads a FIT image at offset
 0x200000 of a 16 MiB W25Q128BV), but nothing in this project writes QSPI.
 
 U-Boot only reads the card: it imports `uEnv.txt` and saves no environment
-there.  No snapshot has held a `uboot.env`, and 19 logged boots show
-`Importing environment from SD` with no save.  The vendor ramdisk's
-`fw_env.config` places the environment in QSPI `mtd1`.  The card is written
-only by `make flash`.  The one wedged SD controller followed hard resets during
-recovery (see `hardware-design.md`); an interrupted U-Boot write, once
+there.  No snapshot has held a `uboot.env`, and 19 logged boots show `Importing
+environment from SD` with no save.  The vendor ramdisk's `fw_env.config` places
+the environment in QSPI `mtd1`.  The card is written only by `make flash`.  The
+one wedged SD controller followed hard resets during recovery (see
+[`hardware-design.md`](hardware-design.md)); an interrupted U-Boot write, once
 suspected, does not fit this evidence.
 
 ## BOOT.bin
@@ -75,7 +75,7 @@ release string is ADI's plus `-plutosky`.
 | `0002-fpga-mgr-keep-the-partial-flag-from-the-overlay.patch` | `drivers/fpga/fpga-mgr.c`: the manager's `flags` file is combined with the flags parsed from the overlay instead of replacing them, so `partial-fpga-config` in an overlay is honored |
 
 Toolchain: Arm GNU Toolchain 13.3.rel1 (GCC 13.3), chosen so no checkout path
-is compiled into the image (see `build.md`).
+is compiled into the image (see [`build.md`](build.md)).
 
 The complete configuration is `sw/linux/plutosky_dfx_defconfig`, a
 `savedefconfig` output.  A savedefconfig file is itself a valid minimal
@@ -119,7 +119,7 @@ DFX options:
 The FPGA manager itself was already in the platform configuration; the DFX
 options add about 14 KB.
 
-Memory options, for the recorder's ring (`recorder.md`):
+Memory options, for the recorder's ring ([`recorder.md`](recorder.md)):
 
 | Option | Why |
 |---|---|
@@ -172,7 +172,7 @@ the edits alone.  The edits:
 | `adi,tx-attenuation-mdB` 10000 -> 89750 | both TX outputs start at the driver maximum of 89.75 dB; FDD mode keeps the TX chain powered, so 10 dB leaked the 2.4 GHz LO and any DDS output (RAD-05) |
 | `usb-phy` removed from `usb@e0002000`, `phy0` disabled | the ChipIdea driver then creates the ULPI PHY itself and first pulses the PHY reset on `xlnx,phy-reset-gpio` (MIO 46); through `phy0` the PHY was never reset, and one cold boot came up with it misreporting ID and VBUS.  Needs `CONFIG_USB_ULPI`.  `dr_mode` stays `otg` |
 | `reserved-memory/rm-egress-test@17f00000` added | 1 MiB at 0x17F00000 kept out of the kernel with `no-map`: the egress DMA writes frames there for `make shell-test`, before a driver owns that DMA.  See "Memory layout" |
-| `reserved-memory/spectrum-frames@17e00000` added | 1 MiB at 0x17E00000, `no-map`: the static spectrum's DMA writes its rows there (`static-spectrum.md`); the `spectrum-dma` node's second `reg` region |
+| `reserved-memory/spectrum-frames@17e00000` added | 1 MiB at 0x17E00000, `no-map`: the static spectrum's DMA writes its rows there ([`static-spectrum.md`](static-spectrum.md)); the `spectrum-dma` node's second `reg` region |
 | `fpga-full/rm-region` added | child FPGA region for the reconfigurable partition; `fpga-bridges` names the RM bridge.  RM overlays target it by path |
 | `rm-bridge@44a10000` added, phandle 0x41 | the shell's bridge register for the `xlnx,pr-decoupler` driver, which decouples the RM around every load.  Clock `aclk` is FCLK0; `fclk-enable` keeps it running whatever the driver does |
 | `shell-ctrl@44a00000`, `sysid@45000000`, `rm-egress-dma@7c440000` added | `generic-uio` devices for the service; the DMA node's second `reg` region is the frame memory above.  Interrupts SPI 54 and 55 (ps-10, ps-11) |
@@ -307,7 +307,7 @@ Loading a module (`make load-rm RM=<name>`, `tools/load-rm.py`):
 | 1 | refuse unless the local partial and overlay match the DFX manifest and the board's `axi_sysid` commit and clean flag equal the manifest's static build |
 | 2 | copy both files to `/lib/firmware` and compare hashes on the board |
 | 3 | remove the overlay of the module loaded before, after setting `RM_RESET`.  A slot whose apply failed has no RM device; the tool refuses it, since `rmdir` of it faults a kernel without patch 0001 |
-| 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads and the manager's `flags`" in `hardware-design.md`) |
+| 4 | set the manager's `flags` to 1 and check it, apply the overlay in slot `rm`, set `flags` back to 0 (see "Partial loads and the manager's `flags`" in [`hardware-design.md`](hardware-design.md#partial-loads-and-the-managers-flags)) |
 | 5 | require manager state `operating` and the RM device `44a20000.rm` |
 | 6 | release `RM_RESET`, compare `MAGIC`, `ABI_VERSION`, `MODULE_ID` and `BUILD_ID` with the manifest, put the RM back in reset |
 

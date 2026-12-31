@@ -4,14 +4,14 @@ Register block and behavior for the static side of the
 reconfigurable partition: stream gates, RM reset, decoupler and counters.
 
 Status: accepted 2026-11-12; implemented in `hw/ip/shell/`, simulated
-(`verification.md`) and wired into the block design around the
-reconfigurable partition.  Run on the board with `make shell-test` on
-2026-11-12, first with `null-v1` instantiated directly and then on the
-DFX-built bitstream: registers, frames through the egress DMA, counters and
-a framing error pass.  Interrupts and a forced close inside a
-frame are not yet tested on the board.
-The decisions are listed at the end.  The RM's own registers are in
-`rm-interface.md`; this document covers everything that file calls "static".
+([`verification.md`](verification.md)) and wired into the block design around
+the reconfigurable partition.  Run on the board with `make shell-test` on
+2026-11-12, first with `null-v1` instantiated directly and then on the DFX-built
+bitstream: registers, frames through the egress DMA, counters and a framing
+error pass.  Interrupts and a forced close inside a frame are not yet tested on
+the board.  The decisions are listed at the end.  The RM's own registers are in
+[`rm-interface.md`](rm-interface.md); this document covers everything that file
+calls "static".
 
 ## Terms
 
@@ -33,7 +33,7 @@ The decisions are listed at the end.  The RM's own registers are in
 | Xilinx's DFX AXI Shutdown Manager can answer a blocked access with SLVERR, DECERR, OKAY or backpressure.  It has no parameter for the read data value and no access counter | its `component.xml` in Vivado 2023.2 |
 | That IP's source is encrypted, so it cannot run in `make sim` | its `hdl/` directory |
 | `axi_dmac` with a stream source treats the programmed length as an upper limit: `TLAST` ends a transfer early, and it then stops accepting until the next transfer is queued | ADI `axi_dmac` documentation in the pinned HDL |
-| Used addresses: 0x79020000, 0x7C400000, 0x7C420000.  The vendor device tree also names 0x41600000 and 0x43C00000 (disabled) | `hardware-design.md` |
+| Used addresses: 0x79020000, 0x7C400000, 0x7C420000.  The vendor device tree also names 0x41600000 and 0x43C00000 (disabled) | [`hardware-design.md`](hardware-design.md) |
 | Used PL interrupts: ps-12 and ps-13 of 16 | `system_datapath_bd.tcl` |
 | The PS7 init code holds no writes for the HP ports already in use (HP1, HP2), so enabling HP0 needs nothing from the vendor FSBL | `ps7_init.c` generated for this design: its AFI sections are empty |
 | ADI's `axi_sysid` ROM generator stamps the wall-clock build time into the ROM | `sysid_gen_sys_init_file` in the pinned ADI HDL, `projects/scripts/adi_pd.tcl` |
@@ -73,13 +73,13 @@ AXI bus; only the write side of `ingress_cdc` runs on the ADC sample clock.
 
 ## Address map and interrupts
 
-Additions to the map in `hardware-design.md`:
+Additions to the map in [`hardware-design.md`](hardware-design.md):
 
 | Address | Size | Block | Linux user |
 |---|---|---|---|
 | 0x44A00000 | 64 KiB reserved, 4 KiB used | `shell_ctrl` | service, through `uio_pdrv_genirq` |
 | 0x44A10000 | 4 KiB | bridge register | kernel FPGA bridge driver |
-| 0x44A20000 | 64 KiB | RM window (`rm-interface.md`) | service, through `uio_pdrv_genirq` |
+| 0x44A20000 | 64 KiB | RM window ([`rm-interface.md`](rm-interface.md)) | service, through `uio_pdrv_genirq` |
 | 0x45000000 | 64 KiB | `axi_sysid`, the address ADI projects use | service, through `uio_pdrv_genirq` |
 | 0x7C440000 | 4 KiB | egress DMA, next to the two existing DMAs | service, through `uio_pdrv_genirq`, with the frame memory as a second map |
 
@@ -139,9 +139,9 @@ Timing rules:
 ### Access timeout
 
 A coupled RM is supposed to answer every access within 16 cycles
-(`rm-interface.md`).  One that never answers would stall the CPU, and a
-stalled CPU cannot reset it.  So the decoupler gives up on an access 256
-`rm_clk` cycles (2.56 us) after forwarding it:
+([`rm-interface.md`](rm-interface.md)).  One that never answers would stall the
+CPU, and a stalled CPU cannot reset it.  So the decoupler gives up on an access
+256 `rm_clk` cycles (2.56 us) after forwarding it:
 
 | Step | Behavior |
 |---|---|
@@ -215,8 +215,8 @@ address, reserved registers and bits read 0 and ignore writes, offsets above
 
 Counters count from power-on and are never cleared.  The service works with
 differences, and reads the 64-bit ones by the high, low, high rule in
-`rm-interface.md`.  The 32-bit ones count rare events; a single read is
-enough.
+[`rm-interface.md`](rm-interface.md).  The 32-bit ones count rare events; a
+single read is enough.
 
 `CONTROL`:
 
@@ -269,7 +269,7 @@ the RM.  The v1 service leaves `IRQ_ENABLE` at 0 and polls.
 
 ## Ingress gate
 
-Follows RM-01 in `rm-interface.md`.  What the shell adds:
+Follows RM-01 in [`rm-interface.md`](rm-interface.md).  What the shell adds:
 
 | Event | Behavior |
 |---|---|
@@ -330,7 +330,7 @@ Follows RM-02.  What the shell adds:
 | Close request between frames | closes at once |
 | Close request inside a frame | keeps passing beats until the frame ends, then closes.  `EGRESS_ACTIVE` stays 1 until then |
 | Decouple or `RM_RESET` inside a frame | forced close: the gate pads the frame with zero beats to the latched size, so the DMA transfer ends |
-| Framing error | as in `rm-interface.md`: stop accepting, pad with zeros, count, set `EGRESS_FAULT`, clear `EGRESS_OPEN` |
+| Framing error | as in [`rm-interface.md`](rm-interface.md): stop accepting, pad with zeros, count, set `EGRESS_FAULT`, clear `EGRESS_OPEN` |
 | `tlast` to the DMA | generated by the gate on the last beat of every frame, never copied from the RM |
 | Open request while padding | the padding and any beat still waiting for the DMA are abandoned, and the gate starts a new frame |
 
@@ -398,12 +398,12 @@ Framing error:
 | `hw/ip/shell/tb/ingress_cdc_tb.sv` | test bench: `ingress_cdc` with the real XPM FIFO |
 | `hw/ip/shell/rm_slot.v` | placeholder for the partition: the RM ports and nothing else |
 | `hw/plutosky/system_shell_bd.tcl` | block design: the cells below, their addresses and interrupts |
-| `hw/dfx/` | DFX build: floorplan, module synthesis, static and module implementation; see `build.md` |
+| `hw/dfx/` | DFX build: floorplan, module synthesis, static and module implementation; see [`build.md`](build.md) |
 
 ## Block design
 
 `hw/plutosky/system_shell_bd.tcl` adds these cells to the design in
-`hardware-design.md`:
+[`hardware-design.md`](hardware-design.md):
 
 | Cell | What it is | Connects to |
 |---|---|---|
@@ -474,5 +474,6 @@ Settled 2026-11-12.
 ## Open items outside this block
 
 - Settled 2026-11-13: the egress DMA and `axi_sysid` are UIO devices, and
-  partial loads go through a device tree overlay on an FPGA region; see
-  "Device tree" and "Runtime DFX interfaces" in `boot-chain.md`
+  partial loads go through a device tree overlay on an FPGA region; see "Device
+  tree" and "Runtime DFX interfaces" in
+  [`boot-chain.md`](boot-chain.md#device-tree)

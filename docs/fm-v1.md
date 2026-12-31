@@ -6,9 +6,10 @@ Status: version 1.0.0, on the board and offered in the UI.  It decodes
 broadcast FM in mono; "Later versions" lists what comes next.  Not yet
 checked by ear: the fades around an underrun and around a center change.
 
-The common registers, streams and frame header are in `rm-interface.md`.
-Exact widths, rounding and coefficients are set by the integer model,
-`hw/ip/fm_v1/tb/fm_model.py`; "Arithmetic" lists them.
+The common registers, streams and frame header are in
+[`rm-interface.md`](rm-interface.md).  Exact widths, rounding and coefficients
+are set by the integer model, `hw/ip/fm_v1/tb/fm_model.py`; "Arithmetic" lists
+them.
 
 ## What it does
 
@@ -484,8 +485,10 @@ comes every 3.3 cycles of the 100 MHz clock.
 Everything after the CIC runs at fixed rates whatever the radio rate, so
 the shared stages have the same time at every rate.
 
-Latency, radio to speaker, as designed.  Measured: median 129 and 158 ms,
-worst 178 ms (`verification.md`, "Long run measurements").  The limit is median 200 ms and worst 250 ms without the laptop's own output:
+Latency, radio to speaker, as designed.  Measured: median 129 and 158 ms, worst
+178 ms ([`measurements.md`](measurements.md#long-run-measurements), "Long run
+measurements").  The limit is median 200 ms and worst 250 ms without the
+laptop's own output:
 
 | Part | Time |
 |---|---|
@@ -579,8 +582,8 @@ Placed and routed in the partition, 2026-12-04 (`make rm RM=fm_v1`):
 
 ## Service and browser
 
-The service side is in `sw/service/fm.c` and `api.md`, the browser side in
-`sw/ui/src/fm.ts` and `player.ts` (`ui.md`, "FM card").
+The service side is in `sw/service/fm.c` and [`api.md`](api.md), the browser
+side in `sw/ui/src/fm.ts` and `player.ts` ([`ui.md`](ui.md#fm-card), "FM card").
 
 Parameters of the profile:
 
@@ -729,7 +732,7 @@ The structure takes these as additions, not rework:
 | Service | `make svc-test`, `make svc-board-test` | parameters, park, mute fades, readouts in every frame, the radio rules |
 | Page | `make ui-test`, `make ui-board-test` | the three meters against a known tone, presets, playback |
 | Audio under load | `make fm-audio-test` | every audio frame arrives while a recording downloads at the link's full rate |
-| One hour of playback | `make long-run` | no underrun, the queue at its target; see `verification.md` |
+| One hour of playback | `make long-run` | no underrun, the queue at its target; see [`verification.md`](verification.md) |
 
 All pass.  Under a 30.72 MSPS recording downloading at 24.5 MB/s, audio
 frames ran at most 27 ms behind their own clock, against the 100 ms buffer.

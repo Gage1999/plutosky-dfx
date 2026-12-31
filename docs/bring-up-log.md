@@ -143,7 +143,7 @@ really switches power, or a relay.
 ## 2026-10-10: GCC 13.3 kernel deployed, warm boot verified
 
 `make flash` wrote the bundle from `1025e23`, the first kernel built with Arm
-GNU Toolchain 13.3.rel1 (see `build.md`).  Pre-flash snapshot
+GNU Toolchain 13.3.rel1 (see [`build.md`](build.md)).  Pre-flash snapshot
 `20261010T024249Z-jru93tjx` verified.  Only `uImage-plutosky` (`f88d7832...`)
 and `manifest.json` changed; `BOOT.bin`, device tree, `uEnv.txt` and ramdisk
 were byte identical.
@@ -260,7 +260,7 @@ the Phase 2 service or a source-built root filesystem.
 The work below was done in a scratch workspace inside ADI's plutosdr-fw tree
 with prose build recipes.  It moved into this repository with pinned
 submodules, hash-locked downloads and `make` targets.  Reproduction results are
-in `build.md`.
+in [`build.md`](build.md).
 
 ## 2026-09-07: first locally built PL design deployed
 
@@ -278,7 +278,7 @@ Residual risks flagged before deployment, and how each resolved on hardware:
 
 A hazard not on that list did bite: the AD9363 control GPIOs, below.
 
-Verified end to end (procedures in `verification.md`):
+Verified end to end (procedures in [`verification.md`](verification.md)):
 
 - AD9363 internal digital loopback: a 2 MHz DDS tone returned at +1.9997 MHz,
   108.3 dB over the noise floor, at exactly the requested 0.25 of full scale.
@@ -291,9 +291,9 @@ Verified end to end (procedures in `verification.md`):
 
 The first `BOOT.bin` candidate passed the raw FSBL binary to bootgen.  Bootgen
 reported success and emitted a correctly sized FSBL partition, but the boot
-header held `fsbl_length=0` and `fsbl_total_length=0`.  It was never
-installed.  The fix wraps the FSBL bytes in an ELF (see `boot-chain.md`), and
-`tools/make-boot.sh` now checks the header field on every build.  Lesson: a
+header held `fsbl_length=0` and `fsbl_total_length=0`.  It was never installed.
+The fix wraps the FSBL bytes in an ELF (see [`boot-chain.md`](boot-chain.md)),
+and `tools/make-boot.sh` now checks the header field on every build.  Lesson: a
 successful tool exit is not verification.
 
 ## 2026-09-07: AD9363 reset GPIO fix
@@ -371,7 +371,7 @@ configuration, and booted with the vendor `BOOT.bin`, device tree and ramdisk.
 
 A control build with no DFX options was kept, so the DFX delta could be stated
 exactly: the FPGA region, bridge, overlay and PR decoupler options listed in
-`boot-chain.md`, costing about 14 KB.
+[`boot-chain.md`](boot-chain.md), costing about 14 KB.
 
 Verified: AD9363 and IIO, ADI DMA, SD storage and USB RNDIS operational;
 `/sys/kernel/config/device-tree/overlays` present; the vendor `fpga-full` node

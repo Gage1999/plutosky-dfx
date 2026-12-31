@@ -11,12 +11,12 @@ count and the rows come on time (`make spectrum-test`).  Version 1.1.0
 took a power-of-two count only.
 Version 1.0.0 sent the average only and used no sample that arrived during
 an FFT.  The UI draws both values as lines and either one as a waterfall;
-see `ui.md`.
+see [`ui.md`](ui.md).
 
-Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`,
-memories `hw/ip/common/sdp_ram.v`,
-model `tb/spectrum_model.py`, test bench `tb/spectrum_v1_tb.sv`.
-The common registers, streams and frame header are in `rm-interface.md`.
+Source: `hw/ip/spectrum_v1/spectrum_v1.v`, ROM `spectrum_v1_rom.v`, memories
+`hw/ip/common/sdp_ram.v`, model `tb/spectrum_model.py`, test bench
+`tb/spectrum_v1_tb.sv`.  The common registers, streams and frame header are in
+[`rm-interface.md`](rm-interface.md).
 
 ## What it does
 
@@ -286,7 +286,7 @@ through the AD9363 digital loopback.  Nothing is transmitted.
 | `N = <size>` | the switch ends in `ACTIVE`; the strongest bin, in the average and the peak, is the bin of the tone; its level is within +1.0 and -2.5 dB of the DDS amplitude; its peak within 0.2 dB of its average; it stands 40 dB above the median bin; no peak below its average; 8 to 11 rows per second |
 | `negative tone` | a tone below the center frequency peaks in the upper half of the bins |
 | `tone off` | no bin above -60 dBFS |
-| `static <size>`, `coverage <size>`, `gap-free <size>` | the static spectrum, see `static-spectrum.md` |
+| `static <size>`, `coverage <size>`, `gap-free <size>` | the static spectrum, see [`static-spectrum.md`](static-spectrum.md) |
 | `restore` | `null-v1` is loaded again and `ACTIVE` |
 
 Version 1.2.0, run on 2026-11-30 at 30.72 MSPS, the same tone, 16 FFTs per
@@ -317,7 +317,7 @@ of full scale (-12.04 dBFS):
 - Negative tone at -6.144 MHz, N = 1024: bin 819, -12.28 dBFS in both; tone
   off: highest bin -132.4 dBFS
 - The share of samples used, measured on the static spectrum, is in
-  `static-spectrum.md`
+  [`static-spectrum.md`](static-spectrum.md)
 
 Version 1.0.0, run on 2026-11-15, same settings:
 
