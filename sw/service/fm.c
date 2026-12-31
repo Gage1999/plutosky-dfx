@@ -53,6 +53,7 @@
 #define SAMPLE_SETTLING 2u
 // 5 ms at 48 kHz
 #define FADE_SAMPLES 240u
+#define FADE_NS 5000000LL
 #define OFFSET_INTERVAL_NS 1000000000LL
 // readings kept for the offset average: the oldest is 5 s before the newest
 #define OFFSET_READINGS 6
@@ -61,7 +62,7 @@
 #define PARK_SPOTS (2 * PARK_SPOTS_EACH_SIDE + 1)
 // two windows of 34 ms are needed per spot; a stalled module must not hold the hardware thread
 #define PARK_WINDOW_TIMEOUT_NS 500000000LL
-#define PARK_POLL_NS 2000000L
+#define WAIT_POLL_NS 2000000L
 
 static const uint32_t deemphasis_alpha[] = {3542, 5240, 0};
 
@@ -442,10 +443,27 @@ bool fm_radio_allows(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz, 
 	return station_reachable(fm.values[FM_STATION_HZ], center_hz, rate_sps, bandwidth_hz, NULL, error);
 }
 
+/* Keep both streams moving while a job waits on the module, as the hardware thread's poll would */
+static void poll_while_waiting(void)
+{
+	struct timespec pause = {.tv_nsec = WAIT_POLL_NS};
+
+	stream_poll();
+	spectrum_poll();
+	nanosleep(&pause, NULL);
+}
+
 void fm_radio_begin(void)
 {
-	if (fm.running && fm.hold_depth++ == 0)
-		hw_write_module_extension(REG_SETTLING_HOLD, 1);
+	int64_t faded;
+
+	if (!fm.running || fm.hold_depth++ > 0)
+		return;
+	hw_write_module_extension(REG_SETTLING_HOLD, 1);
+	// a radio write during the fade is heard: a gain step is a burst of noise
+	faded = now_ns() + FADE_NS;
+	while (now_ns() < faded)
+		poll_while_waiting();
 }
 
 void fm_radio_end(void)
@@ -462,16 +480,6 @@ void fm_radio_end(void)
 	}
 	restart_average();
 	hw_write_module_extension(REG_SETTLING_HOLD, 0);
-}
-
-/* Keep both streams moving while the park waits on the module, as the hardware thread's poll would */
-static void poll_while_waiting(void)
-{
-	struct timespec pause = {.tv_nsec = PARK_POLL_NS};
-
-	stream_poll();
-	spectrum_poll();
-	nanosleep(&pause, NULL);
 }
 
 /* CHANNEL_POWER of the first whole window after now; false when the module stops ending windows */

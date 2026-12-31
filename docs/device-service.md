@@ -225,7 +225,7 @@ register; `fm-v1`'s values are turned into registers by `fm.c`.
 | Start | `DECIMATION` from the rate, `TUNE_STEP` from the station and the center the radio reports, `DEEMPH_ALPHA` from the enum, the squelch dB values in `CHANNEL_POWER` units for that R |
 | Each frame | read `CHANNEL_POWER` and `SWING_PEAK` once, write them after the 32-byte header, mute the marked samples with a gain that moves by 1/240 per sample: down while marked, up while not |
 | Once a second | read `FREQ_TOTAL` and `MEASUREMENTS` together; average over the last 5 s; restart after any retune, from the second window after it |
-| Radio rules | `radio.c` asks `fm.c` to fit a rate to a whole R and to refuse a setting the station cannot follow; around the writes it sets `SETTLING_HOLD`, and after them rewrites `TUNE_STEP` from the new center before clearing it |
+| Radio rules | `radio.c` asks `fm.c` to fit a rate to a whole R and to refuse a setting the station cannot follow; before the writes it sets `SETTLING_HOLD` and waits 5 ms for the audio to fade out, and after them rewrites `TUNE_STEP` from the new center before clearing it |
 | Park | a job on the hardware thread that calls `stream_poll` and `spectrum_poll` while it waits on each window, so frames keep flowing |
 
 

@@ -1220,6 +1220,19 @@ def check_fm_radio(checker, base, epoch, synthetic):
                   and after["module"]["parameters"]["station_hz"] == FM_STATION_HZ
                   and (not synthetic or power == FAKE_FM_STATION_CENTI_DB / 100), f"got {status}, power {power}")
 
+    replies = []
+    frames = fm_frames(base, 1.0, epoch, lambda: replies.append(put_radio(base, {"gain_mode": "manual", "gain_db": 30})))
+    put_radio(base, {key: before[key] for key in ("gain_mode", "gain_db") if key == "gain_mode" or before["gain_mode"] == "manual"})
+    samples = fm_contiguous(frames)
+    runs = fm_marked_runs(samples, FM_SAMPLE_SETTLING)
+    loudest = max((abs(fm_audio(samples[start + k])) / (1 - k / FM_FADE_SAMPLES)
+                   for start, _ in runs for k in range(FM_FADE_SAMPLES)), default=1.0)
+    muted = all(sample & ~0xFF == 0 for start, length in runs for sample in samples[start + FM_FADE_SAMPLES:start + length])
+    checker.check("fm: a gain change is live and waits for the 5 ms fade, so its noise is never heard",
+                  replies[0][0] == 200 and get_status(base)["dfx"]["stream_epoch"] == epoch and len(runs) == 1 and muted
+                  and (not synthetic or 20 * math.log10(loudest) <= FAKE_FM_PEAK_DBFS + FM_LEVEL_TOLERANCE_DB),
+                  f"got {replies[0][0]}, runs {runs}, muted {muted}, loudest in the fade {20 * math.log10(loudest):.1f} dBFS")
+
     status, _, payload = request(base, "POST", "/api/v1/mode/park", {})
     reply = parse(payload) or {}
     park = reply.get("park") or {}

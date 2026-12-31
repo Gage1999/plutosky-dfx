@@ -160,6 +160,9 @@ static struct {
 #define FM_TONE_PEAK 20480.0
 #define FM_TONE_PERIOD 48u
 #define FM_MARK_SPANS 16
+// a radio write disturbs the audio at full scale for 1 ms, as a gain step does on the board
+#define FM_BURST_SAMPLES 48u
+#define FM_BURST_LEVEL 0x7FFFFF00u
 // the fake band: a station's channel reaches 100 kHz either side, the radio's own bump 150 kHz from its center
 #define FM_CHANNEL_HALF_WIDTH_HZ 100000LL
 #define FM_BUMP_HALF_WIDTH_HZ 150000LL
@@ -248,6 +251,9 @@ static struct {
 		uint64_t start, end;
 	} marks[FM_MARK_SPANS];
 	int mark_count;
+	// audio sample where each of the last radio writes fell
+	uint64_t bursts[FM_MARK_SPANS];
+	unsigned burst_count;
 	bool hold, squelch_open;
 	// FREQ_TOTAL up to the end of window windows_counted, and the carrier's offset in counts since then
 	int64_t total;
@@ -370,6 +376,20 @@ static bool fm_settling(uint64_t index)
 	return false;
 }
 
+static void fm_radio_written(void)
+{
+	if (is_fm() && fake.running)
+		fm_fake.bursts[fm_fake.burst_count++ % FM_MARK_SPANS] = fm_audio_index(now_ns());
+}
+
+static bool fm_in_burst(uint64_t index)
+{
+	for (unsigned i = 0; i < fm_fake.burst_count && i < FM_MARK_SPANS; i++)
+		if (index >= fm_fake.bursts[i] && index < fm_fake.bursts[i] + FM_BURST_SAMPLES)
+			return true;
+	return false;
+}
+
 static void fm_start(void)
 {
 	memset(&fm_fake, 0, sizeof(fm_fake));
@@ -443,7 +463,7 @@ static void fill_audio(uint8_t *payload, uint32_t sequence, unsigned samples)
 		fm_fake.squelch_open = false;
 	for (unsigned k = 0; k < samples; k++) {
 		uint64_t index = first + k;
-		uint32_t word = (uint32_t)fm_fake.tone[index % FM_TONE_PERIOD];
+		uint32_t word = fm_in_burst(index) ? FM_BURST_LEVEL : (uint32_t)fm_fake.tone[index % FM_TONE_PERIOD];
 
 		if (fm_settling(index))
 			word |= FM_SAMPLE_SETTLING;
@@ -684,6 +704,7 @@ int hw_write_radio_center_frequency(int64_t hz)
 	// the driver reports the frequency its synthesizer reached, imitated here by dropping the odd hertz
 	fake.radio.center_frequency_hz = hz & ~1LL;
 	fake.radio.gain_db = clamp(fake.radio.gain_db, gain_range(fake.radio.center_frequency_hz));
+	fm_radio_written();
 	return 0;
 }
 
@@ -698,6 +719,7 @@ int hw_write_radio_rf_bandwidth(int64_t hz)
 	if (fake.rejected_bandwidth_hz && hz == fake.rejected_bandwidth_hz)
 		return -EIO;
 	fake.radio.rf_bandwidth_hz = hz;
+	fm_radio_written();
 	return 0;
 }
 
@@ -706,6 +728,7 @@ int hw_write_radio_gain_mode(const char *mode)
 	for (int i = 0; i < 4; i++) {
 		if (strcmp(mode, gain_modes[i]) == 0) {
 			snprintf(fake.radio.gain_mode, sizeof(fake.radio.gain_mode), "%s", mode);
+			fm_radio_written();
 			return 0;
 		}
 	}
@@ -721,6 +744,7 @@ int hw_write_radio_gain(int db)
 	if (db > range.max)
 		return -EINVAL;
 	fake.radio.gain_db = clamp(db, range);
+	fm_radio_written();
 	return 0;
 }
 

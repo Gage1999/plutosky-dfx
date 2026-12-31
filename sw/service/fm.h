@@ -58,8 +58,8 @@ void fm_poll(void);
 /*
  * Radio rules while fm-v1 runs, called from radio.c; each does nothing while it does not
  * fm_fit_sample_rate moves a rate to the nearest whole R from 5 to 128; fm_radio_allows refuses settings that
- * put the station outside the usable band; fm_radio_begin marks the audio SETTLING before a radio write, and
- * fm_radio_end retunes to the station from the new center and ends the mark
+ * put the station outside the usable band; fm_radio_begin marks the audio SETTLING before a radio write
+ * and returns once it has faded out, 5 ms; fm_radio_end retunes to the station from the new center and ends the mark
  */
 int64_t fm_fit_sample_rate(int64_t rate_sps);
 bool fm_radio_allows(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz, struct api_error *error);
