@@ -405,8 +405,8 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 - Run on 2026-11-15 against the mock, the board, and the dev server proxying
   to each: all checks passed with the same bundle (UI-02)
 - Not covered: the look of the page, the polling fallback when the WebSocket
-  is refused, and access from another machine through an SSH port
-  forward (NET-04, NET-05).  A recording the link cannot keep up with was
+  is refused.  Access through an SSH port forward (NET-04, NET-05) was
+  checked by hand, see "Laptop run".  A recording the link cannot keep up with was
   checked on the board by hand, 2026-12-01: at 30.72 MSPS the card showed
   the buffer filling and when it would be full, then `buffer_full` in
   amber with no sample missing
@@ -429,6 +429,26 @@ the test deploys nothing.
 | DFX exit test | `make exit-test` passes | DFX-11 |
 
 Exit status: 0 all passed, 1 a step failed, 2 the board was not reachable.
+
+## Laptop run
+
+By hand, 2026-12-31, on an Ubuntu 26.04 laptop with Chrome 159 and nothing else
+installed, release `1ed4d8d`, `fm-v1` playing a broadcast station.  Closes
+UI-01, NET-01, NET-05 and the Phase 2 exit criterion.
+
+| Path | Result |
+|---|---|
+| through the build host: `ssh -L 8080:192.168.2.1:80 <build-host>` | the page loads, settings apply, status stays live, audio plays |
+| the dev server through `ssh -L 5173:127.0.0.1:5173 <build-host>`, with `UI_BACKEND=board` | a click on the spectrum changes the station, a typed center frequency applies, audio plays |
+| directly: the board's OTG cable in the laptop, which also powers the board | address by DHCP, no gateway, so the laptop keeps its own default route; the page opens at `http://192.168.2.1/` and `http://pluto.local/`; tuning, audio and volume work |
+
+Listening, on the laptop with the board connected directly:
+
+- 30 minutes of playback: 0 underruns, no loss on the board, clean sound
+- A center frequency change and "Reduce interference": no click or noise
+- A gain change gave slight scratches.  The service changed the radio before
+  its 5 ms fade was over; fixed in `4beebf9`, and clean when heard again the
+  same day through the build host
 
 - Run on 2026-11-15, service and static build as flashed, 9 minutes after a
   power cycle: 7 of 7 steps passed; 3 switches at 0.16 to 0.17 s each
@@ -1027,7 +1047,27 @@ order, and reports the board's CPU and memory over it.
 
 ## Long run measurements
 
-2026-12-04, static `f75aeb4d`, service `445156a`.  One hour each.  Every limit met.
+### 8 hours, 2026-12-31
+
+FM and spectrum, `make long-run LONG_RUN_MINUTES=480`, `fm-v1` at 99.9 MHz,
+release `1ed4d8d`.  Every limit met.
+
+| Check | Result | Limit |
+|---|---|---|
+| loss on the board, module and spectrum | 0 | 0 |
+| spectrum rows reaching the page | 287998 of 287998 | at most 0.1 % short |
+| audio frames reaching the page | 720001, none skipped | none skipped |
+| audio underruns | 0 in 480 min | 1 per hour |
+| spectrum latency at 16 FFTs per row | median 65, 22 to 113 ms | median 100, worst 250 ms |
+| spectrum latency at the default averaging | median 116, 17 to 210 ms | worst 250 ms |
+| audio latency | median 151, 113 to 165 ms | median 200, worst 250 ms |
+
+One stream epoch and one spectrum epoch throughout; the service's longest frame
+wait 10.7 ms.  The 8 hour recorder run is still to do.
+
+### 1 hour, 2026-12-04
+
+Static `f75aeb4d`, service `445156a`.  One hour each.  Every limit met.
 
 FM and spectrum, `make long-run`, `fm-v1` at 99.9 MHz:
 

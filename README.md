@@ -28,7 +28,7 @@ Measured on the board.  Methods and full tables are in `docs/verification.md`.
 | Test | Result |
 |---|---|
 | 100 decoder swaps during a live 4 MSPS recording | no sample lost, 0.26 s per swap (median) |
-| 1 hour of FM playback with the spectrum open | no audio underrun, no frame lost on the board |
+| 8 hours of FM playback with the spectrum open | no audio underrun, no frame lost on the board |
 | 1 hour recording at 4 MSPS | 14.4 billion samples checked, none lost |
 | Recording at 61.44 MSPS | no loss until the 512 MiB buffer fills, after about 2 s |
 | FPGA use with the static design and `null-v1` | 32% of LUTs, 27% of block RAM, 17% of DSPs, timing met |
@@ -92,8 +92,7 @@ Every target and setting is in `docs/build.md`; checks are in
 
 Version 1 is receive only and works on the board.  Still to do:
 
-- a run from a laptop connected directly to the board, not through a build host
-- 8 hour runs of the FM decoder and the recorder (1 hour runs pass)
+- an 8 hour run of the recorder (1 hour passes, and 8 hours of FM pass)
 - hardening tests: power cuts, damaged files, interrupted clients
 
 Planned next, each as a module for the same partition: ADS-B, GOES HRIT and
@@ -106,6 +105,10 @@ GPS L1.  The full plan is in `docs/project-definition.md`.
   `flags`"
 - The network was missing after one of about 18 cold boots, because nothing
   reset the USB PHY: `docs/bring-up-log.md`, 2026-10-13
+- The network froze just after a cold boot while Linux still reported the link as
+  up.  Cutting the USB PHY's clock for a few milliseconds reproduces the stuck
+  controller, and the board now recovers by itself.  What disturbed it the first
+  time is still unknown: `docs/bring-up-log.md`, 2026-12-31
 - The radio failed calibration, because the vendor device tree named a reset
   line this design does not use: `docs/bring-up-log.md`, 2026-09-07
 

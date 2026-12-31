@@ -3,6 +3,76 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2026-12-31: USB network frozen after a cold boot, automatic recovery
+
+### Failure: the link stops while Linux reports it up
+
+One cold boot on release `1ed4d8d`: the OTG cable went in first, the DEBUG
+cable about 6 s after the build host had found the USB device.  The host got
+its DHCP lease and 3 packets, then only receive errors, about 330 per second.
+Over the serial console Linux, the service and `usb0` were up, the gadget read
+`configured` and the kernel log had no USB error.
+
+| State | `PORTSC` (`0xE0002184`) | `USBSTS` | Controller interrupts |
+|---|---|---|---|
+| frozen | `0x88000A05` | `0x00000080` | count stopped at 97 |
+| good boot | `0x88000205` | `0x00000080` | count rises |
+
+The controller did not notice the OTG cable being unplugged either.  This is
+not the fault of 2026-10-13: there the controller started in host mode.
+
+Unbinding the gadget from the controller and binding it again, over the serial
+console, brought the network back with no reboot.
+
+### Reproduction: a short loss of the PHY's clock
+
+The USB3320 PHY gives the controller its 60 MHz clock on MIO 36.  Switching
+that pin's multiplexer away from USB and back within a few milliseconds, with
+traffic on the link, 31 times:
+
+| Outcome | Times |
+|---|---|
+| controller stuck for good | 2 |
+| 44 or 45 receive errors on the host, then the link runs on | 26 |
+| the host sees a disconnect and connects again | 3 |
+
+- A stuck controller has the register values of the failed boot, the gadget
+  reads `configured`, and unbinding and binding it is the cure.  Its frame
+  counter, `FRINDEX`, stands still; it was not read during the failed boot
+- One difference: in both stuck cases the host saw a disconnect at the cut.
+  At the failed boot it saw errors and no disconnect until the cable was pulled
+- Did not give this state: the clock away for 6 s, which recovers when it
+  returns; a PHY reset pulse; the PHY put in low power mode; short cuts of the
+  `DIR` and `NXT` lines, 7 each
+
+### Cause: not known
+
+A short disturbance of the PHY's clock is enough to stop the controller.  What
+disturbed it at the failed boot was not found.  None of these triggered it:
+
+- 23 warm reboots and 10 cold boots
+- 77 module loads, 30 gain changes and 9 service restarts on the OTG cable's
+  power alone
+- moving the plug and the board by hand, and connecting the DEBUG cable five
+  times while the board ran
+
+### Fix: the board restarts the link itself
+
+`S24usbrecover` (`42de33c`) reads the gadget state and `FRINDEX` once a second.
+On a live link the host advances `FRINDEX` 8000 times a second, even with no
+traffic.  When the state is `configured` and the counter has not moved for 3 s,
+it logs the event to syslog, then unbinds and binds the gadget.
+
+| Check | Result |
+|---|---|
+| controller stuck on purpose with the clock cut | 6 of 6 recovered, 2 of them on the release; network away 5.6 to 8.9 s |
+| clock away for 15 s | the board runs on; link back 0.5 s after the clock |
+| OTG cable unplugged for 25 s, DEBUG cable in | no restart: the state reads `suspended` |
+| module loads, gain changes, service restarts | no restart |
+
+Limits: a stream or recording in progress is cut, and a controller that stops
+before the link reaches `configured` is not seen.
+
 ## 2026-10-13: USB PHY reset fix, ten cold boots on the GCC 13.3 kernel
 
 ### Failure: no network after a cold boot

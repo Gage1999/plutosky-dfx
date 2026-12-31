@@ -466,6 +466,10 @@ Without the reset pulse the PHY once came up reporting ID 0 and no VBUS, and the
 controller started in host mode with no network.  See `bring-up-log.md`,
 2026-10-13.  Host mode on this port is untested.
 
+A short loss of the PHY's 60 MHz clock (MIO 36) can stop the controller while
+Linux still reads `configured`.  `S24usbrecover` detects it and restarts the
+gadget.  See `bring-up-log.md`, 2026-12-31.
+
 The FT2232HL reports `Manufacturer: Digilent`, so Vivado's shipped cable udev
 rules match with no custom rule.  Install the cable drivers before plugging in,
 since udev rules apply only at device-add time.  When `hw_server` opens the
