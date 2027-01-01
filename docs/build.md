@@ -32,7 +32,7 @@ lists them.
 |---|---|
 | `VIVADO_SETTINGS` | path to Vivado's `settings64.sh`; empty if `vivado` is on `PATH` |
 | `MKIMAGE` | `mkimage` binary |
-| `PLUTO_HOST` | SSH login or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test`, `make capture-test`, `make radio-limits`, `make recorder-test` and `make recorder-gap-test` |
+| `PLUTO_HOST` | SSH login or alias for the board, for `make backup`, `make flash`, `make smoke`, `make shell-test`, `make load-rm`, `make exit-test`, `make capture-test`, `make radio-limits`, `make recorder-test`, `make recorder-gap-test`, `make crash-test` and `make board-test` |
 | `SSH_PUBLIC_KEY` | path to your existing SSH public key, the `.pub` file, or several separated by spaces; empty for no SSH login |
 | `BACKUP_DIR` | where `make backup` and `make flash` write SD snapshots |
 | `ROOTFS_ROOT_PASSWORD` | root password built into the root filesystem, for the serial console; empty locks the account |
@@ -84,6 +84,9 @@ lists them.
 | `make recorder-test` | none | records the loopback count through the service `make deploy` installed and checks every sample on the host: a recording at each rate to 61.44 MSPS, decoder switches during recordings, ring setup times, CPU and memory; see [`verification.md`](verification.md).  `RECORDER_TEST_ARGS` passes options |
 | `make recorder-gap-test` | none | deploys a test build of the service whose recordings run past the reserve until the ring runs out, checks the gap against the loopback count, then deploys `make svc`'s build again; see [`verification.md`](verification.md) |
 | `make phase2-test` | none | the Phase 2 exit test: mock, board and dev server checks against the service the board booted; see [`verification.md`](verification.md) |
+| `make crash-test` | none | kills the service the board started at boot and checks that it comes back with nothing left over; see [`verification.md`](verification.md#crash-test) |
+| `make lost-client-test` | none | cuts requests short and kills the browser during playing, recording and a module load; see [`verification.md`](verification.md#lost-client-test) |
+| `make board-test` | `build/board-test/<start time>/` | every on-board check in one go, one line each, on the release the board booted; see [`verification.md`](verification.md#board-test).  `BOARD_TEST_ARGS=--deploy` adds the checks that replace the service, then reboots the board |
 | `make exit-test` | none | DFX exit test (DFX-13): repeated partial loads of `null-v1` through the device service, then the board checks, see [`verification.md`](verification.md).  `EXIT_TEST_DIRECT=1` loads with `load-rm` instead, with the service stopped |
 
 Vivado writes its project output in place under `hw/plutosky/`, as ADI's flow

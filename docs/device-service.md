@@ -485,7 +485,8 @@ new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.
   only the start script passes `--bundle-manifest`
 - Stop the service before `make shell-test`, `make load-rm` or
   `make exit-test EXIT_TEST_DIRECT=1`: those tools drive the shell registers
-  themselves.  Plain `make exit-test` goes through the service
+  themselves.  Plain `make exit-test` goes through the service, and
+  `make board-test` stops and starts it by itself
 - `make deploy` waits for the default profile to load and fails if it did
   not
 

@@ -164,7 +164,9 @@ of 14 s, except the release's first five, which took 20 s:
 ## Service crash measurements
 
 2026-12-31, release `467f2a1`, the service killed with `SIGKILL` and left to
-the boot script ([`device-service.md`](device-service.md#start-at-boot)):
+the boot script ([`device-service.md`](device-service.md#start-at-boot)).
+`make crash-test` repeats it
+([`verification.md`](verification.md#crash-test)):
 
 | Killed while | Had run for | Answers again after |
 |---|---|---|
@@ -215,7 +217,9 @@ Network cable pulled, with the board still powered by the DEBUG cable:
 | loading modules in turn | 11.7 s | the load in progress finishes, no error |
 | playing `fm-v1` in a browser | 10.1 s | the page connects again and the sound comes back about 2 s later |
 
-Browser killed with `SIGKILL`, and requests cut short:
+Browser killed with `SIGKILL`, and requests cut short; `make
+lost-client-test` repeats these
+([`verification.md`](verification.md#lost-client-test)):
 
 | Case | Result |
 |---|---|

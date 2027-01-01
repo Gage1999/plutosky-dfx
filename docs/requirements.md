@@ -358,3 +358,5 @@ requirements each covers.  A requirement's own row above holds its evidence.
 | `make recorder-test`, `make recorder-gap-test` | IQ-04, IQ-06 to IQ-08, PRF-05 |
 | `make fm-test` | NBFM-01 |
 | `make long-run`, `make recorder-long-run` | PRF-03, NBFM-02, NBFM-03 |
+| `make crash-test`, `make lost-client-test` | OPS-07 |
+| `make board-test` | the on-board checks above in one run, without the long runs; `make failed-switch-test` and `make recorder-gap-test` only with `--deploy` |

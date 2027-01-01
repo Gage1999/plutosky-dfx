@@ -128,6 +128,7 @@ KERNEL_MAKE := $(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) ARCH=arm CROSS_COMPILE=$
 .PHONY: all fetch toolchain bitstream boot kernel dtb uenv bundle check \
 	check-dts check-defconfig sim reports rm dfx-check release ssh-setup backup flash smoke shell-test load-rm exit-test \
 	svc-host svc-test svc-mock svc deploy svc-attach svc-board-test ui ui-dev ui-test ui-board-test rootfs phase2-test spectrum-test fm-test fm-audio-test long-run recorder-long-run failed-switch-test phase3-test ui-perf capture-probe capture-test radio-limits recorder-test recorder-gap-test \
+	crash-test lost-client-test board-test \
 	clean distclean help FORCE
 
 all: bundle
@@ -179,6 +180,9 @@ help:
 	@echo "phase3-test      Phase 3 exit test (DFX-14): 100 switches between null-v1 and spectrum-v1, switch times, service CPU and memory"
 	@echo "recorder-test    record the loopback count through the deployed service: every rate, switches, ring setup, CPU"
 	@echo "recorder-gap-test  deploy the forced-gap build, check a real gap against the count, deploy the normal build"
+	@echo "crash-test       kill the service the board started at boot, and check it comes back with nothing left over"
+	@echo "lost-client-test cut requests short and kill the browser mid-play, mid-recording and mid-load, and check the service"
+	@echo "board-test       every on-board check in one go, one line each; BOARD_TEST_ARGS=--deploy adds the ones that replace the service"
 	@echo "clean            remove build outputs, keep downloads, toolchain and kernel tree"
 	@echo "distclean        remove build/ and the Vivado project output"
 
@@ -595,6 +599,19 @@ svc-attach:
 svc-board-test:
 	@test -f $(SVC_BOARD_URL) || { echo "svc-board-test: run make deploy or make svc-attach first"; exit 1; }
 	tools/svc-contract-test.py --url $$(cat $(SVC_BOARD_URL)) --expect-ui
+
+# needs the service the board started at boot: a deployed one is not started again
+crash-test:
+	@test -f $(SVC_BOARD_URL) || { echo "crash-test: run make svc-attach first"; exit 1; }
+	tools/crash-test.py --url $$(cat $(SVC_BOARD_URL))
+
+lost-client-test: $(UI_PACKAGES)
+	@test -f $(SVC_BOARD_URL) || { echo "lost-client-test: run make svc-attach first"; exit 1; }
+	tools/half-request-test.py --url $$(cat $(SVC_BOARD_URL))
+	node $(UI_SRC)/test/killed-browser.mjs --url $$(cat $(SVC_BOARD_URL))
+
+board-test: $(CAPTURE_PROBE) $(UI_PACKAGES)
+	tools/board-test.py $(BOARD_TEST_ARGS)
 
 clean:
 	rm -rf $(UI_OUT) $(SVC_OUT)/host $(SVC_OUT)/target $(SVC_BOARD_URL) $(SVC_OUT)/build_id.h $(BUILD)/hw $(DFX) $(BUILD)/boot $(BUILD)/kernel $(BUILD)/dt $(BUILD)/uenv $(BUILD)/rootfs $(SD_DIR)

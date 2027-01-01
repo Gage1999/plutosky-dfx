@@ -756,6 +756,95 @@ leaves the kernel unable to load another module, the service reports it
 and the board needs a power cycle (scenario S7, "If nothing can be
 restored").
 
+## Crash test
+
+`make crash-test` (`tools/crash-test.py`) kills the service with `SIGKILL`
+and checks the one the boot script starts next (OPS-07).  It needs the
+service the board started at boot: a deployed one is not started again, and
+the test refuses it.
+
+| Killed while | Before the next start |
+|---|---|
+| idle, after running for over a minute | 1 s |
+| `fm-v1` plays, with a WebSocket client | 10 s, the wait after a short run |
+| recording at 4 MSPS | 10 s |
+| recording at 30.72 MSPS | 10 s |
+
+Pass, each case:
+
+- the service answers within 5 s after that wait, as the only service process
+- `null-v1` is `ACTIVE` with no error, and no recording is left over
+- `null-v1` and the static spectrum stream with no error counted
+- the recorder's memory is free again, within 8 MiB, and the kernel logs no
+  fault
+- a client's download ends instead of hanging
+- `fm-v1`, loaded after the idle, playing and last recording cases, sends 4 s
+  of audio frames without a gap
+
+## Lost client test
+
+`make lost-client-test` runs two checks of clients that vanish (OPS-07).
+
+`tools/half-request-test.py`:
+
+| Case | Pass condition |
+|---|---|
+| five half-sent requests held open | other requests are answered within 0.5 s, and the service closes the five by itself within 40 s |
+| half of a module request, then the client leaves | nothing is loaded |
+| a whole module request, and the client leaves before the reply | the module loads |
+
+`sw/ui/test/killed-browser.mjs`, headless Chromium killed with `SIGKILL`:
+
+| Killed while | Pass condition |
+|---|---|
+| the page plays `fm-v1` | the service drops the client, and the decoder runs on |
+| the page records at 4 MSPS | the recording ends `client_closed`, marked as ended early, and its memory is free |
+| a module loads: 0, 40, 120 and 250 ms after the load began | the load finishes with no error |
+
+Cable pulls and power cuts need someone at the board; their results are in
+[`measurements.md`](measurements.md#power-cut-and-lost-client-measurements).
+
+## Board test
+
+`make board-test` (`tools/board-test.py`) runs the on-board checks in one go
+and prints one line for each, with the failures below it.  It checks the
+release the board started by itself: nothing is deployed, and the SD card is
+only read.
+
+| Order | Check | Also covers |
+|---|---|---|
+| 1 | `exit-test` | `smoke` and `svc-board-test` |
+| 2 | `ui-board-test` | |
+| 3 | `spectrum-test` | |
+| 4 | `fm-test` | |
+| 5 | `fm-audio-test` | |
+| 6 | `recorder-test` | |
+| 7 | `phase3-test` | |
+| 8 | `shell-test` | the service is stopped for it and started again |
+| 9 | `lost-client-test` | |
+| 10 | `crash-test` | |
+
+- It refuses to start while a page or another client is connected, while the
+  board records, or when the service was deployed
+- After each check the board must be idle again with `null-v1` loaded, no
+  client and no recording; if it is not, the check fails and the run stops
+- Each check's whole output is in `build/board-test/<start time>/`
+- The build's module files must be those of the release on the board: several
+  checks compare build IDs with `build/dfx/manifest.json`
+
+Options, passed through `BOARD_TEST_ARGS`:
+
+- `--only <check> ...`: only these checks
+- `--deploy`: also `failed-switch-test` and `recorder-gap-test`, which replace
+  the service with builds of the working tree.  The board is rebooted after
+  them, and must start the release by itself
+
+Not in it: the long runs, `ui-perf`, `capture-test` and `radio-limits`, which
+measure, and everything that needs someone at the board.
+
+Exit status: 0 all passed, 1 a check failed or did not run, 2 the board was
+not reachable.
+
 ## Planned
 
 - on-board checks of the shell's interrupts and of a forced close inside a

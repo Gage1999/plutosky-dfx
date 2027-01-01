@@ -86,6 +86,8 @@ MIN_CAPTURE_SNR_DB = 50.0
 
 SETTLE_SECONDS = 0.5
 READOUT_SECONDS = 1.0
+# the reads of one try take nearly a whole window: with few tries, all of them can see it move
+READOUT_TRIES = 60
 FRAME_SECONDS = 0.6
 
 RM_BASE = 0x44A20000
@@ -150,7 +152,7 @@ def readouts():
     """Return (MEASUREMENTS, CHANNEL_POWER, FREQ_TOTAL) all from the same window."""
     addresses = [RM_BASE + offset for offset in
                  (REG_MEASUREMENTS, REG_CHANNEL_POWER, REG_FREQ_TOTAL_LO, REG_FREQ_TOTAL_HI, REG_MEASUREMENTS)]
-    for _ in range(10):
+    for _ in range(READOUT_TRIES):
         before, power, low, high, after = read_words(addresses)
         if before == after:
             return before, power, signed(high << 32 | low, 64)
