@@ -3,6 +3,77 @@
 Dated engineering record of board bring-up: what changed, what failed, the root
 cause and how each result was verified.  Newest first.
 
+## 2027-01-01: no USB network after a bad start, automatic recovery
+
+### Failure: the USB driver gives up after one try
+
+The start without a USB network on 2026-12-31 looked like the fault of
+[2026-10-13](#2026-10-13-usb-phy-reset-fix-ten-cold-boots-on-the-gcc-133-kernel).
+The registers and the driver say it was another one:
+
+| | 2026-10-13 | 2026-12-31 |
+|---|---|---|
+| `OTGSC` | `0x01001020` | `0x00001020` |
+| ID interrupt (`OTGSC` bit 24) | on: the driver runs, as a host | off |
+| Controller in `/sys/class/udc` | yes, `not attached` | none |
+
+With no controller listed, the ChipIdea driver had not started.  It allows the
+PHY 2 ms for each ULPI access, and when one is missed its probe fails and is
+not tried again.  The kernel log of that start was not saved, so this is
+inferred.
+
+Taking a PHY signal away before Linux starts, with the pin's multiplexer set
+from U-Boot, gives the same picture:
+
+| Start | Driver | Controller | `PORTSC` | `OTGSC` |
+|---|---|---|---|---|
+| 2026-12-31 | not started | none | `0x8C000004` | `0x00001020` |
+| clock (MIO 36) away | `unable to init phy: -110` | none | `0x8C000004` | `0x002D0F20` |
+| `DIR` (MIO 29) away | `failed to register ULPI interface`, -110 | none | `0x8C000004` | `0x002D2F20` |
+
+`OTGSC` differs, so the cause on 2026-12-31 is not one of these two exactly.
+
+### Fix: start the driver again
+
+Starting the driver again repeats the PHY reset.  Three parts were needed:
+
+| Part | Why |
+|---|---|
+| `S24usbrecover` | starts the driver again when the board has no controller, acts as a host, has no gadget bound, or when a live link stops |
+| kernel patch 0003 | a failed probe left its ULPI device registered: the second try failed with -17 and the kernel then crashed |
+| `S23usbgadget stop` removes `usb0` | `usb0` kept a pointer to the removed controller, and the next `ifconfig usb0` crashed the kernel |
+
+The frozen link of 2026-12-31 is repaired the same way now.  Unbinding and
+binding the gadget alone did not help when the clock was away during the
+repair: the host saw no disconnect and did not ask for the device again.
+
+Kernel and root filesystem started from the board's memory, faults made on
+purpose:
+
+| Fault | Result |
+|---|---|
+| clock away from before Linux starts until 27 s after | 7 clean failures, then the network is back; the page answers 9 s after the clock |
+| `DIR` away, the same, until 13 s after | back; the page answers 3 s after the signal |
+| PHY told to ground its ID pin: the controller starts as `EHCI Host Controller`, as on 2026-10-13 | back after 4 s |
+| clock away for 6 s and 11 s on a live link | back within 4 s after the clock |
+| driver unbound | back after 4 s |
+| controller frozen by clock glitches of a few ms | 2 of 2 back, network away 5.6 and 6.7 s |
+| front-panel port, OTG cable alone for 90 s | 17 freezes, the first 16 repaired; each time the link froze again within about 2 s |
+
+The 17th repair was cut off: the DEBUG cable went in and the board lost power,
+as twice on 2026-12-31.  This time the host logged `over-current condition` on
+the front-panel port in that moment.  It agrees with the supply being at fault
+there, and the board should not be used on that port.  The start after it was
+good.
+
+Limits:
+
+- The real fault was seen once and was not reproduced: that its PHY answers
+  after a reset is likely, not shown
+- A PHY that never answers leaves the board without a USB network.  The driver
+  is then started again about every 4 s, and the DEBUG console works
+- A board on the DEBUG cable alone reads ID 1, so it is left alone
+
 ## 2026-12-31: USB network frozen after a cold boot, automatic recovery
 
 ### Failure: the link stops while Linux reports it up
@@ -75,9 +146,9 @@ the build host, and repeated about every 5 s.  All on release `467f2a1`:
 - The failed boot used the same port with the OTG cable alone, so the same
   cause is likely there
 - Twice the board lost power as the DEBUG cable went in.  After one of those
-  starts there was no USB network at all: `OTGSC` read `0x00001020`, as in
-  [2026-10-13](#2026-10-13-usb-phy-reset-fix-ten-cold-boots-on-the-gcc-133-kernel),
-  in spite of the PHY reset.  Cutting the power cured it
+  starts there was no USB network at all, and `OTGSC` read `0x00001020`.
+  Cutting the power cured it.  See
+  [2027-01-01](#2027-01-01-no-usb-network-after-a-bad-start-automatic-recovery)
 
 Use a port on the back of a desktop, or connect both cables.
 
@@ -86,7 +157,9 @@ Use a port on the back of a desktop, or connect both cables.
 `S24usbrecover` (`42de33c`) reads the gadget state and `FRINDEX` once a second.
 On a live link the host advances `FRINDEX` 8000 times a second, even with no
 traffic.  When the state is `configured` and the counter has not moved for 3 s,
-it logs the event to syslog, then unbinds and binds the gadget.
+it logs the event to syslog, then unbinds and binds the gadget.  Since
+[2027-01-01](#2027-01-01-no-usb-network-after-a-bad-start-automatic-recovery) it
+starts the USB driver again instead.
 
 | Check | Result |
 |---|---|

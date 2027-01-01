@@ -473,10 +473,11 @@ controller started in host mode with no network.  See
 2026-10-13.  Host mode on this port is untested.
 
 A short loss of the PHY's 60 MHz clock (MIO 36) can stop the controller while
-Linux still reads `configured`.  `S24usbrecover` detects it and restarts the
-gadget.  See
-[`bring-up-log.md`](bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery),
-2026-12-31.
+Linux still reads `configured`.  A PHY that does not answer as the ChipIdea driver
+starts leaves no controller at all.  `S24usbrecover` detects both, and host
+mode, and starts the driver again.  See
+[`bring-up-log.md`](bring-up-log.md#2027-01-01-no-usb-network-after-a-bad-start-automatic-recovery),
+2027-01-01.
 
 The FT2232HL reports `Manufacturer: Digilent`, so Vivado's shipped cable udev
 rules match with no custom rule.  Install the cable drivers before plugging in,

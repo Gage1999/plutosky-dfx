@@ -73,6 +73,7 @@ release string is ADI's plus `-plutosky`.
 |---|---|
 | `0001-of-remove-an-overlay-whose-apply-failed.patch` | `drivers/of/overlay.c`: the changeset list is set up before the apply, so removing an overlay whose phandle fixup failed no longer dereferences a null pointer.  `drivers/of/configfs.c`: a failed apply is reverted at once and the slot's `status` reads `unapplied` |
 | `0002-fpga-mgr-keep-the-partial-flag-from-the-overlay.patch` | `drivers/fpga/fpga-mgr.c`: the manager's `flags` file is combined with the flags parsed from the overlay instead of replacing them, so `partial-fpga-config` in an overlay is honored |
+| `0003-usb-chipidea-clean-up-when-the-phy-does-not-answer.patch` | `drivers/usb/chipidea/core.c`: a probe that fails because the PHY does not answer removes its ULPI device again, so the driver can be started a second time |
 
 Toolchain: Arm GNU Toolchain 13.3.rel1 (GCC 13.3), chosen so no checkout path
 is compiled into the image (see [`build.md`](build.md)).
@@ -210,7 +211,7 @@ Start-up order, after Buildroot's own logging and device scripts:
 |---|---|
 | `S15watchdog` | feeds the hardware watchdog, so a stalled CPU resets the board |
 | `S23usbgadget` | creates the USB gadget with one RNDIS network function |
-| `S24usbrecover` | restarts the gadget when the USB controller stops while Linux still reads `configured`: USB0's frame counter has not moved for 3 s |
+| `S24usbrecover` | starts the USB driver again, which resets the PHY, when for 3 s the board has no USB device controller, acts as a host, or has a live link whose frame counter stands still ([`bring-up-log.md`](bring-up-log.md#2027-01-01-no-usb-network-after-a-bad-start-automatic-recovery)) |
 | `S40network` | Buildroot's script: loopback |
 | `S41usbnet` | gives `usb0` its fixed address and starts `udhcpd`, which hands the host one address |
 | `S45sshkeys` | copies the SSH login keys and the host key from the SD card or the QSPI key store; see "SSH access" |

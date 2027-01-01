@@ -1,35 +1,61 @@
 #!/bin/sh
-# Restart the USB network when the controller stops while Linux still reports a live link
+# Bring the USB network back when its driver did not start, or when the controller stops on a live link
 
 GADGET=/sys/kernel/config/usb_gadget/plutosky
+DRIVER=/sys/bus/platform/drivers/ci_hdrc
 PID_FILE=/var/run/usbrecover.pid
 
 # FRINDEX of USB0: the host advances it 8000 times a second, even with no traffic
 FRAME_COUNTER=0xE000214C
+# OTGSC of USB0: its ID bit is 0 when the USB chip reports a cable that makes the board the host
+CABLE_STATUS=0xE00021A4
+CABLE_ID=0x100
 STUCK_SECONDS=3
+
+# sets controller; fails when the board has none, or acts as a USB host, which it never should
+controller_ready() {
+	set -- /sys/class/udc/*
+	controller=${1##*/}
+	[ -e "$1" ] && [ $(($(devmem $CABLE_STATUS) & CABLE_ID)) -ne 0 ]
+}
+
+# the kernel resets the USB chip only as its driver starts, and does not try again when the chip fails to answer
+# without that reset the chip can stay connected through the restart, and the host never asks for the device again
+restart_driver() {
+	/etc/init.d/S41usbnet stop
+	/etc/init.d/S23usbgadget stop
+	echo ci_hdrc.0 > $DRIVER/unbind
+	echo ci_hdrc.0 > $DRIVER/bind
+	sleep 1
+	controller_ready || return 1
+	/etc/init.d/S23usbgadget start
+	/etc/init.d/S41usbnet start
+} > /dev/null 2>&1
 
 # never returns; logs each restart to syslog
 watch_link() {
-	controller=$(ls /sys/class/udc | head -n 1)
 	last=
-	still=0
+	failed=0
 	# the counter wraps every 2.048 s: a period near a multiple of that reads as stuck
 	while sleep 1; do
-		frame=
-		[ "$(cat "/sys/class/udc/$controller/state")" = configured ] && frame=$(devmem $FRAME_COUNTER)
-		if [ -z "$frame" ] || [ "$frame" != "$last" ]; then
-			last=$frame
-			still=0
-			continue
+		if controller_ready && [ -n "$(cat $GADGET/UDC)" ]; then
+			problem="the USB controller is stuck at frame $last"
+			frame=
+			[ "$(cat "/sys/class/udc/$controller/state")" = configured ] && frame=$(devmem $FRAME_COUNTER)
+			if [ -z "$frame" ] || [ "$frame" != "$last" ]; then
+				last=$frame
+				failed=0
+				continue
+			fi
+		else
+			problem="USB is not in device mode"
 		fi
-		still=$((still + 1))
-		[ $still -lt $STUCK_SECONDS ] && continue
-		logger -t usbrecover -p daemon.warn "USB controller stuck at frame $frame, restarting the USB network"
-		echo "" > $GADGET/UDC
-		sleep 1
-		echo "$controller" > $GADGET/UDC
+		failed=$((failed + 1))
+		[ $failed -lt $STUCK_SECONDS ] && continue
+		logger -t usbrecover -p daemon.warn "$problem, starting the USB driver again"
+		restart_driver && logger -t usbrecover -p daemon.warn "the USB network is started"
 		last=
-		still=0
+		failed=0
 	done
 }
 

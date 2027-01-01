@@ -24,6 +24,9 @@ start)
 	;;
 stop)
 	echo "" > $GADGET/UDC
+	# usb0 goes with the function: left behind while the USB driver restarts, it crashes the kernel at its next use
+	rm -f $GADGET/configs/c.1/rndis.0
+	rmdir $GADGET/functions/rndis.0
 	;;
 *)
 	echo "Usage: $0 {start|stop}"
