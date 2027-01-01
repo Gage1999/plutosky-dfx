@@ -21,7 +21,7 @@ events over the WebSocket.
 |---|---|---|
 | Entry point | `main.c` | options, start-up order, shutdown on `SIGINT` or `SIGTERM` |
 | Web | `api.c`, `ws.c` | routes under `/api/v1`, JSON replies, the common error body; the WebSocket fan-out |
-| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `capture.c`, `fm.c`, `profiles.c`, `manifest.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, runs the recorder, runs `fm-v1`'s service side, holds the profile table, reads the DFX manifest, hashes module files |
+| Core | `status.c`, `radio.c`, `stream.c`, `spectrum.c`, `mode.c`, `capture.c`, `fm.c`, `profiles.c`, `manifest.c`, `resume.c`, `sha256.c`, `api_error.c` | builds replies, applies radio requests, runs the stream and its parameters, runs the static spectrum, switches modules, runs the recorder, runs `fm-v1`'s service side, holds the profile table, reads the DFX manifest, keeps the loaded module on file for after a crash, hashes module files |
 | Hardware thread | `hwthread.c` | the one thread that may call the hardware layer |
 | Hardware | `hw.h`, `hw_board.c`, `hw_board_radio.c`, `hw_board_stream.c`, `hw_board_spectrum.c`, `hw_board_module.c`, `hw_board_capture.c`, `hw_fake.c` | the interface to the board, its board implementation, and its fake for the build host |
 
@@ -357,7 +357,17 @@ codes are in [`api.md`](api.md).
   and answered `busy`
 - File hashes are computed by `sha256.c` over the files in the manifest's
   directory
-- The service starts with one switch to `--default-profile`
+- The service starts with one switch: to the module kept in `--resume-file`
+  when there is one it can load, otherwise to `--default-profile`
+- After every switch and every parameter change the job writes the loaded
+  module and its parameters to that file (`resume.c`), in the form of a mode
+  request
+- A module loaded from the file runs with the radio as it is: the radio chip
+  keeps its settings when the service dies.  `fm-v1` sets the radio as for a
+  normal load only when it cannot run with them
+- A switch that runs for over 20 s will not end (`STUCK_SECONDS`).  The status
+  is then answered with an error instead of the last snapshot, so that a
+  watcher sees it
 - Before the stream is stopped the job notes the loaded module and its
   parameters.  After a failure it loads, verifies and starts that module
   again, then `null-v1` with its defaults if that fails
@@ -435,8 +445,9 @@ script `S60plutosky`:
 |---|---|
 | 1 | wait up to 5 s for the SD card, mount it read-only |
 | 2 | copy `dfx-manifest.json`, every `*.bit.bin` and `*.dtbo`, and the bundle's `manifest.json` into `/opt/plutosky`, then unmount the card |
-| 3 | start the service with `--default-profile`, `--bundle-manifest`, and `--listen` on the USB address and loopback |
+| 3 | start the service with `--default-profile`, `--resume-file`, `--bundle-manifest`, and `--listen` on the USB address and loopback |
 | 4 | stay as its keeper: when the service ends with any status but 0, log it to syslog and start it again after 1 s, or after 10 s when it ran for less than a minute |
+| 5 | meanwhile ask it for its status every 5 s over loopback; after 30 s without an answer log it and end it with `SIGKILL`, which leads to step 4 |
 
 - Settings come from `/etc/plutosky.conf` in the root filesystem: the USB
   address, `SERVICE_PORT` (80) and `DEFAULT_PROFILE` (`null-v1`)
@@ -445,8 +456,17 @@ script `S60plutosky`:
 - `/etc/init.d/S60plutosky stop`, `start` and `restart` control it.  The
   service ends with status 0 only when asked to stop, and the keeper then ends
   too.  `stop` returns once the service is gone, after at most 5 s
-- A restarted service begins with `DEFAULT_PROFILE`; the radio keeps its
-  settings, and a recording or a stream in progress is cut
+- After a crash or a hang the service loads the module that ran before, with
+  its parameters, from `/var/run/plutosky-resume.json`.  A recording in
+  progress is cut; the page's sound goes on by itself
+- The keeper removes that file when the service had run for less than a
+  minute, in case the module is the cause: `DEFAULT_PROFILE` is loaded then.
+  The time a hung service was silent does not count
+- The file is in RAM and is removed when the script starts, so a reboot, a
+  power cut or `restart` begins with `DEFAULT_PROFILE`
+- The status request passes through the web server and the hardware thread, so
+  it goes unanswered when either hangs.  A service stuck inside the kernel
+  cannot be ended this way, and needs a restart of the board
 - The kernel does not stop a recording whose service died: its DMA would fill
   every queued block first, and the ring would stay taken that long.  The
   restarted service switches the capture buffer off, which frees the ring
@@ -479,7 +499,7 @@ new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.
 - `/opt/plutosky` is in RAM: a reboot brings back what the root filesystem
   holds, or nothing on the vendor ramdisk
 - Log: `/var/log/plutosky-service.log` on the board
-- A deployed service has no keeper: a crash stays visible
+- A deployed service has no keeper: a crash or a hang stays visible
 - `make deploy DEPLOY_ARGS=--stop` stops the service and does nothing else
 - The firmware revision (`bundle_repo`) is `null` for a deployed service:
   only the start script passes `--bundle-manifest`
@@ -495,7 +515,7 @@ new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.
 ```
 plutosky-service --dfx-manifest <file> [--listen <address:port>]
                  [--ui-dir <dir>] [--bundle-manifest <file>]
-                 [--default-profile <name>]
+                 [--default-profile <name>] [--resume-file <file>]
 ```
 
 | Option | Meaning | Default |
@@ -505,6 +525,7 @@ plutosky-service --dfx-manifest <file> [--listen <address:port>]
 | `--ui-dir` | directory holding the UI bundle | none: only the API is served |
 | `--bundle-manifest` | SD bundle manifest, for the firmware revision in status | none: reported as `null` |
 | `--default-profile` | profile loaded and started when the service starts | `null-v1` |
+| `--resume-file` | file that keeps the loaded module; when it is there at the start, that module is loaded instead | none: nothing is kept |
 
 To try it on the build host:
 

@@ -196,6 +196,9 @@ Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
 
 - Play starts the sound; browsers refuse it before a click.  Stop ends it,
   and the frames still arrive and feed the meters
+- Play stays on while a switch runs and while the link is down, so the sound
+  goes on by itself when `fm-v1` comes back after a service restart.  It ends
+  when another module runs
 - Volume scales the sound after the level meter; it is kept in local
   storage
 - Station: typed in MHz and sent by Tune or Enter, a live change with no

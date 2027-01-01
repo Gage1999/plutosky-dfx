@@ -93,6 +93,15 @@ cJSON *profile_value_json(const struct profile_parameter *parameter, int64_t val
 	}
 }
 
+cJSON *profile_parameters_json(const struct profile_info *info, const int64_t *values)
+{
+	cJSON *object = cJSON_CreateObject();
+
+	for (int i = 0; i < info->parameter_count; i++)
+		cJSON_AddItemToObject(object, info->parameters[i].name, profile_value_json(&info->parameters[i], values[i]));
+	return object;
+}
+
 cJSON *profile_schema_json(const struct profile_parameter *parameter)
 {
 	static const char *const type_names[] = {"integer", "number", "boolean", "enum"};

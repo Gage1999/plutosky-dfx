@@ -329,7 +329,8 @@ export function fmView(): FmView {
     const loaded = loadedProfile()?.name === PROFILE && status?.module;
     panel.hidden = details.hidden = !loaded;
     if (!loaded || !status?.module) {
-      if (player.playing) player.stop();
+      // during a switch fm-v1 may still come back, as after a service restart: the listener's Play stays on
+      if (player.playing && status?.dfx.state !== 'SWITCHING') player.stop();
       return;
     }
     const parameters = status.module.parameters;

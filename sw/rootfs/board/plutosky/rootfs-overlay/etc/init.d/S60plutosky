@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the device service with the module files copied from the SD card, and again whenever it dies
+# Start the device service with the module files copied from the SD card, and again whenever it dies or hangs
 
 . /etc/plutosky.conf
 
@@ -7,10 +7,15 @@ INSTALL=/opt/plutosky
 PID_FILE=/var/run/plutosky-service.pid
 KEEPER_PID_FILE=/var/run/plutosky-keeper.pid
 LOG_FILE=/var/log/plutosky-service.log
+RESUME_FILE=/var/run/plutosky-resume.json
 CARD=/mnt/sd
 
 # a service that dies this soon after its start gets the long wait before the next one
 SHORT_RUN_SECONDS=60
+
+# must be longer than any request waits behind a module switch, or a healthy service is killed
+HUNG_SECONDS=30
+CHECK_SECONDS=5
 
 # copies what it can: the service refuses a module whose files are missing or damaged, and says why
 # the card is read-only and unmounted again at once, so a power cut cannot damage it
@@ -27,21 +32,53 @@ copy_module_files() {
 	return $result
 }
 
+uptime_seconds() {
+	cut -d. -f1 /proc/uptime
+}
+
+# kills service $1, started at $started, once it has not answered for HUNG_SECONDS; returns when it is gone
+# the status goes through the web server and the hardware thread, so an answer means that both work
+watch_answers() {
+	answered=$started
+	while sleep $CHECK_SECONDS && [ -d /proc/$1 ]; do
+		if wget -q -T $CHECK_SECONDS -O /dev/null http://127.0.0.1:$SERVICE_PORT/api/v1/status 2>/dev/null; then
+			answered=$(uptime_seconds)
+			continue
+		fi
+		silent=$(($(uptime_seconds) - answered))
+		[ $silent -lt $HUNG_SECONDS ] && continue
+		logger -t plutosky-service -p daemon.err "no answer for $silent s, stopping it"
+		# the time it hung does not count as running
+		[ $((answered - started)) -lt $SHORT_RUN_SECONDS ] && rm -f $RESUME_FILE
+		kill -9 $1
+		return
+	done
+}
+
 # returns when the service ends with status 0, which it does only when asked to stop
 keep_running() {
+	rm -f $RESUME_FILE
 	while :; do
-		started=$(cut -d. -f1 /proc/uptime)
+		started=$(uptime_seconds)
 		$INSTALL/bin/plutosky-service --dfx-manifest $INSTALL/dfx/manifest.json \
 			--bundle-manifest $INSTALL/bundle-manifest.json --ui-dir $INSTALL/ui \
-			--default-profile $DEFAULT_PROFILE \
+			--default-profile $DEFAULT_PROFILE --resume-file $RESUME_FILE \
 			--listen $USB_ADDRESS:$SERVICE_PORT,127.0.0.1:$SERVICE_PORT >> $LOG_FILE 2>&1 &
-		echo $! > $PID_FILE
-		wait $!
+		service=$!
+		echo $service > $PID_FILE
+		watch_answers $service &
+		watcher=$!
+		wait $service
 		result=$?
+		kill $watcher 2>/dev/null
 		[ $result -eq 0 ] && break
-		ran=$(($(cut -d. -f1 /proc/uptime) - started))
+		ran=$(($(uptime_seconds) - started))
 		delay=1
-		[ $ran -lt $SHORT_RUN_SECONDS ] && delay=10
+		if [ $ran -lt $SHORT_RUN_SECONDS ]; then
+			delay=10
+			# the module it ran may be what ends it
+			rm -f $RESUME_FILE
+		fi
 		logger -t plutosky-service -p daemon.err "ended with status $result after $ran s, starting again in $delay s"
 		sleep $delay
 	done

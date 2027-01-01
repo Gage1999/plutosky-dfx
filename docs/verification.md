@@ -296,6 +296,7 @@ Fault runs, build host only:
 | the module does not go idle | the switch completes, `recoverable_errors` goes up by one |
 | the default profile's load fails at start | `null-v1` started by the rollback, `ACTIVE`, the error reported |
 | a load of 6.5 s | a stream request queued behind it is answered `busy` after 5 s and not applied |
+| a load of 24 s | the status is answered while it runs, with 500 once it has run for 20 s, and again when it has ended |
 | a different static design | no module loaded, every profile not loadable, mode requests refused |
 | the partial bitstream changed on disk | the mode request is refused, the running stream is untouched |
 | the default module's partial bitstream damaged before the start | `DEGRADED` with no module, the message names the hash; the other module loads (OPS-07) |
@@ -304,6 +305,13 @@ Fault runs, build host only:
 Each failed switch is also checked for one more `switch_failures` and for
 `profile` and `restored` in the error.  In every `DEGRADED` case the test
 also checks that the stream cannot be started (DFX-10).
+
+The service is also killed and started again with `--resume-file`:
+
+| Resume file | Expected |
+|---|---|
+| left by a service killed while `fm-v1` ran | `fm-v1` is loaded with its parameters, a station tuned later included |
+| missing, empty, cut in half, for an unknown profile, without the station | `null-v1` is loaded, no error |
 
 On the board the faults above cannot be injected.  Switches that fail there are
 checked by "Failed switch on the board", and one was provoked by hand ("Failed
@@ -758,28 +766,33 @@ restored").
 
 ## Crash test
 
-`make crash-test` (`tools/crash-test.py`) kills the service with `SIGKILL`
-and checks the one the boot script starts next (OPS-07).  It needs the
+`make crash-test` (`tools/crash-test.py`) kills the service with `SIGKILL`, or
+freezes it with `SIGSTOP`, and checks the one the boot script starts next
+(OPS-07).  It needs the
 service the board started at boot: a deployed one is not started again, and
 the test refuses it.
 
-| Killed while | Before the next start |
-|---|---|
-| idle, after running for over a minute | 1 s |
-| `fm-v1` plays, with a WebSocket client | 10 s, the wait after a short run |
-| recording at 4 MSPS | 10 s |
-| recording at 30.72 MSPS | 10 s |
+| Ended while | Before the next start | Loaded then |
+|---|---|---|
+| `fm-v1` plays, after running for over a minute | 1 s | `fm-v1` |
+| `fm-v1` plays, again at once | 10 s, the wait after a short run | `null-v1` |
+| idle | 10 s | `null-v1` |
+| recording at 4 MSPS | 10 s | `null-v1` |
+| recording at 30.72 MSPS | 10 s | `null-v1` |
+| `fm-v1` plays, after over a minute; frozen, not killed | 25 to 41 s until it is given up, then 1 s | `fm-v1` |
 
 Pass, each case:
 
 - the service answers within 5 s after that wait, as the only service process
-- `null-v1` is `ACTIVE` with no error, and no recording is left over
-- `null-v1` and the static spectrum stream with no error counted
+- the module named above is `ACTIVE` with no error, and no recording is left
+  over
+- `fm-v1` has the parameters it had, and the radio its settings, with a center
+  that loading `fm-v1` would not pick
+- the module and the static spectrum stream with no error counted
 - the recorder's memory is free again, within 8 MiB, and the kernel logs no
   fault
 - a client's download ends instead of hanging
-- `fm-v1`, loaded after the idle, playing and last recording cases, sends 4 s
-  of audio frames without a gap
+- `fm-v1`, back by itself, sends 4 s of audio frames without a gap
 
 ## Lost client test
 

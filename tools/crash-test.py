@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""On-board check that the device service comes back after a crash, and that nothing is left over.
+"""On-board check that the device service comes back after a crash or a hang, and that nothing is left over.
 
-Kills the service the board started at boot with SIGKILL while it is idle,
-while fm-v1 plays and while it records at 4 and at 30.72 MSPS. Checks each
-time that the boot script starts it again after the wait it is meant to keep,
-that null-v1 and the static spectrum stream without errors, that the
-recorder's memory is free again, that a client's download ends, and that the
-kernel logs no fault; then that fm-v1 plays without a gap.
+Kills the service the board started at boot with SIGKILL while fm-v1 plays,
+while it is idle and while it records at 4 and at 30.72 MSPS, and freezes it
+with SIGSTOP while fm-v1 plays. Checks each time that the boot script starts it
+again after the wait it is meant to keep, that the module and the static
+spectrum stream without errors, that the recorder's memory is free again, that
+a client's download ends, and that the kernel logs no fault. fm-v1 must be back
+by itself at its station, with the radio as it was, unless the service had run
+for less than a minute: then null-v1 is loaded.
 Only the service started at boot is started again: a deployed one is refused.
 Ends with null-v1 loaded and the radio put back.
 Exit status: 0 all passed, 1 a check failed, 2 the board was not reachable.
@@ -25,18 +27,24 @@ TOOLS = Path(__file__).resolve().parent
 PID_FILE = "/var/run/plutosky-service.pid"
 KEEPER_PID_FILE = "/var/run/plutosky-keeper.pid"
 STATION_HZ = 99900000
+# not a center that loading fm-v1 picks, so a radio set again after the restart shows
+CENTER_HZ = 95000000
 # the boot script waits longer before the next start when the service ran for less than a minute
 LONG_RUN_SECONDS = 62
 WAIT_AFTER_LONG_RUN = 1
 WAIT_AFTER_SHORT_RUN = 10
 START_SECONDS = 5
-RESTART_TIMEOUT = 40
+# a hung service is stopped once it has been silent for 30 s, counted from a check up to 5 s before it hung;
+# the checks that go unanswered are 10 s apart
+HANG_SECONDS = (25, 41)
+RESTART_TIMEOUT = 60
 STREAM_SECONDS = 3
 MIN_FRAMES = 25
 AUDIO_SECONDS = 4
 MIN_AUDIO_FRAMES = 20
 RECORD_RATES = (4000000, 30720000)
 MEMORY_MARGIN_MIB = 8
+RADIO_KEYS = ("center_frequency_hz", "sample_rate_sps", "rf_bandwidth_hz", "gain_mode")
 STREAM_ERRORS = ("overruns", "dma_errors", "framing_errors", "dropped_frames")
 
 
@@ -76,10 +84,10 @@ def free_memory():
     return {words[i].rstrip(":"): int(words[i + 1]) // 1024 for i in range(0, len(words), 3)}
 
 
-def kill_and_wait(base):
-    """SIGKILL the service and wait for the next one; returns (its status or None, seconds taken, seconds it had run)."""
+def end_and_wait(base, signal):
+    """Send the service a signal and wait for the next one; returns (its status or None, seconds taken, seconds it had run)."""
     ran = service.get_status(base)["service"]["uptime_s"]
-    board.remote(f"kill -9 $(cat {PID_FILE})")
+    board.remote(f"kill -{signal} $(cat {PID_FILE})")
     began = time.monotonic()
     while time.monotonic() < began + RESTART_TIMEOUT:
         try:
@@ -98,7 +106,7 @@ def stream_problems(base):
     time.sleep(STREAM_SECONDS)
     second = service.get_status(base)
     problems, made = [], []
-    for name, a, b in (("null-v1", first, second), ("spectrum", first["spectrum"], second["spectrum"])):
+    for name, a, b in ((first["module"]["profile"], first, second), ("spectrum", first["spectrum"], second["spectrum"])):
         frames = b["counters"]["output_frames"] - a["counters"]["output_frames"]
         errors = {key: b["counters"][key] for key in STREAM_ERRORS if b["counters"].get(key)}
         made.append(f"{name} {frames}")
@@ -109,26 +117,36 @@ def stream_problems(base):
     return problems, f"frames in {STREAM_SECONDS} s: {', '.join(made)}"
 
 
-def check_crash(record, base, name, memory):
-    """Kill the service and check the one that follows; returns whether there is one."""
+def check_crash(record, base, name, memory, signal="KILL"):
+    """Kill or freeze the service and check the one that follows; returns whether there is one."""
+    before = service.get_status(base)
     old = board.remote(f"cat {PID_FILE}").strip()
     marker = board.mark_kernel_log()
-    body, took, ran = kill_and_wait(base)
+    body, took, ran = end_and_wait(base, signal)
     if body is None:
         record(name, [f"no service answered within {RESTART_TIMEOUT} s"])
         return False
     problems = []
-    wait = WAIT_AFTER_SHORT_RUN if ran < LONG_RUN_SECONDS - 2 else WAIT_AFTER_LONG_RUN
-    if not wait <= took < wait + START_SECONDS:
-        problems.append(f"expected a wait of {wait} s and a start within {START_SECONDS} s")
+    short = ran < LONG_RUN_SECONDS - 2
+    wait = WAIT_AFTER_SHORT_RUN if short else WAIT_AFTER_LONG_RUN
+    earliest, latest = (wait + hang for hang in (HANG_SECONDS if signal == "STOP" else (0, 0)))
+    if not earliest <= took < latest + START_SECONDS:
+        problems.append(f"expected an answer after {earliest} to {latest + START_SECONDS} s")
     now = board.remote(f"cat {PID_FILE}; pidof plutosky-service").split()
     if len(now) != 2 or now[0] != now[1] or now[0] == old:
         problems.append(f"process {old} was killed, now the PID file and the running processes are {now}")
-    if body["dfx"]["state"] != "ACTIVE" or body["module"]["profile"] != "null-v1" or body["dfx"]["last_error"]:
-        problems.append(f"the default module is not running cleanly: {body['dfx']}")
+    expected = "null-v1" if short else before["module"]["profile"]
+    module = body["module"] or {}
+    if body["dfx"]["state"] != "ACTIVE" or module.get("profile") != expected or body["dfx"]["last_error"]:
+        problems.append(f"{expected} is not running cleanly: {module.get('profile')}, {body['dfx']}")
+    elif expected == before["module"]["profile"] and module["parameters"] != before["module"]["parameters"]:
+        problems.append(f"parameters {before['module']['parameters']} before, {module['parameters']} now")
+    radio = {key: (before["radio"][key], body["radio"][key]) for key in RADIO_KEYS}
+    if any(was != now for was, now in radio.values()):
+        problems.append(f"the radio's settings before and now: {radio}")
     if body.get("capture"):
         problems.append(f"a recording is left over: {body['capture']}")
-    record(name, problems, f"ran {ran} s, answers again after {took:.1f} s")
+    record(name, problems, f"ran {ran} s, answers again after {took:.1f} s with {module.get('profile')}")
 
     problems, detail = stream_problems(base)
     after = free_memory()
@@ -140,12 +158,18 @@ def check_crash(record, base, name, memory):
     return True
 
 
-def check_audio(record, base):
-    """Load fm-v1 and check that it plays without a gap; leaves it playing."""
+def load_fm(record, base):
+    """Load fm-v1 and move the radio's center; returns whether it runs."""
     body, problem = fm.switch(base, {"station_hz": STATION_HZ, "frame_samples": fm.FRAME_SAMPLES})
     if body is None:
         record("  fm-v1", [problem])
-        return
+        return False
+    service.put_radio(base, {"center_frequency_hz": CENTER_HZ})
+    return True
+
+
+def check_audio(record, base):
+    """Check that fm-v1, which is loaded, plays without a gap."""
     frames, problems = fm.collect_frames(base, seconds=AUDIO_SECONDS)
     runs = len(fm.runs_of_frames(frames))
     if runs != 1 or len(frames) < MIN_AUDIO_FRAMES:
@@ -177,22 +201,37 @@ def check_recording(record, base, rate, memory):
     return back
 
 
+def check_playing(record, base, name, memory, signal="KILL"):
+    """Kill or freeze the service while a client receives fm-v1, which is loaded; returns whether it came back."""
+    client = service.WebSocket(base)
+    try:
+        return check_crash(record, base, name, memory, signal)
+    finally:
+        client.close()
+
+
+def wait_long_run(base):
+    time.sleep(max(0, LONG_RUN_SECONDS - service.get_status(base)["service"]["uptime_s"]))
+
+
 def run_checks(record, base):
     memory = free_memory()
-    time.sleep(max(0, LONG_RUN_SECONDS - service.get_status(base)["service"]["uptime_s"]))
-    if not check_crash(record, base, "idle", memory):
+    if not load_fm(record, base):
+        return
+    wait_long_run(base)
+    if not check_playing(record, base, "fm-v1 playing", memory):
         return
     check_audio(record, base)
-    client = service.WebSocket(base)
-    back = check_crash(record, base, "fm-v1 playing", memory)
-    client.close()
-    if not back:
+    if not check_playing(record, base, "fm-v1, again at once", memory) or not check_crash(record, base, "idle", memory):
         return
-    check_audio(record, base)
     for rate in RECORD_RATES:
         if not check_recording(record, base, rate, memory):
             return
-    check_audio(record, base)
+    if not load_fm(record, base):
+        return
+    wait_long_run(base)
+    if check_playing(record, base, "fm-v1, frozen", memory, "STOP"):
+        check_audio(record, base)
 
 
 def main():
@@ -220,8 +259,7 @@ def main():
         finally:
             service.post_mode(base, {"profile": "null-v1"})
             service.wait_settled(base)
-            service.put_radio(base, {key: saved[key] for key in ("center_frequency_hz", "sample_rate_sps",
-                                                                 "rf_bandwidth_hz", "gain_mode")})
+            service.put_radio(base, {key: saved[key] for key in RADIO_KEYS})
     except (board.BoardUnreachable, OSError) as error:
         print(f"crash-test: board {board.HOST} not reachable: {error}", file=sys.stderr)
         return 2

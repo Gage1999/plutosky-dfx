@@ -53,6 +53,8 @@ FAKE_LOAD_MS_VARIABLE = "PLUTOSKY_FAKE_LOAD_MS"
 FAKE_STATIC_VARIABLE = "PLUTOSKY_FAKE_STATIC_COMMIT"
 # long enough that requests sent right after a mode request land inside the switch
 FAKE_LOAD_MS = 400
+# seconds into a switch that hangs for 24 s: the service calls it stuck after 20 s
+STUCK_SWITCH_LOOKS = (1, 18, 22)
 SWITCH_STAGES = ["STOP_INGRESS", "DRAIN", "QUIESCED", "LOAD_RM", "APPLY_OVERLAY", "PROBE_AND_SELF_TEST", "CONFIGURE"]
 SWITCH_TIMEOUT = 15
 # the service's limit for a request queued behind a switch
@@ -2414,6 +2416,63 @@ def spawned(binary, manifest, extra_arguments=(), environment=None):
         process.exit_status = process.wait(timeout=10)
 
 
+def check_stuck_switch(checker, base):
+    wait_settled(base)
+    status, _ = post_mode(base, {"profile": "null-v1"})
+    began = time.monotonic()
+    answers = {}
+    for moment in STUCK_SWITCH_LOOKS:
+        time.sleep(max(0, began + moment - time.monotonic()))
+        answers[moment] = request(base, "GET", "/api/v1/status")[0]
+    after = wait_settled(base)
+    checker.check("a switch that does not end answers status with 500 after 20 s, and with 200 again once it has ended",
+                  status == 202 and list(answers.values()) == [200, 200, 500]
+                  and after.get("dfx", {}).get("state") == "ACTIVE", f"answers by second {answers}, dfx {after.get('dfx')}")
+
+
+def run_resume_checks(checker, binary, manifest):
+    """Kill the service and start it again on the module it saved; returns the exit statuses of the clean stops."""
+    fm = {"profile": "fm-v1", "parameters": {"station_hz": 95100000, "deemphasis": "50us"}}
+    stops = []
+    with tempfile.TemporaryDirectory() as folder:
+        saved = os.path.join(folder, "resume.json")
+        arguments = ("--resume-file", saved)
+
+        def module_after_start(name):
+            """Start on the file as it is; returns (module, dfx) once the first switch has ended."""
+            with spawned(binary, manifest, arguments, {FAKE_FAULTS_VARIABLE: ""}) as (base, process):
+                body = wait_settled(base) if checker.check(f"the service starts {name}", base is not None) else {}
+            stops.append(process.exit_status)
+            return body.get("module") or {}, body.get("dfx") or {}
+
+        with spawned(binary, manifest, arguments, {FAKE_FAULTS_VARIABLE: ""}) as (base, process):
+            if not checker.check("the service starts with a resume file named but missing", base is not None):
+                return stops
+            body = wait_settled(base)
+            checker.check("with nothing saved the default profile is loaded", body.get("module", {}).get("profile") == "null-v1",
+                          f"module {body.get('module')}")
+            post_mode(base, fm)
+            wait_settled(base)
+            status, tuned = put_json(base, "/api/v1/mode/parameters", {"parameters": {"station_hz": 101100000}})
+            process.kill()
+        module, dfx = module_after_start("after it was killed while fm-v1 ran")
+        parameters = module.get("parameters", {})
+        checker.check("a service that was killed loads the same module, with a parameter changed while it ran (OPS-07)",
+                      status == 200 and module.get("profile") == "fm-v1" and parameters == tuned.get("parameters")
+                      and parameters.get("station_hz") == 101100000 and parameters.get("deemphasis") == "50us"
+                      and dfx.get("state") == "ACTIVE" and dfx.get("last_error") is None,
+                      f"module {module}, dfx {dfx}")
+        for name, content in (("with half a resume file", '{"profile":"fm-v1","param'), ("with an empty resume file", ""),
+                              ("with a resume file naming an unknown profile", '{"profile":"other-v1"}'),
+                              ("with a resume file missing a required parameter", '{"profile":"fm-v1","parameters":{}}')):
+            with open(saved, "w") as text:
+                text.write(content)
+            module, dfx = module_after_start(name)
+            checker.check(f"{name} it loads the default profile", module.get("profile") == "null-v1"
+                          and dfx.get("state") == "ACTIVE" and dfx.get("last_error") is None, f"module {module}, dfx {dfx}")
+    return stops
+
+
 def run_fault_checks(binary, manifest):
     """Start the service once per injected fault; returns the number of failed checks."""
     checker = Checker()
@@ -2436,6 +2495,7 @@ def run_fault_checks(binary, manifest):
         ("quiesce:1", lambda base: check_quiesce_timeout(checker, base)),
         ("load:1", lambda base: check_default_fails(checker, base)),
         ("slow_load:2", lambda base: check_queue_limit(checker, base)),
+        ("hang_load:2", lambda base: check_stuck_switch(checker, base)),
         ("spectrum_test:1", lambda base: check_spectrum_fails(checker, base)),
         ("capture_alloc:1", lambda base: check_capture_alloc_fails(checker, base)),
         # the gap comes before the third block and the slow memory in the middle of the second
@@ -2443,7 +2503,7 @@ def run_fault_checks(binary, manifest):
         ("capture_memory:2", lambda base: check_capture_gap(checker, base, "memory_slow",
                                                             FAKE_CAPTURE_BLOCK_SAMPLES + FAKE_CAPTURE_BLOCK_SAMPLES // 2)),
     ]
-    stops = []
+    stops = run_resume_checks(checker, binary, manifest)
     for faults, scenario in scenarios:
         with spawned(binary, manifest, environment={FAKE_FAULTS_VARIABLE: faults}) as (base, process):
             if checker.check(f"the service starts with fault {faults}", base is not None):

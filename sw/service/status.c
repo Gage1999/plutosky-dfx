@@ -95,6 +95,11 @@ static void collect_snapshot(void *argument)
  */
 static void take_snapshot(struct snapshot *snapshot, const struct mode_view *mode)
 {
+	if (mode->stuck) {
+		// repeating the last state would hide that nothing works any more
+		snapshot->result = -ETIMEDOUT;
+		return;
+	}
 	if (mode->switching) {
 		pthread_mutex_lock(&cache_lock);
 		*snapshot = cached;

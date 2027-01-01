@@ -48,7 +48,7 @@
 // set to a bandwidth in Hz to make the fake driver refuse that one value, for the restore path
 #define REJECT_BANDWIDTH_VARIABLE "PLUTOSKY_FAKE_REJECT_RF_BANDWIDTH_HZ"
 // a comma-separated list of <fault>:<n>: the nth call of that kind since the service started fails
-// faults: remove, load, stuck_load, slow_load, identity, self_test, quiesce, start, spectrum_test,
+// faults: remove, load, stuck_load, slow_load, hang_load, identity, self_test, quiesce, start, spectrum_test,
 // capture_alloc (a ring the pool cannot supply), and per capture block the DMA starts: capture_gap
 // (no block for a while before it) and capture_memory (memory too slow in its middle)
 #define FAULTS_VARIABLE "PLUTOSKY_FAKE_FAULTS"
@@ -60,6 +60,8 @@
 #define STATIC_COMMIT_VARIABLE "PLUTOSKY_FAKE_STATIC_COMMIT"
 #define LOAD_MS_DEFAULT 60
 #define SLOW_LOAD_MS 6500
+// past the time after which the service calls a switch stuck, but not for good, so a test can stop it cleanly
+#define HANG_LOAD_MS 24000
 #define FAULT_MAX 8
 #define WRONG_BUILD_ID 0xBAD0BAD0u
 
@@ -908,7 +910,7 @@ int hw_module_load(const char *partial_path, const char *overlay_path)
 		return -ENOENT;
 	fake.module = NULL;
 	fake.released = false;
-	sleep_ms(fault("slow_load") ? SLOW_LOAD_MS : fake.load_ms);
+	sleep_ms(fault("hang_load") ? HANG_LOAD_MS : fault("slow_load") ? SLOW_LOAD_MS : fake.load_ms);
 	if (fault("stuck_load")) {
 		fake.stuck = true;
 		return -ENOTRECOVERABLE;

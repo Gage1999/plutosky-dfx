@@ -184,6 +184,24 @@ After every restart:
 `fm-v1`, loaded again after the idle, playing and last recording cases, sends
 4 s of audio frames without a gap.
 
+2027-01-01, a service that loads its module again after a crash and a boot
+script that ends a hung one, both run from the board's memory on release
+`12d1aa3` (`make crash-test`):
+
+| Ended while | Had run for | Answers again after | Loaded then |
+|---|---|---|---|
+| `fm-v1` playing | 63 s | 1.3 s | `fm-v1` |
+| `fm-v1` playing, again at once | 9 s | 10.2 s | `null-v1` |
+| idle | 4 s | 10.2 s | `null-v1` |
+| recording at 4 MSPS | 8 s | 10.3 s | `null-v1` |
+| recording at 30.72 MSPS | 8 s | 10.4 s | `null-v1` |
+| `fm-v1` playing, frozen with `SIGSTOP` | 62 s | 28.9 s | `fm-v1` |
+
+- `fm-v1` comes back at its station with the radio's settings unchanged, and
+  sends 4 s of audio frames without a gap
+- In headless Chromium the sound went on by itself 3.0 to 3.6 s after the
+  kill, with no underrun counted; one run
+
 With no card, and with the manifest cut in half, the service runs in
 `DEGRADED` and names the reason; the page loads and the spectrum runs.  Both
 were made in the board's memory, with the card left as it was.

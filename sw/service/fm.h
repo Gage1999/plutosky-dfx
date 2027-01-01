@@ -32,6 +32,9 @@ enum {
 /* Set the radio a load of fm-v1 starts from; false with error filled in */
 bool fm_set_radio_for_load(struct api_error *error);
 
+/* Whether the module can run these parameters with the radio as it is now */
+bool fm_radio_ready(const int64_t *parameters);
+
 /* The module's start registers from the profile's values and the radio; false with error filled in */
 bool fm_setup(const int64_t *values, const struct hw_radio *radio, struct hw_stream_setup *setup,
 	      struct api_error *error);

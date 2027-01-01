@@ -30,6 +30,8 @@ struct mode_error {
 struct mode_view {
 	/* degraded: the last switch failed and no module could be restored */
 	bool switching, degraded;
+	/* the switch has run for longer than any switch takes, so it will not end */
+	bool stuck;
 	/* stage name while switching, otherwise NULL */
 	const char *stage;
 	unsigned transition_id;
@@ -56,9 +58,10 @@ bool mode_static_matches(void);
 cJSON *mode_request(const cJSON *request, struct api_error *error);
 
 /*
- * Start a switch to the profile the service begins with, without waiting for it
- * If that profile cannot be loaded the rollback profile is loaded and started in its place
+ * Start the service's first switch without waiting for it: to the module and parameters a crashed service saved, with the
+ * radio as it is when the module can run with it, or to the default profile when nothing that can be loaded was saved
+ * If that fails the rollback profile is loaded and started in its place
  */
-void mode_load_default(const char *profile);
+void mode_load_first(const char *default_profile);
 
 #endif

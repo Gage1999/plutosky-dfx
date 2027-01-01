@@ -10,15 +10,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "capture.h"
 #include "fm.h"
 #include "hw.h"
 #include "hwthread.h"
 #include "profiles.h"
+#include "resume.h"
 #include "sha256.h"
 #include "stream.h"
 #include "ws.h"
+
+// above the longest switch: one failed load and two failed restores, each waiting for the kernel's own limit
+#define STUCK_SECONDS 20
 
 struct failure {
 	const char *stage;
@@ -34,6 +39,8 @@ static struct {
 	const struct profile_info *info;
 	int64_t parameters[PROFILE_PARAMETER_MAX];
 	char profile[32];
+	// put back after a crash: the radio still has the settings it ran with
+	bool resumed;
 	bool refused;
 	struct failure refusal;
 } pending;
@@ -42,6 +49,7 @@ static const struct manifest *manifest;
 static struct hw_static_id booted_static;
 static pthread_mutex_t view_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct mode_view view;
+static struct timespec switch_started;
 
 static void read_static_id(void *unused)
 {
@@ -58,8 +66,12 @@ void mode_init(const struct manifest *service_manifest)
 
 void mode_get_view(struct mode_view *copy)
 {
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
 	pthread_mutex_lock(&view_lock);
 	*copy = view;
+	copy->stuck = view.switching && now.tv_sec - switch_started.tv_sec > STUCK_SECONDS;
 	pthread_mutex_unlock(&view_lock);
 }
 
@@ -282,6 +294,18 @@ static void note_failed_restore(struct mode_error *error, const char *name, cons
 		snprintf(error->message + used, sizeof(error->message) - used, "; %s: %s", note, reason);
 }
 
+/* Keep what now runs, for the service that follows a crash */
+static void save_running_module(void)
+{
+	struct restore_point running;
+
+	capture_restore_point(&running);
+	if (running.module)
+		resume_save(running.module->name, running.info, running.parameters);
+	else
+		resume_clear();
+}
+
 /*
  * Record the failure, then bring back a working stream: the module that ran before the switch with
  * its parameters, or failing that the rollback profile with its defaults
@@ -323,6 +347,7 @@ static void roll_back(const struct failure *failure, const struct restore_point 
 	else
 		// nothing proven is in the partition, so it stays in reset and no module is reported
 		hw_module_remove();
+	save_running_module();
 
 	pthread_mutex_lock(&view_lock);
 	error.transition_id = view.transition_id;
@@ -372,15 +397,16 @@ static void run_transition(void *unused)
 	}
 	if (replace_module(pending.target, true, &failure)) {
 		bool fm = pending.info->module_id == FM_MODULE_ID;
+		bool set_radio = fm && !(pending.resumed && fm_radio_ready(pending.parameters));
 		cJSON *park = NULL;
 
 		enter_stage("CONFIGURE");
 		stream_set_parameters(pending.info, pending.parameters);
-		if (fm && !fm_set_radio_for_load(&error))
+		if (set_radio && !fm_set_radio_for_load(&error))
 			fail(&failure, "CONFIGURE", "configure_failed", 0, error.message);
 		else if (!stream_start(&error))
 			fail(&failure, "CONFIGURE", "configure_failed", 0, error.message);
-		else if (fm) {
+		else if (set_radio) {
 			enter_stage("PARK");
 			if (!fm_park(&park, &error))
 				fail(&failure, "PARK", "park_failed", 0, error.message);
@@ -392,6 +418,7 @@ static void run_transition(void *unused)
 		return;
 	}
 
+	save_running_module();
 	pthread_mutex_lock(&view_lock);
 	view.switching = false;
 	view.degraded = false;
@@ -413,21 +440,19 @@ static unsigned claim(void)
 		view.switching = true;
 		view.stage = "STOP_INGRESS";
 		id = ++view.transition_id;
+		clock_gettime(CLOCK_MONOTONIC, &switch_started);
 	}
 	pthread_mutex_unlock(&view_lock);
 	return id;
 }
 
-cJSON *mode_request(const cJSON *request, struct api_error *error)
+/* Check a mode request against the profiles; returns its module with parameters filled in, or NULL with error filled in */
+static const struct manifest_module *check_request(const cJSON *request, int64_t *parameters, struct api_error *error)
 {
 	const cJSON *item, *profile = NULL, *values = NULL;
 	const struct manifest_module *module;
 	const struct profile_info *info;
-	int64_t parameters[PROFILE_PARAMETER_MAX] = {0};
 	unsigned given = 0;
-	char reason[200];
-	unsigned id;
-	cJSON *reply;
 
 	cJSON_ArrayForEach(item, request) {
 		if (strcmp(item->string, "profile") == 0) {
@@ -464,11 +489,46 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 				return NULL;
 			}
 		}
-		// loading fm-v1 sets the radio, which a recording holds
-		if (info->module_id == FM_MODULE_ID && capture_holds_radio()) {
-			api_error_set(error, 409, "wrong_state", NULL, "%s sets the radio, which a recording holds", module->name);
-			return NULL;
-		}
+	}
+	return module;
+}
+
+/* Describe the switch the claimed slot will run */
+static void set_pending(const struct manifest_module *module, const int64_t *parameters)
+{
+	memset(&pending, 0, sizeof(pending));
+	pending.target = module;
+	pending.info = profile_info_find(module->module_id);
+	memcpy(pending.parameters, parameters, sizeof(pending.parameters));
+	snprintf(pending.profile, sizeof(pending.profile), "%s", module->name);
+}
+
+/* Hand the claimed switch to the hardware thread; on failure the slot is free again */
+static bool post_transition(void)
+{
+	if (hwthread_post(run_transition, NULL) == 0)
+		return true;
+	pthread_mutex_lock(&view_lock);
+	view.switching = false;
+	view.stage = NULL;
+	pthread_mutex_unlock(&view_lock);
+	return false;
+}
+
+cJSON *mode_request(const cJSON *request, struct api_error *error)
+{
+	int64_t parameters[PROFILE_PARAMETER_MAX] = {0};
+	const struct manifest_module *module = check_request(request, parameters, error);
+	char reason[200];
+	unsigned id;
+	cJSON *reply;
+
+	if (!module)
+		return NULL;
+	// loading fm-v1 sets the radio, which a recording holds
+	if (module->module_id == FM_MODULE_ID && capture_holds_radio()) {
+		api_error_set(error, 409, "wrong_state", NULL, "%s sets the radio, which a recording holds", module->name);
+		return NULL;
 	}
 	// answered before the file hashes are computed, so a second request is refused at once
 	if (mode_switching()) {
@@ -483,16 +543,8 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 		api_error_set(error, 409, "busy", NULL, "a module switch is already running");
 		return NULL;
 	}
-	pending.target = module;
-	pending.info = info;
-	memcpy(pending.parameters, parameters, sizeof(parameters));
-	snprintf(pending.profile, sizeof(pending.profile), "%s", module->name);
-	pending.refused = false;
-	if (hwthread_post(run_transition, NULL) != 0) {
-		pthread_mutex_lock(&view_lock);
-		view.switching = false;
-		view.stage = NULL;
-		pthread_mutex_unlock(&view_lock);
+	set_pending(module, parameters);
+	if (!post_transition()) {
 		api_error_set(error, 500, "internal", NULL, "out of memory");
 		return NULL;
 	}
@@ -502,32 +554,58 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 	return reply;
 }
 
-void mode_load_default(const char *profile)
+/* Make the module a crashed service saved the pending one; false when none is saved or it cannot be loaded */
+static bool resume_saved(void)
 {
-	const struct manifest_module *module = manifest_find_by_name(manifest, profile);
+	int64_t parameters[PROFILE_PARAMETER_MAX] = {0};
+	const struct manifest_module *module;
+	struct api_error error = {0};
+	cJSON *saved = resume_read();
 	char reason[200];
 
-	if (claim() == 0)
-		return;
+	if (!saved)
+		return false;
+	module = check_request(saved, parameters, &error);
+	cJSON_Delete(saved);
+	if (!module || !loadable(module, reason, sizeof(reason))) {
+		fprintf(stderr, "mode: the saved module is not loaded again: %s\n", module ? reason : error.message);
+		return false;
+	}
+	set_pending(module, parameters);
+	pending.resumed = true;
+	return true;
+}
+
+/* Make the default profile the pending one, or a refusal that says why it cannot be loaded */
+static void choose_default(const char *profile)
+{
+	const struct manifest_module *module = manifest_find_by_name(manifest, profile);
+	const struct profile_info *info = module ? profile_info_find(module->module_id) : NULL;
+	int64_t parameters[PROFILE_PARAMETER_MAX] = {0};
+	char reason[200];
+
 	snprintf(reason, sizeof(reason), "%s", manifest->problem[0] ? manifest->problem : "it is not in the manifest");
+	if (module && loadable(module, reason, sizeof(reason))) {
+		profile_defaults(info, parameters);
+		set_pending(module, parameters);
+		return;
+	}
 	memset(&pending, 0, sizeof(pending));
 	snprintf(pending.profile, sizeof(pending.profile), "%.31s", profile);
-	if (module && loadable(module, reason, sizeof(reason))) {
-		pending.target = module;
-		pending.info = profile_info_find(module->module_id);
-		profile_defaults(pending.info, pending.parameters);
-	} else {
-		pending.refused = true;
-		pending.refusal.stage = "LOAD_RM";
-		pending.refusal.code = "not_loadable";
-		snprintf(pending.refusal.message, sizeof(pending.refusal.message), "default profile %.40s cannot be loaded: %.110s",
-			 profile, reason);
-	}
-	if (hwthread_post(run_transition, NULL) != 0) {
-		fprintf(stderr, "mode: cannot start the default profile load\n");
-		pthread_mutex_lock(&view_lock);
-		view.switching = false;
-		view.stage = NULL;
-		pthread_mutex_unlock(&view_lock);
-	}
+	pending.refused = true;
+	pending.refusal.stage = "LOAD_RM";
+	pending.refusal.code = "not_loadable";
+	snprintf(pending.refusal.message, sizeof(pending.refusal.message), "default profile %.40s cannot be loaded: %.110s",
+		 profile, reason);
+}
+
+void mode_load_first(const char *default_profile)
+{
+	// claimed before the file hashes are computed, or a client would see a service that loads nothing
+	if (claim() == 0)
+		return;
+	if (!resume_saved())
+		choose_default(default_profile);
+	if (!post_transition())
+		fprintf(stderr, "mode: cannot start the first module load\n");
 }

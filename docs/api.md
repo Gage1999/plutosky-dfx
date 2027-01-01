@@ -246,6 +246,9 @@ status reply then repeats the radio settings and counters last read, with
 `module` as `null`.  That holds for `spectrum.counters` too; the spectrum's
 state and epoch are always current.
 
+A switch that has run for over 20 s will not end.  The status is then
+answered with 500 `hardware_error`.
+
 ## GET /api/v1/profiles
 
 Lists the modules the service may load and the parameters each accepts.
@@ -516,8 +519,10 @@ Rules for `DEGRADED`:
   since no module is loaded (DFX-10)
 - Any successful mode request leaves `DEGRADED`
 
-At start the service runs one such switch to its default profile.  If that
-profile cannot be loaded, the outcome is the same as a failed switch with no
+At start the service runs one such switch to its default profile, or after a
+crash to the module that ran before
+([`device-service.md`](device-service.md#start-at-boot)).  If that profile
+cannot be loaded, the outcome is the same as a failed switch with no
 module before it: `null-v1` is loaded and streaming, and the reason is in
 `dfx.last_error`.
 

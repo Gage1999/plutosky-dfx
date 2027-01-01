@@ -47,11 +47,11 @@ const MAIN_FAULTS = {
 };
 
 /* Starts the service and waits until its first load has ended; returns the process and its base URL */
-async function spawnService(faults, port = Number(options.port), manifest = options['dfx-manifest']) {
+async function spawnService(faults, port = Number(options.port), manifest = options['dfx-manifest'], extra = []) {
   const base = `http://127.0.0.1:${port}`;
   const child = spawn(
     options.spawn,
-    ['--dfx-manifest', manifest, '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${port}`],
+    ['--dfx-manifest', manifest, '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${port}`, ...extra],
     { stdio: 'ignore', env: { ...process.env, ...faults } },
   );
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -1047,6 +1047,60 @@ async function runDegraded() {
   }
 }
 
+/* The page while its service is killed and started again: with the module saved for the restart, then without */
+async function runRestart() {
+  const port = Number(options.port) + 3;
+  const folder = await mkdtemp(join(tmpdir(), 'ui-test-'));
+  const start = (extra) => spawnService({}, port, undefined, extra);
+  const resume = ['--resume-file', join(folder, 'resume.json')];
+  const kill = async (child) => {
+    const ended = new Promise((resolve) => child.once('exit', resolve));
+    child.kill('SIGKILL');
+    await ended;
+  };
+  const browser = await chromium.launch();
+  let { child, base } = await start(resume);
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    page.setDefaultTimeout(8000);
+    const play = page.locator('#fm-play');
+    const queue = () => page.locator('#fm-queue').textContent();
+    const live = page.locator('header .badge[data-link="live"]');
+    await page.goto(`${base}/`);
+    await live.waitFor();
+    await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'fm-v1', parameters: { station_hz: 95100000 } }) });
+    await play.click();
+    await sleep(1500);
+    check('audio plays before the service is killed', (await queue()).includes('ms, target'), await queue());
+    await kill(child);
+    await page.locator('header .badge:not([data-link="live"])').waitFor();
+    ({ child } = await start(resume));
+    await live.waitFor();
+    await play.filter({ hasText: 'Stop' }).waitFor();
+    await sleep(1500);
+    const queued = Number(/^(\d+) ms/.exec(await queue())?.[1]);
+    const station = await page.locator('#fm-station').inputValue();
+    check('after a service crash FM plays on at its station without a click (OPS-07)', queued >= 40 && queued <= 200 && station === '95.1',
+      `${await queue()}; ${station}`);
+    await kill(child);
+    await page.locator('header .badge:not([data-link="live"])').waitFor();
+    ({ child } = await start([]));
+    await live.waitFor();
+    await page.locator('header .badge', { hasText: 'Connected' }).waitFor();
+    await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'fm-v1', parameters: { station_hz: 95100000 } }) });
+    await play.waitFor();
+    check('when the service comes back without FM the sound is off until Play is pressed', (await play.innerText()) === 'Play', await play.innerText());
+    return true;
+  } catch (error) {
+    console.error(`ui-test: the restart checks stopped early: ${error.message.split('\n')[0]}`);
+    return false;
+  } finally {
+    await browser.close();
+    child.kill();
+    await rm(folder, { recursive: true });
+  }
+}
+
 let service = null;
 let base = options.url?.replace(/\/$/, '');
 if (!base) {
@@ -1062,6 +1116,7 @@ try {
   completed = await run(base);
   // only the mock can be brought into DEGRADED from here; after the main run, whose audio checks need the machine quiet
   if (service) completed = (await runDegraded()) && completed;
+  if (service) completed = (await runRestart()) && completed;
 } catch (error) {
   console.error(`ui-test: stopped early: ${error.message.split('\n')[0]}`);
 } finally {

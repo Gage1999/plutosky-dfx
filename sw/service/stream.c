@@ -16,6 +16,7 @@
 #include "hwthread.h"
 #include "mode.h"
 #include "profiles.h"
+#include "resume.h"
 #include "ws.h"
 
 #define FRAME_MAGIC 0x594B5350u
@@ -107,15 +108,6 @@ static void load_parameters(const struct profile_info *info)
 	stream.parameters_module = info->module_id;
 }
 
-static cJSON *parameters_json(const struct profile_info *info, const int64_t *values)
-{
-	cJSON *object = cJSON_CreateObject();
-
-	for (int i = 0; i < info->parameter_count; i++)
-		cJSON_AddItemToObject(object, info->parameters[i].name, profile_value_json(&info->parameters[i], values[i]));
-	return object;
-}
-
 /* Find the loaded module's profile; returns NULL with the error filled in when there is none to work with */
 static const struct profile_info *loaded_profile(const struct manifest_module **entry, struct api_error *error)
 {
@@ -198,7 +190,7 @@ bool stream_start(struct api_error *error)
 								: info->input_samples_per_frame);
 	cJSON_AddNumberToObject(event, "sample_rate_sps", (double)radio.sample_rate_sps);
 	cJSON_AddNumberToObject(event, "center_frequency_hz", (double)radio.center_frequency_hz);
-	cJSON_AddItemToObject(event, "parameters", parameters_json(info, stream.parameters));
+	cJSON_AddItemToObject(event, "parameters", profile_parameters_json(info, stream.parameters));
 	ws_begin_epoch(event);
 	return true;
 }
@@ -500,8 +492,9 @@ static void parameters_job(void *argument)
 		if (was_running && !stream_start(job->error))
 			return;
 	}
+	resume_save(entry->name, info, stream.parameters);
 	job->reply = cJSON_CreateObject();
-	cJSON_AddItemToObject(job->reply, "parameters", parameters_json(info, stream.parameters));
+	cJSON_AddItemToObject(job->reply, "parameters", profile_parameters_json(info, stream.parameters));
 }
 
 cJSON *stream_parameters_update(const cJSON *request, struct api_error *error)

@@ -64,6 +64,9 @@ void profile_defaults(const struct profile_info *info, int64_t *values);
 /* A kept value as the API shows it: a number, a string, a boolean, or "off" */
 cJSON *profile_value_json(const struct profile_parameter *parameter, int64_t value);
 
+/* Every kept value of a profile under its parameter's name, as the API shows them */
+cJSON *profile_parameters_json(const struct profile_info *info, const int64_t *values);
+
 /* The schema entry of one parameter, as GET /api/v1/profiles lists it */
 cJSON *profile_schema_json(const struct profile_parameter *parameter);
 

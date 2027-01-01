@@ -257,6 +257,15 @@ bool fm_setup(const int64_t *values, const struct hw_radio *radio, struct hw_str
 	return true;
 }
 
+bool fm_radio_ready(const int64_t *parameters)
+{
+	struct hw_stream_setup unused_setup;
+	struct api_error unused_error;
+	struct hw_radio radio;
+
+	return hw_read_radio(&radio) == 0 && fm_setup(parameters, &radio, &unused_setup, &unused_error);
+}
+
 unsigned fm_input_samples_per_frame(const int64_t *values, const struct hw_radio *radio)
 {
 	return AUDIO_PER_DECIMATION * decimation_of(radio->sample_rate_sps) * (unsigned)values[FM_FRAME_SAMPLES];
