@@ -166,7 +166,7 @@ Scenario S2.
 | RAD-03 | Settings outside 325 MHz to 3.8 GHz, or above 20 MHz RF bandwidth, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board |
 | RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | met 2026-11-15: contract test on the board: the reply and the next status reply show the read-back |
 | RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | met 2026-11-15: the API has no transmit setting and refuses one; the service powers down the TX oscillator and sets full attenuation at start; status reports no transmit capability (contract test, board) |
-| RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open |
+| RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open: the device tree starts the receiver with automatic gain on the whole FM band, 98 MHz with 22 MHz of bandwidth at 30.72 MSPS ([`boot-chain.md`](boot-chain.md#device-tree)).  Not yet read back after a boot.  Later decoders may change the choice |
 | RAD-07 | Sample rates from 2.083 to 30.72 MSPS shall be supported; rates above 30.72 MSPS, up to 61.44 MSPS, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board: the lowest rate accepted, a rate above 30.72 MSPS flagged |
 
 ## Device service and API (SVC)

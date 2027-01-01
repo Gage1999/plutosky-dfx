@@ -292,9 +292,9 @@
 				adi,tx-rf-port-input-select-lock-enable;
 				adi,tx-attenuation-mdB = <0x15e96>;
 				adi,tx-lo-powerdown-managed-enable;
-				adi,rf-rx-bandwidth-hz = <0x112a880>;
+				adi,rf-rx-bandwidth-hz = <0x14fb180>;
 				adi,rf-tx-bandwidth-hz = <0x112a880>;
-				adi,rx-synthesizer-frequency-hz = <0x00 0x8f0d1800>;
+				adi,rx-synthesizer-frequency-hz = <0x00 0x5d75c80>;
 				adi,tx-synthesizer-frequency-hz = <0x00 0x8f0d1800>;
 				adi,rx-path-clock-frequencies = <0x3a980000 0xea60000 0x7530000 0x3a98000 0x1d4c000 0x1d4c000>;
 				adi,tx-path-clock-frequencies = <0x3a980000 0x7530000 0x7530000 0x3a98000 0x1d4c000 0x1d4c000>;

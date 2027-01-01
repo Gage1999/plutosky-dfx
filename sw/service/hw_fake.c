@@ -618,9 +618,9 @@ int hw_open(const struct hw_options *options)
 	fake.static_id.clean = manifest.static_clean;
 	fake.static_id.commit_time = manifest.static_commit_time;
 
-	fake.radio.center_frequency_hz = 2400000000LL;
+	fake.radio.center_frequency_hz = 98000000LL;
 	fake.radio.sample_rate_sps = 30720000;
-	fake.radio.rf_bandwidth_hz = 18000000;
+	fake.radio.rf_bandwidth_hz = 22000000;
 	snprintf(fake.radio.gain_mode, sizeof(fake.radio.gain_mode), "slow_attack");
 	fake.radio.gain_db = 71;
 	snprintf(fake.radio.rf_port, sizeof(fake.radio.rf_port), "A_BALANCED");
