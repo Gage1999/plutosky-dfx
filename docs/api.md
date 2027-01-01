@@ -501,7 +501,8 @@ passes its checks and starts its stream:
 - A restored module streams under a new epoch, whether or not the stream was
   running before the switch.  The state is `ACTIVE`, and
   `dfx.last_error.restored` names the module
-- Each restore that fails is added to the message in `dfx.last_error`
+- A restore that fails is added to the message in `dfx.last_error`, once per
+  module
 - `switch_failures` goes up by one for every `rolled_back` outcome
 
 Rules for `DEGRADED`:

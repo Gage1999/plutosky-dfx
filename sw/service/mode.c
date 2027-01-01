@@ -267,6 +267,21 @@ static bool restore(const struct restore_point *point, char *message, size_t siz
 	return true;
 }
 
+/* Add a failed restore to the message: once per module, and without repeating a reason already given */
+static void note_failed_restore(struct mode_error *error, const char *name, const char *reason)
+{
+	size_t used = strlen(error->message);
+	char note[64];
+
+	snprintf(note, sizeof(note), "restoring %s failed", name);
+	if (strstr(error->message, note))
+		return;
+	if (strstr(error->message, reason))
+		snprintf(error->message + used, sizeof(error->message) - used, "; %s too", note);
+	else
+		snprintf(error->message + used, sizeof(error->message) - used, "; %s: %s", note, reason);
+}
+
 /*
  * Record the failure, then bring back a working stream: the module that ran before the switch with
  * its parameters, or failing that the rollback profile with its defaults
@@ -299,10 +314,7 @@ static void roll_back(const struct failure *failure, const struct restore_point 
 		if (restore(candidates[i], reason, sizeof(reason))) {
 			restored = candidates[i]->module;
 		} else {
-			size_t used = strlen(error.message);
-
-			snprintf(error.message + used, sizeof(error.message) - used, "; restoring %s failed: %.60s",
-				 candidates[i]->module->name, reason);
+			note_failed_restore(&error, candidates[i]->module->name, reason);
 			fprintf(stderr, "mode: restoring %s failed: %s\n", candidates[i]->module->name, reason);
 		}
 	}

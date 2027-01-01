@@ -176,6 +176,25 @@ h3 {
   font-weight: 600;
 }
 
+.banner p {
+  margin: 0;
+}
+
+.banner details {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.banner summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.banner .detail {
+  overflow-wrap: anywhere;
+}
+
 .banner.error {
   background: var(--error-soft);
   color: var(--error);

@@ -2274,7 +2274,11 @@ def check_fallback(checker, base):
 
 
 def check_nothing_restored(checker, base):
-    failed_switch(checker, base, "three failed loads", "APPLY_OVERLAY", "load_failed", None, None)
+    after = failed_switch(checker, base, "three failed loads", "APPLY_OVERLAY", "load_failed", None, None)
+    message = (after.get("dfx", {}).get("last_error") or {}).get("message", "")
+    checker.check("three failed loads: the message is whole and gives the shared reason once",
+                  message == "the partial bitstream could not be loaded: Input/output error; restoring null-v1 failed too",
+                  message)
     status, _ = post_mode(base, {"profile": "null-v1"})
     recovered = wait_settled(base)
     checker.check("three failed loads: a later mode request leaves DEGRADED",

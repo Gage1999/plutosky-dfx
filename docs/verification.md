@@ -291,7 +291,7 @@ Fault runs, build host only:
 | self-test fails | the same, `self_test_failed` |
 | the module refuses its configuration | the same, at `CONFIGURE` |
 | the load and the restore of the prior module both fail | `null-v1` is started with its defaults, `ACTIVE`; the message names both failures |
-| the load and both restores fail | `DEGRADED` with no module; a later mode request leaves `DEGRADED` |
+| the load and both restores fail | `DEGRADED` with no module; the message is whole and gives a shared reason once; a later mode request leaves `DEGRADED` |
 | a load the kernel cannot undo | `DEGRADED` with no module and no restore tried; a further request fails at `LOAD_RM` and says the board must be reset |
 | the module does not go idle | the switch completes, `recoverable_errors` goes up by one |
 | the default profile's load fails at start | `null-v1` started by the rollback, `ACTIVE`, the error reported |
@@ -336,7 +336,9 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | Start stream gives `ACTIVE`; frames arrive and every test pattern is right | SVC-04 |
 | a typed module parameter is applied, the epoch goes up, the frame rate follows | |
 | an out-of-range parameter shows the service's error and changes nothing | SVC-06 |
-| mock only: a failed switch shows a message with the stage, the reason and the restored module; the stream runs again; the message goes after the next successful switch | UI-06 |
+| mock only: a failed switch shows one line with what is running now, and the stage and the reason in its details; the stream runs again; the message goes after the next successful switch | UI-06 |
+| mock only, on services of their own: with no module restored the page says so and what to do in one line, gives the stage, the whole reason and the log reference in its details, and shows the line again after a reload; a decoder chosen on the page loads and the message goes | UI-06 |
+| mock only: with an unusable manifest the page says to restart or write the card again, the decoder card shows no list, and the spectrum gains rows | UI-06, OPS-07 |
 | the spectrum card shows the static spectrum with no spectrum module loaded; the waterfall has one column per bin and gains rows | SPEC-02 |
 | the waterfall has one row per pixel of its height, more than 256 in the test's window of 1000 pixels | |
 | the averaging reads automatic with the count the service chose; the FFT sizes are listed with their bin widths at the radio's sample rate; the row times are listed with the one in use chosen | |

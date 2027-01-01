@@ -19,7 +19,8 @@ struct mode_error {
 	unsigned transition_id;
 	char stage[24];
 	char code[24];
-	char message[200];
+	/* room for the failure and the reasons of two failed restores */
+	char message[720];
 	char log_reference[64];
 	/* the profile that was asked for, and the one running after the rollback; empty when none is */
 	char profile[32];

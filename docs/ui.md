@@ -96,10 +96,18 @@ The radio's center and the FM station have a step button on each side:
 
 A banner is shown when `service.backend` is `mock`.
 
-A red banner is shown while the latest switch is a failed one, from
-`dfx.last_error`: the mode asked for, the failing stage, the reason, what
-is running now and the kernel log reference (UI-06).  It goes away after
-the next successful switch.
+A red banner is shown while the latest switch is a failed one.  It has one
+short line for the user:
+
+| After the failed switch | Line |
+|---|---|
+| a module was restored | "The switch failed. FM broadcast is running.", with the name of what runs |
+| nothing was restored (`DEGRADED`) | "No decoder could be loaded. Choose one to try again, or restart the board." |
+| the board has no module it can use | "No decoder could be loaded. Restart the board, or write its SD card again."  The decoder card shows no list |
+
+Its Details, closed until clicked, give `dfx.last_error`: the module asked for,
+the failing stage, the reason and the kernel log reference (UI-06).  The banner
+goes away after the next successful switch.
 
 A second red banner is shown while `spectrum.state` is `FAILED`, with
 `spectrum.error`: the spectrum could not be proven at service start and

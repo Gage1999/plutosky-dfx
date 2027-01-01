@@ -38,6 +38,10 @@ const DFX_TEXT: Record<DfxState, string> = {
   DEGRADED: 'Degraded',
 };
 
+// what to do while no module is loaded: with a module left to try, and with none
+const RETRY_ADVICE = 'Choose one to try again, or restart the board.';
+const CARD_ADVICE = 'Restart the board, or write its SD card again.';
+
 /* The collapsible section for the cards a developer reads, in columns; whether it is open is kept in this browser */
 function diagnostics(...columns: HTMLElement[][]): HTMLElement {
   const section = el(
@@ -73,6 +77,7 @@ async function refreshProfiles(): Promise<void> {
   try {
     const list = await getProfiles();
     state.profiles = list.profiles;
+    state.profilesRead = true;
     state.spectrumSchema = list.spectrum;
     changed();
   } catch {
@@ -162,7 +167,9 @@ function buildPage(root: HTMLElement): void {
   const tuning = el('span', 'headline');
   const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
   mock.hidden = true;
-  const failure = el('p', 'banner error');
+  const failureText = el('p');
+  const failureDetail = el('p', 'detail');
+  const failure = el('div', 'banner error', failureText, el('details', '', el('summary', '', 'Details'), failureDetail));
   failure.id = 'switch-failure';
   failure.hidden = true;
   const spectrumFailure = el('p', 'banner error');
@@ -216,8 +223,10 @@ function buildPage(root: HTMLElement): void {
       const latestFailed = error !== null && error.transition_id === status.dfx.transition_id && status.dfx.state !== 'SWITCHING';
       failure.hidden = !latestFailed;
       if (error && latestFailed) {
-        const now = error.restored ? `${error.restored} was restored and is running.` : 'No module is loaded.';
-        setText(failure, `Switching to ${error.profile} failed at ${error.stage}: ${error.message}. ${now} (${error.log_reference ?? 'no log reference'})`);
+        const restored = state.profiles.find((profile) => profile.name === error.restored)?.title ?? error.restored;
+        const advice = !state.profilesRead ? '' : state.profiles.some((profile) => profile.loadable) ? ` ${RETRY_ADVICE}` : ` ${CARD_ADVICE}`;
+        setText(failureText, error.restored ? `The switch failed. ${restored} is running.` : `No decoder could be loaded.${advice}`);
+        setText(failureDetail, `Loading ${error.profile} failed at ${error.stage}, ${STAGE_TEXT[error.stage] ?? 'an unknown stage'}: ${error.message}. (${error.log_reference ?? 'no log reference'})`);
       }
       const spectrumState = status.spectrum;
       spectrumFailure.hidden = spectrumState.state !== 'FAILED';

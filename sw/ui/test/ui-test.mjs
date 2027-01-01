@@ -8,7 +8,9 @@
  * Settings it changes are put back before it ends
  */
 import { spawn } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 
@@ -24,6 +26,10 @@ const { values: options } = parseArgs({
 
 let failures = 0;
 
+/* The failure message's line for the user, marked when its details are open, which they must not be by themselves */
+const shownLine = async (banner) =>
+  `${await banner.locator('p').first().innerText()}${(await banner.locator('.detail').isVisible()) ? ' (details open)' : ''}`;
+
 function check(description, passed, detail = '') {
   if (!passed) failures++;
   console.log(`${passed ? 'pass' : 'FAIL'}  ${description}${passed || !detail ? '' : `: ${detail}`}`);
@@ -31,24 +37,22 @@ function check(description, passed, detail = '') {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/* Starts the service and waits until it answers with its default profile loaded; returns the process and its base URL */
-async function spawnService() {
-  const base = `http://127.0.0.1:${options.port}`;
+// the second module load of the main run fails: the first is the default profile, the second the test's mode request
+// a load is slowed so that the switching state stays on the page long enough to be read
+// the third capture block has a gap before it, which the first recording meets; small blocks keep the ring small
+const MAIN_FAULTS = {
+  PLUTOSKY_FAKE_FAULTS: 'load:2,capture_gap:3',
+  PLUTOSKY_FAKE_LOAD_MS: '800',
+  PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES: '262144',
+};
+
+/* Starts the service and waits until its first load has ended; returns the process and its base URL */
+async function spawnService(faults, port = Number(options.port), manifest = options['dfx-manifest']) {
+  const base = `http://127.0.0.1:${port}`;
   const child = spawn(
     options.spawn,
-    ['--dfx-manifest', options['dfx-manifest'], '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${options.port}`],
-    // the second module load of this run fails: the first is the default profile, the second the test's mode request
-    // a load is slowed so that the switching state stays on the page long enough to be read
-    // the third capture block has a gap before it, which the first recording meets; small blocks keep the ring small
-    {
-      stdio: 'ignore',
-      env: {
-        ...process.env,
-        PLUTOSKY_FAKE_FAULTS: 'load:2,capture_gap:3',
-        PLUTOSKY_FAKE_LOAD_MS: '800',
-        PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES: '262144',
-      },
-    },
+    ['--dfx-manifest', manifest, '--ui-dir', options['ui-dir'], '--listen', `127.0.0.1:${port}`],
+    { stdio: 'ignore', env: { ...process.env, ...faults } },
   );
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
@@ -322,9 +326,12 @@ async function run(base) {
     check('no failure message is shown before a switch fails', !(await banner.isVisible()));
     await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
     await banner.waitFor();
-    const text = await banner.innerText();
-    check('a failed switch shows the stage, the reason and what is running now',
-      text.includes('null-v1 failed at APPLY_OVERLAY') && text.includes('was restored and is running'), text);
+    const text = await shownLine(banner);
+    const { title } = (await (await fetch(`${base}/api/v1/profiles`)).json()).profiles.find((profile) => profile.name === before.module.profile);
+    check('a failed switch says in one line what is running now', text === `The switch failed. ${title} is running.`, text);
+    await banner.locator('summary').click();
+    const detail = await banner.locator('.detail').innerText();
+    check('its details give the stage and the reason', detail.includes('null-v1 failed at APPLY_OVERLAY') && detail.includes('kernel log'), detail);
     await page.locator('.card.stream button', { hasText: 'Stop stream' }).waitFor();
     check('the restored module is streaming again', (await getStatus()).dfx.state === 'ACTIVE');
     await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
@@ -970,6 +977,76 @@ async function run(base) {
   return true;
 }
 
+/* Opens the page of a service in DEGRADED, where no module is loaded, and runs the checks on it; true when they ran to the end */
+async function withDegraded(faults, port, manifest, checks) {
+  const { child, base } = await spawnService(faults, port, manifest);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    page.setDefaultTimeout(8000);
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(String(error)));
+    await page.goto(`${base}/`);
+    await page.locator('header .badge[data-link="live"]').waitFor();
+    await checks(page, base, page.locator('#switch-failure'));
+    check('the page in DEGRADED raised no errors', pageErrors.length === 0, pageErrors.join(' | '));
+    return true;
+  } catch (error) {
+    console.error(`ui-test: the DEGRADED checks stopped early: ${error.message.split('\n')[0]}`);
+    return false;
+  } finally {
+    await browser.close();
+    child.kill();
+  }
+}
+
+/* The page while no module is loaded: after a switch with nothing to restore, and with module files the board cannot use */
+async function runDegraded() {
+  const badge = (page) => page.locator('header .badge').innerText();
+  const first = await withDegraded({ PLUTOSKY_FAKE_FAULTS: 'load:2,load:3,load:4' }, Number(options.port) + 1, undefined,
+    async (page, base, banner) => {
+      await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'null-v1' }) });
+      const message = 'No decoder could be loaded. Choose one to try again, or restart the board.';
+      await banner.filter({ hasText: 'Choose one' }).waitFor();
+      check('with no module left the page says so in one line, with what to do',
+        (await shownLine(banner)) === message && (await badge(page)) === 'Degraded', await shownLine(banner));
+      await banner.locator('summary').click();
+      const detail = await banner.locator('.detail').innerText();
+      check('its details give the failing stage, the whole reason and the kernel log (UI-06)',
+        detail.includes('Loading null-v1 failed at APPLY_OVERLAY') && detail.includes('Input/output error; restoring null-v1 failed too')
+          && detail.includes('kernel log'), detail);
+      await page.reload();
+      await banner.filter({ hasText: 'Choose one' }).waitFor();
+      check('the message is there again after the page is reloaded', (await shownLine(banner)) === message, await shownLine(banner));
+      await page.locator('#mode-select').selectOption('null-v1');
+      await page.locator('.card.mode button.primary').click();
+      await page.locator('header .badge', { hasText: 'Connected' }).waitFor();
+      check('a decoder chosen on the page loads, and the message goes', !(await banner.isVisible()), await badge(page));
+    });
+  const folder = await mkdtemp(join(tmpdir(), 'ui-test-'));
+  try {
+    const manifest = join(folder, 'manifest.json');
+    await writeFile(manifest, '{');
+    const second = await withDegraded({}, Number(options.port) + 2, manifest, async (page, base, banner) => {
+      await banner.filter({ hasText: 'SD card' }).waitFor();
+      const text = await shownLine(banner);
+      const detail = await banner.locator('.detail').textContent();
+      check('with module files the board cannot use the page says what to do, with the reason in the details (UI-06, OPS-07)',
+        text === 'No decoder could be loaded. Restart the board, or write its SD card again.'
+          && detail.includes('failed at LOAD_RM') && detail.includes('not valid JSON'), `${text}; ${detail}`);
+      check('the decoder card offers no empty list',
+        !(await page.locator('#mode-select').isVisible()) && (await page.locator('.card.mode .summary').innerText()).includes('No decoders available'));
+      const rows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
+      const before = await rows();
+      await sleep(1000);
+      check('the spectrum runs on', (await rows()) > before, `${before} rows, then ${await rows()}`);
+    });
+    return first && second;
+  } finally {
+    await rm(folder, { recursive: true });
+  }
+}
+
 let service = null;
 let base = options.url?.replace(/\/$/, '');
 if (!base) {
@@ -977,12 +1054,14 @@ if (!base) {
     console.error('usage: ui-test.mjs --url <base-url> | --spawn <binary> --dfx-manifest <file> --ui-dir <dir>');
     process.exit(2);
   }
-  service = await spawnService();
+  service = await spawnService(MAIN_FAULTS);
   base = service.base;
 }
 let completed = false;
 try {
   completed = await run(base);
+  // only the mock can be brought into DEGRADED from here; after the main run, whose audio checks need the machine quiet
+  if (service) completed = (await runDegraded()) && completed;
 } catch (error) {
   console.error(`ui-test: stopped early: ${error.message.split('\n')[0]}`);
 } finally {

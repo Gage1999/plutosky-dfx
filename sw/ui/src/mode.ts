@@ -120,7 +120,10 @@ export function modeView(): { panel: HTMLElement; update(): void } {
     required.hidden = select.value === loaded?.name || fields.length === 0;
 
     const switching = status.dfx.state === 'SWITCHING';
-    setText(summary, loaded || switching ? '' : status.module ? 'The loaded module is not a known profile.' : 'No module is loaded.');
+    const nothingToLoad = status.dfx.state === 'DEGRADED' && state.profilesRead && listedProfiles.length === 0;
+    setText(summary, loaded || switching ? '' : status.module ? 'The loaded module is not a known profile.'
+      : nothingToLoad ? 'No decoders available.' : 'No module is loaded.');
+    chooser.hidden = nothingToLoad;
     summary.hidden = summary.textContent === '';
     // under the values it sends when there are any, else beside the list
     const place = required.hidden ? chooser : below;

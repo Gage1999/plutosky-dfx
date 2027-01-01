@@ -27,6 +27,8 @@ export interface AppState {
   /* performance.now() when status.service.uptime_s was read */
   statusAtMs: number;
   profiles: Profile[];
+  /* whether the profile list was read since the page opened; an empty list means nothing before that */
+  profilesRead: boolean;
   /* the static spectrum's parameter schema, from the profile list */
   spectrumSchema: SpectrumSchema | null;
   epoch: EpochEvent | null;
@@ -55,6 +57,7 @@ export const state: AppState = {
   status: null,
   statusAtMs: 0,
   profiles: [],
+  profilesRead: false,
   spectrumSchema: null,
   epoch: null,
   streamEnd: null,
