@@ -139,10 +139,19 @@ to the card over SSH.  It does not rebuild and does not reboot.
 6. Remount read-only and require the card to hold exactly those files
 
 The card must not already be mounted.  `--yes` (`FLASH_ARGS=--yes`) skips the
-prompt.  A cut between steps 4 and 5 leaves the old files bootable; a cut
-during step 5 can pair the new kernel and tree with the old bitstream until
-the rename finishes.  After a failure, do not reboot: rerun `make flash` or
-restore the snapshot.
+prompt.
+
+If a flash is interrupted:
+
+- Do not reboot; run `make flash` again, or restore the snapshot
+- During step 4 the old files are untouched and still start the board.  During
+  step 5 the card can pair the new kernel and tree with the old bitstream
+  until the rename finishes
+- The next `make flash` unmounts the card if the interrupted one left it
+  mounted, leaves the half-written `.new` files out of the snapshot, and
+  deletes them before it writes
+- Tested on the board:
+  [`measurements.md`](measurements.md#interrupted-flash-measurements)
 
 ## Reproducibility
 

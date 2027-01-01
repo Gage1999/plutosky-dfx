@@ -23,6 +23,8 @@ BACKUP_DIR = Path(os.environ.get("BACKUP_DIR") or ROOT / "backups")
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", HOST]
 CARD_DEVICE = "/dev/mmcblk0p1"
 AUTO_MOUNT_POINT = "/tmp/pluto-sd-backup"
+# a flash writes each file under this suffix first; after a power cut such a file can be unreadable
+STAGING_SUFFIX = ".new"
 
 
 def remote(command):
@@ -78,8 +80,15 @@ def selected_boot_files(uenv):
     return {"./" + values[key] for key in keys}
 
 
-def inventory(mount):
-    raw = remote(f"cd {shlex.quote(mount)} && find . -type f -exec sha256sum {{}} \\;")
+def staged_files(mount):
+    """Return the names of files an interrupted flash left on the card."""
+    return [line[2:] for line in remote(f"cd {shlex.quote(mount)} && find . -type f -name '*{STAGING_SUFFIX}'").decode().splitlines()]
+
+
+def inventory(mount, with_staged=False):
+    """Return {name: sha256} of the card's files, without those an interrupted flash left unless asked."""
+    skip = "" if with_staged else f"! -name '*{STAGING_SUFFIX}' "
+    raw = remote(f"cd {shlex.quote(mount)} && find . -type f {skip}-exec sha256sum {{}} \\;")
     files = {}
     for line in raw.decode().splitlines():
         digest, name = line.split("  ", 1)
@@ -94,6 +103,9 @@ def snapshot_card(mounts, mount):
 
     Returns the snapshot directory; raises unless the archive is verified.
     """
+    staged = staged_files(mount)
+    if staged:
+        print(f"Leaving out {len(staged)} files of an interrupted flash: {', '.join(staged)}", flush=True)
     before = inventory(mount)
     if "./uEnv.txt" not in before:
         raise RuntimeError("No uEnv.txt on the card; inspect it before archiving")
@@ -113,7 +125,7 @@ def snapshot_card(mounts, mount):
     (snapshot / "mounts.txt").write_text(mounts)
     (snapshot / "runtime.txt").write_bytes(remote("uname -a; cat /proc/cmdline"))
     with archive.open("xb") as output:
-        subprocess.run(SSH + [f"cd {shlex.quote(mount)} && tar cf - ."],
+        subprocess.run(SSH + [f"cd {shlex.quote(mount)} && tar cf - {' '.join(map(shlex.quote, before))}"],
                        stdout=output, check=True)
 
     archived = {}

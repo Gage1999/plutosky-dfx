@@ -151,6 +151,7 @@ of 14 s, except the release's first five, which took 20 s:
 | release `467f2a1` | 10 | 14 to 27 ms, taken in 5 | 58 to 175 ms |
 | audio threads kept on CPU 1 | 3 | 12 ms | 20 to 24 ms |
 | the same with `tcp_nodelay` | 3 | 6 ms | 10 ms |
+| release `12d1aa3`, which has both (`make fm-audio-test`) | 1 | not taken | 13 ms |
 | `tcp_nodelay` alone | 3 | 7 to 20 ms | 44 to 150 ms |
 
 - With no download: at most 2 ms, in every version
@@ -231,6 +232,34 @@ lost-client-test` repeats these
 | client gone before the reply to a module request | the load finishes |
 
 The service did not restart in any cable, browser or request case.
+
+## Interrupted flash measurements
+
+2026-12-31, release `12d1aa3` flashed over itself and interrupted, on the
+board.  A reset here is an immediate restart of the board with nothing written
+out first (`reboot -n -f`):
+
+| Interrupted by | While |
+|---|---|
+| Ctrl-C; the tool killed, with and without a reboot after it | uploading the kernel |
+| a reset | uploading the kernel |
+| a reset | writing the uploaded files out to the card |
+| a reset, twice | renaming `BOOT.bin` |
+| a reset | renaming a module file |
+
+Each time:
+
+- All 16 files of the release on the card have the right SHA-256
+- The board starts the release by itself, with no error.  After one kill it was
+  left running, to run `make flash` again at once
+- `make flash`, run again, repairs the card: the 16 files and nothing else
+
+After the reset while writing out, 6 of the 12 `.new` files on the card could
+not be read, and `make flash` first failed on them in its snapshot.  It leaves
+them out and deletes them since then.
+
+Not covered: a real loss of power during a flash, where the card loses its
+supply too, and a mix of two releases, since old and new files were the same.
 
 ## Recorder measurements
 

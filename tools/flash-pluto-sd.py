@@ -20,7 +20,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_DIR = ROOT / "build" / "sd"
 FLASH_MOUNT_POINT = "/tmp/pluto-sd-flash"
-STAGING_SUFFIX = ".new"
 # not in the manifest; deleting them from the card could lock the user out at the next boot
 SSH_FILES = ("authorized_keys", "ssh_host_key")
 
@@ -29,6 +28,7 @@ _spec = importlib.util.spec_from_file_location("backup_pluto_sd", ROOT / "tools"
 backup = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(backup)
 remote = backup.remote
+STAGING_SUFFIX = backup.STAGING_SUFFIX
 
 
 def sha256(path):
@@ -119,6 +119,30 @@ def card_hashes(mount, names):
     return hashes
 
 
+def release_card():
+    """Unmount the card where an interrupted flash left it mounted; raises if it is mounted anywhere else."""
+    mount = backup.card_mountpoint(remote("cat /proc/mounts").decode())
+    if mount == FLASH_MOUNT_POINT:
+        print("Unmounting the card, left mounted by an interrupted flash", flush=True)
+        remote(f"umount {FLASH_MOUNT_POINT}")
+    elif mount:
+        raise RuntimeError(f"{backup.CARD_DEVICE} is mounted; unmount it so flashing owns the mount")
+
+
+def clear_staged():
+    """Delete what an interrupted flash left on the card, in a mount of its own."""
+    # a power cut can leave files without their data: by default FAT goes read-only when one is deleted
+    remote(f"mkdir -p {FLASH_MOUNT_POINT} && "
+           f"mount -t vfat -o rw,errors=continue {backup.CARD_DEVICE} {FLASH_MOUNT_POINT}")
+    try:
+        staged = backup.staged_files(FLASH_MOUNT_POINT)
+        if staged:
+            print(f"Deleting {len(staged)} files of an interrupted flash", flush=True)
+            remote(f"cd {FLASH_MOUNT_POINT} && rm -f {' '.join(map(shlex.quote, staged))} && sync")
+    finally:
+        remote(f"umount {FLASH_MOUNT_POINT}")
+
+
 def write_card(mount, bundle_files):
     """Stage, verify and switch the bundle onto the card mounted read-write at mount."""
     needed_kib = sum((BUNDLE_DIR / name).stat().st_size for name in bundle_files) // 1024 + 1
@@ -159,7 +183,7 @@ def verify_card(bundle_files, kept_files):
     """Remount read-only and require the card to hold exactly the bundle and the kept files."""
     remote(f"mount -t vfat -o ro {backup.CARD_DEVICE} {FLASH_MOUNT_POINT}")
     try:
-        found = backup.inventory(FLASH_MOUNT_POINT)
+        found = backup.inventory(FLASH_MOUNT_POINT, with_staged=True)
     finally:
         remote(f"umount {FLASH_MOUNT_POINT}")
     expected = kept_files | {f"./{name}": digest for name, digest in bundle_files.items()}
@@ -177,6 +201,7 @@ def main():
     bundle_files, revision = check_bundle()
     print(f"Bundle {revision}: {len(bundle_files)} files in {BUNDLE_DIR}")
 
+    release_card()
     snapshot = backup.main()
     card_files = json.loads((snapshot / "manifest.json").read_text())["files"]
     print(f"Card changes, backup in {snapshot}:")
@@ -184,9 +209,7 @@ def main():
     kept_files = {name: digest for name, digest in card_files.items() if is_kept(name[2:], bundle_files)}
     confirm(args.yes)
 
-    # the backup leaves the card unmounted unless it was mounted by hand
-    if backup.card_mountpoint(remote("cat /proc/mounts").decode()):
-        raise RuntimeError(f"{backup.CARD_DEVICE} is mounted; unmount it so flashing owns the mount")
+    clear_staged()
     remote(f"mkdir -p {FLASH_MOUNT_POINT} && "
            f"mount -t vfat -o rw {backup.CARD_DEVICE} {FLASH_MOUNT_POINT}")
     try:

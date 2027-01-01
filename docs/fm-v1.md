@@ -643,7 +643,7 @@ Rules:
   thread was held off for up to 240 ms, more than the browser's buffer.
   Real-time priority alone was not enough: audio frames still came up to
   175 ms late.  Kept on the CPU without the network work, and sent without
-  TCP's small-packet delay, they come at most about 10 ms late
+  TCP's small-packet delay, they come at most about 13 ms late
   ([`measurements.md`](measurements.md#audio-during-a-download))
 - Every audio frame goes to every client: 25 frames per second, exempt
   from the 20 per second limit that paces the other streams
