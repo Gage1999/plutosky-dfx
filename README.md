@@ -114,8 +114,8 @@ each phase and requirement in [`docs/requirements.md`](docs/requirements.md).
   2026-10-13
 - The network froze just after a cold boot while Linux still reported the link
   as up.  Cutting the USB PHY's clock for a few milliseconds reproduces the
-  stuck controller, and the board now recovers by itself.  What disturbed it the
-  first time is still unknown:
+  stuck controller, and the board now recovers by itself.  The likely cause is a
+  weak front-panel USB port on the host; ports on the back do not freeze it:
   [`docs/bring-up-log.md`](docs/bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery),
   2026-12-31
 - The radio failed calibration, because the vendor device tree named a reset

@@ -163,6 +163,49 @@ With no card, and with the manifest cut in half, the service runs in
 `DEGRADED` and names the reason; the page loads and the spectrum runs.  Both
 were made in the board's memory, with the card left as it was.
 
+## Power cut and lost client measurements
+
+2026-12-31, release `467f2a1`, on the board.
+
+Power cut by pulling the cable, once each.  After the start-up cuts the board
+was started and checked once:
+
+| Cut while | Result |
+|---|---|
+| idle; playing `fm-v1`; recording at 4 MSPS; loading modules in turn | starts by itself |
+| playing nothing, cable put straight back | starts by itself |
+| starting: boot menu, kernel loaded, kernel, start scripts, module load | starts by itself the next time |
+
+After each of these starts:
+
+- `null-v1` and the spectrum run with no error and the start-up radio settings
+- The page answers 2 to 3 s after the network shows up on the host, except
+  after the idle cut, which was made on the weak port in
+  [`bring-up-log.md`](bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery)
+- All 16 files on the SD card have the same SHA-256 as before
+
+Network cable pulled, with the board still powered by the DEBUG cable:
+
+| Pulled while | Out for | Result |
+|---|---|---|
+| recording at 4 MSPS | 4.8 s | the recording goes on, no sample lost |
+| recording at 4 MSPS | 24.8 s | ended as `client_closed` 9 to 13 s after the pull, its memory free |
+| loading modules in turn | 11.7 s | the load in progress finishes, no error |
+| playing `fm-v1` in a browser | 10.1 s | the page connects again and the sound comes back about 2 s later |
+
+Browser killed with `SIGKILL`, and requests cut short:
+
+| Case | Result |
+|---|---|
+| playing `fm-v1` | the page's connection is gone in 0.1 s, the decoder runs on |
+| recording at 4 MSPS | ended as `client_closed` in 0.5 s, its memory free |
+| loading a module, killed 0 to 250 ms after it began, 4 times | the load finishes, no error |
+| 5 half-sent requests held open | others are answered in 4 ms; the service closes the 5 within 30 s |
+| module request cut off halfway | nothing is loaded |
+| client gone before the reply to a module request | the load finishes |
+
+The service did not restart in any cable, browser or request case.
+
 ## Recorder measurements
 
 `make recorder-test` and `make recorder-gap-test`, 2026-12-01, static

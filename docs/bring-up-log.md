@@ -45,16 +45,41 @@ traffic on the link, 31 times:
   returns; a PHY reset pulse; the PHY put in low power mode; short cuts of the
   `DIR` and `NXT` lines, 7 each
 
-### Cause: not known
+### Cause: the host port the board was powered from
 
-A short disturbance of the PHY's clock is enough to stop the controller.  What
-disturbed it at the failed boot was not found.  None of these triggered it:
+A short disturbance of the PHY's clock is enough to stop the controller.  At
+first nothing tried would trigger it:
 
 - 23 warm reboots and 10 cold boots
 - 77 module loads, 30 gain changes and 9 service restarts on the OTG cable's
   power alone
 - moving the plug and the board by hand, and connecting the DEBUG cable five
   times while the board ran
+
+Later the same day it came back by itself on the same front-panel USB-A port of
+the build host, and repeated about every 5 s.  All on release `467f2a1`:
+
+| Host port | Cables | Freezes |
+|---|---|---|
+| front panel USB-A | OTG and DEBUG | none in over 80 min |
+| front panel USB-A | OTG alone | 6 in 30 s, the first 4.4 s after the count began |
+| back USB-A | the same OTG cable alone | none in 30 s, nor in 4 power cuts and starts after it |
+| back USB-C | a USB-C cable alone | none in 42 s |
+
+- The DEBUG cable also powers the board.  Connecting it stopped the freezes at
+  once, and taking it out brought them back within 0.3 s, so the port's
+  supply is the likely cause and not its data lines.  The port's voltage was
+  not measured
+- A lower sample rate (2.5 MSPS for 30.72 MSPS) and a device charging on the
+  port beside it made no difference
+- The failed boot used the same port with the OTG cable alone, so the same
+  cause is likely there
+- Twice the board lost power as the DEBUG cable went in.  After one of those
+  starts there was no USB network at all: `OTGSC` read `0x00001020`, as in
+  [2026-10-13](#2026-10-13-usb-phy-reset-fix-ten-cold-boots-on-the-gcc-133-kernel),
+  in spite of the PHY reset.  Cutting the power cured it
+
+Use a port on the back of a desktop, or connect both cables.
 
 ### Fix: the board restarts the link itself
 
@@ -70,8 +95,11 @@ it logs the event to syslog, then unbinds and binds the gadget.
 | OTG cable unplugged for 25 s, DEBUG cable in | no restart: the state reads `suspended` |
 | module loads, gain changes, service restarts | no restart |
 
-Limits: a stream or recording in progress is cut, and a controller that stops
-before the link reaches `configured` is not seen.
+Limits:
+
+- A stream or recording in progress is cut
+- A controller that stops before the link reaches `configured` is not seen
+- On a port that keeps causing the freeze the link is restarted over and over
 
 ## 2026-10-13: USB PHY reset fix, ten cold boots on the GCC 13.3 kernel
 

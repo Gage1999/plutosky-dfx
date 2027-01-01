@@ -451,7 +451,10 @@ The DEBUG USB-C port carries JTAG and the PS console on one FT2232HL: channel A
 is JTAG, channel B is UART1 at 115200 8N1.  The other USB-C port is the PS USB
 OTG gadget providing the RNDIS network.
 
-Either USB-C port powers the board on its own.  The vendor diagram also shows a
+Either USB-C port powers the board on its own.  On one front-panel port of a
+desktop that was not enough, and the USB network froze every few seconds; see
+[`bring-up-log.md`](bring-up-log.md#2026-12-31-usb-network-frozen-after-a-cold-boot-automatic-recovery),
+2026-12-31.  The vendor diagram also shows a
 `5V IN/OUT` pin on the expansion header; it has not been tried as an input.
 
 ### OTG port and USB PHY

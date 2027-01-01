@@ -733,7 +733,8 @@ subscription message in version 1.  Messages from the client are ignored.
   refused with 409 `busy`
 - A plain `GET /ws` with no upgrade is 400 `invalid_value`
 - The service sends a WebSocket ping every 10 s; browsers answer by
-  themselves.  A client that stops answering is closed
+  themselves.  A client that stops answering is closed after about 70 s, and
+  keeps its place among the 4 until then
 
 ### JSON events
 

@@ -245,7 +245,7 @@ Scenario S2.
 | OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
 | OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | met 2026-11-15: `make deploy` replaces the running service, UI and module files over SSH.  A change to what starts at boot needs a new bundle and `make flash` |
 | OPS-06 | A smoke test shall run the on-board checks in [`verification.md`](verification.md#on-board-checks-weakest-to-strongest) over SSH and report pass or fail per step | 1 | T | met: `make smoke` |
-| OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open: missing and damaged module files pass in the contract test, and the service comes back after a crash on the board, 2026-12-31 ([`measurements.md`](measurements.md#service-crash-measurements)).  Power cuts and interrupted clients remain |
+| OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open: missing and damaged module files pass in the contract test, and the service comes back after a crash on the board, 2026-12-31 ([`measurements.md`](measurements.md#service-crash-measurements)).  Power cuts, pulled cables and killed browsers pass on the board, 2026-12-31 ([`measurements.md`](measurements.md#power-cut-and-lost-client-measurements)).  `make flash` stopped partway, and a card with really damaged files, remain |
 
 ## Performance and measurement (PRF)
 
