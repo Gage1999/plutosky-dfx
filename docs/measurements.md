@@ -139,6 +139,30 @@ does not exist, so its apply fails.
 | `POST /api/v1/mode` for that entry | fails at `APPLY_OVERLAY`; `null-v1` is restored and streaming, `ACTIVE`, `restored` names it, `switch_failures` up by one |
 | `null-v1` overlay applied by hand with the manager's `flags` at 0 | loads as a partial image, static design untouched |
 
+## Service crash measurements
+
+2026-12-31, release `467f2a1`, the service killed with `SIGKILL` and left to
+the boot script ([`device-service.md`](device-service.md#start-at-boot)):
+
+| Killed while | Had run for | Answers again after |
+|---|---|---|
+| idle, `null-v1` and the spectrum streaming | over 1 min | 1.3 s |
+| `fm-v1` playing | 11 s | 10.2 s |
+| recording at 4 MSPS | 15 s | 10.6 s |
+| recording at 30.72 MSPS | 9 s | 10.4 s |
+
+After every restart:
+
+- `null-v1` and the spectrum stream with no dropped frame and no DMA error
+- The recorder's memory is free again, and the kernel log has no new error
+
+`fm-v1`, loaded again after the idle, playing and last recording cases, sends
+4 s of audio frames without a gap.
+
+With no card, and with the manifest cut in half, the service runs in
+`DEGRADED` and names the reason; the page loads and the spectrum runs.  Both
+were made in the board's memory, with the card left as it was.
+
 ## Recorder measurements
 
 `make recorder-test` and `make recorder-gap-test`, 2026-12-01, static

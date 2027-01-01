@@ -166,7 +166,7 @@ Scenario S2.
 | RAD-03 | Settings outside 325 MHz to 3.8 GHz, or above 20 MHz RF bandwidth, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board |
 | RAD-04 | After applying settings the service shall report the actual values read back from the device | 2 | T | met 2026-11-15: contract test on the board: the reply and the next status reply show the read-back |
 | RAD-05 | Version 1 shall expose no transmit control, and the TX path shall stay disabled | 2 | I, T | met 2026-11-15: the API has no transmit setting and refuses one; the service powers down the TX oscillator and sets full attenuation at start; status reports no transmit capability (contract test, board) |
-| RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | open: the device tree starts the receiver with automatic gain on the whole FM band, 98 MHz with 22 MHz of bandwidth at 30.72 MSPS ([`boot-chain.md`](boot-chain.md#device-tree)).  Not yet read back after a boot.  Later decoders may change the choice |
+| RAD-06 | Gain and bandwidth shall start from conservative defaults after boot | 5 | I | met 2026-12-31: read after a boot of release `467f2a1`, before any request: 98 MHz, 22 MHz of bandwidth, 30.72 MSPS, automatic gain, TX oscillator off.  The device tree sets them for the whole FM band ([`boot-chain.md`](boot-chain.md#device-tree)); 22 MHz is flagged as unguaranteed (RAD-03).  Later decoders may change the choice |
 | RAD-07 | Sample rates from 2.083 to 30.72 MSPS shall be supported; rates above 30.72 MSPS, up to 61.44 MSPS, shall be accepted but flagged as unguaranteed | 2 | T | met 2026-11-15: contract test on the board: the lowest rate accepted, a rate above 30.72 MSPS flagged |
 
 ## Device service and API (SVC)
@@ -245,7 +245,7 @@ Scenario S2.
 | OPS-04 | A hung PS shall be recoverable from the build host over the DEBUG USB cable, or by power cycle, with no data loss | Pre-1 | D | met: S8 |
 | OPS-05 | UI, device service and RM changes shall deploy and take effect without the console attached | 2 | D | met 2026-11-15: `make deploy` replaces the running service, UI and module files over SSH.  A change to what starts at boot needs a new bundle and `make flash` |
 | OPS-06 | A smoke test shall run the on-board checks in [`verification.md`](verification.md#on-board-checks-weakest-to-strongest) over SSH and report pass or fail per step | 1 | T | met: `make smoke` |
-| OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open |
+| OPS-07 | Power-cycle, invalid-artifact and interrupted-client tests shall fail safely and recover | 5 | T | open: missing and damaged module files pass in the contract test, and the service comes back after a crash on the board, 2026-12-31 ([`measurements.md`](measurements.md#service-crash-measurements)).  Power cuts and interrupted clients remain |
 
 ## Performance and measurement (PRF)
 
