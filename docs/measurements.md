@@ -21,7 +21,23 @@ With a baseline before any optimization (PRF-01):
 
 ## Long run measurements
 
-### 8 hours, 2026-12-31
+### 8 hours, recorder, 2027-01-01
+
+`make recorder-long-run LONG_RUN_MINUTES=480`, the loopback count at 4 MSPS,
+release `38f11e5`.  Every sample checked on the build host, every limit met.
+
+| Check | Result |
+|---|---|
+| end | at its limit: 115200 M samples, 28800.00 s of signal, in 28800.1 s |
+| samples lost, count breaks | 0, 0 |
+| most of the 512 MiB ring in use, read once a minute | 8 MiB |
+| download | 460.8 GB at 16.0 MB/s |
+| USB link on the build host | 0 receive errors, 0 disconnects |
+| board CPU, service CPU | 40 % of both cores, 21 % of one |
+| service resident memory | 1.3 MiB |
+| lowest MemAvailable, CmaFree | 444 MiB, 122 MiB |
+
+### 8 hours, FM and spectrum, 2026-12-31
 
 FM and spectrum, `make long-run LONG_RUN_MINUTES=480`, `fm-v1` at 99.9 MHz,
 release `1ed4d8d`.  Every limit met.
@@ -37,7 +53,7 @@ release `1ed4d8d`.  Every limit met.
 | audio latency | median 151, 113 to 165 ms | median 200, worst 250 ms |
 
 One stream epoch and one spectrum epoch throughout; the service's longest frame
-wait 10.7 ms.  The 8 hour recorder run is still to do.
+wait 10.7 ms.
 
 ### 1 hour, 2026-12-04
 

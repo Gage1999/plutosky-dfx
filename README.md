@@ -31,7 +31,7 @@ Measured on the board.  Full tables are in
 |---|---|
 | 100 decoder swaps during a live 4 MSPS recording | no sample lost, 0.26 s per swap (median) |
 | 8 hours of FM playback with the spectrum open | no audio underrun, no frame lost on the board |
-| 1 hour recording at 4 MSPS | 14.4 billion samples checked, none lost |
+| 8 hour recording at 4 MSPS | 115.2 billion samples checked, none lost |
 | Recording at 61.44 MSPS | no loss until the 512 MiB buffer fills, after about 2 s |
 | FPGA use with the static design and `null-v1` | 32% of LUTs, 27% of block RAM, 17% of DSPs, timing met |
 | Same commit built on two machines | kernel and partial bitstreams byte identical |
@@ -94,8 +94,8 @@ Every target and setting is in [`docs/build.md`](docs/build.md); checks are in
 
 Version 1 is receive only and works on the board.  Still to do:
 
-- an 8 hour run of the recorder (1 hour passes, and 8 hours of FM pass)
-- hardening tests: power cuts, damaged files, interrupted clients
+- the last hardening tests: damaged files on the SD card, a power cut while the
+  card is written, and a module damaged on its way into the FPGA
 
 Planned next, each as a module for the same partition: ADS-B, GOES HRIT and GPS
 L1.  The full plan is in

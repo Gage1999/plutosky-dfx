@@ -58,7 +58,7 @@ Updated 2026-12-31.  The state of each requirement is in the tables below.
 | 1. Static shell | Done 2026-11-14: `make exit-test` |
 | 2. Control plane | Done 2026-12-31: the service starts at boot from the source-built root filesystem and `make phase2-test` passes (2026-11-15); a laptop used the page through the build host and directly over USB ("Laptop run" in [`measurements.md`](measurements.md#laptop-run)) |
 | 3. First DFX UI | Exit criterion met 2026-11-16: `make phase3-test`, 100 of 100 switches |
-| 4. Streaming modes | Exit criterion met for the 1 hour runs, 2026-12-04: every acceptance limit met for FM with the spectrum and for the recorder (`make long-run`, `make recorder-long-run`), and failed switches roll back on the board (`make failed-switch-test`).  8 hours of FM with the spectrum met them too, 2026-12-31; the 8 hour recorder run remains |
+| 4. Streaming modes | Exit criterion met for the 1 hour runs, 2026-12-04: every acceptance limit met for FM with the spectrum and for the recorder (`make long-run`, `make recorder-long-run`), and failed switches roll back on the board (`make failed-switch-test`).  8 hours of each met them too: FM with the spectrum 2026-12-31, the recorder 2027-01-01 |
 | 5. Hardening | In progress |
 
 | Scenario | Phase | Status |
@@ -256,7 +256,7 @@ are under "Acceptance limits".
 |---|---|---|---|---|
 | PRF-01 | Each phase shall record the measurements listed in [`measurements.md`](measurements.md), with a baseline before any optimization | 1 | I | met for Phase 1, 2026-11-14: "Phase 1 measurements" in [`measurements.md`](measurements.md#phase-1-measurements) |
 | PRF-02 | Dropped-frame and latency limits shall be chosen from Phase 3 measurements and recorded here | 3 | A | met 2026-11-16: "Acceptance limits" below.  The two FM limits were set 2026-12-04 from the FM decoder's first long runs |
-| PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | open: the 1 hour runs met every limit, 2026-12-04 ("Long run measurements" in [`measurements.md`](measurements.md#long-run-measurements)); so did 8 hours of the FM decoder with the spectrum, 2026-12-31.  The 8 hour recorder run remains |
+| PRF-03 | Long-duration runs of the spectrum, the FM decoder and the recorder shall meet the PRF-02 limits | 4 | T | met 2027-01-01: 8 hours of the FM decoder with the spectrum, 2026-12-31, and 8 hours of the recorder met every limit, as the 1 hour runs did on 2026-12-04 ("Long run measurements" in [`measurements.md`](measurements.md#long-run-measurements)) |
 | PRF-04 | Partial bitstream load time and switch time shall be measured and recorded per RM | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`: "Phase 3 measurements" in [`measurements.md`](measurements.md#phase-3-measurements) |
 | PRF-05 | Device service CPU and memory use shall be measured in each mode | 3 | T | met 2026-11-16 for `null-v1` and `spectrum-v1`, at 10 frames per second with one client: "Phase 3 measurements" in [`measurements.md`](measurements.md#phase-3-measurements); while recording at every rate, 2026-12-01: "Recorder measurements" |
 
