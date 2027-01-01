@@ -606,10 +606,9 @@ int hw_open(const struct hw_options *options)
 {
 	char error[128];
 
-	if (manifest_load(options->dfx_manifest_path, &manifest, error, sizeof(error)) != 0) {
+	// the board needs no manifest to open, so neither does the fake
+	if (manifest_load(options->dfx_manifest_path, &manifest, error, sizeof(error)) != 0)
 		fprintf(stderr, "fake hardware: %s\n", error);
-		return -EINVAL;
-	}
 	memset(&fake, 0, sizeof(fake));
 	memset(&static_spectrum, 0, sizeof(static_spectrum));
 	snprintf(fake.static_id.commit, sizeof(fake.static_id.commit), "%s", manifest.static_commit);

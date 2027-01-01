@@ -250,7 +250,8 @@ state and epoch are always current.
 
 Lists the modules the service may load and the parameters each accepts.
 The list is the DFX manifest's module list; nothing else can be loaded
-(DFX-05).
+(DFX-05).  It is empty when the service could not use the manifest;
+`dfx.last_error` in the status reply then says why.
 
 ```json
 {

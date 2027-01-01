@@ -117,6 +117,28 @@ static void stop_dma(struct board_slot *slot)
 	slot->running = false;
 }
 
+/* Reset the DMA, which drops its old transfers, and queue new ones */
+static void arm_dma(struct board_slot *slot)
+{
+	board_reg_write(&slot->dma, DMA_CONTROL, 0);
+	board_reg_write(&slot->dma, DMA_CONTROL, DMA_CONTROL_ENABLE);
+	slot->queued_count = 0;
+	slot->next_slot = 0;
+	queue_transfers(slot);
+}
+
+/* Take the rest of a frame cut off in the gate, of any size, until the gate has closed */
+static void drain_gate(struct board_slot *slot)
+{
+	for (int waited = 0; waited < EGRESS_CLOSE_TIMEOUT_MS; waited++) {
+		if (!(board_reg_read(slot->shell, SHELL_STATUS) & SHELL_STATUS_EGRESS_ACTIVE))
+			return;
+		if (finished_slot(slot) >= 0)
+			queue_transfers(slot);
+		board_sleep_ms();
+	}
+}
+
 int board_slot_start(struct board_slot *slot, const struct hw_stream_setup *setup, unsigned *frame_bytes)
 {
 	const uint32_t open_egress = SHELL_CONTROL_EGRESS_OPEN | slot->channels;
@@ -137,11 +159,12 @@ int board_slot_start(struct board_slot *slot, const struct hw_stream_setup *setu
 	if (slot->frame_bytes < FRAME_BYTES_MIN || slot->frame_bytes > HW_FRAME_BYTES_MAX || slot->frame_bytes % 8)
 		return -EINVAL;
 	board_reg_write(slot->shell, SHELL_EGRESS_FRAME_BYTES, slot->frame_bytes);
-	board_reg_write(&slot->dma, DMA_CONTROL, 0);
-	board_reg_write(&slot->dma, DMA_CONTROL, DMA_CONTROL_ENABLE);
-	slot->queued_count = 0;
-	slot->next_slot = 0;
-	queue_transfers(slot);
+	arm_dma(slot);
+	// a service that died left a frame half sent: its rest would arrive as the first frame
+	if (board_reg_read(slot->shell, SHELL_STATUS) & SHELL_STATUS_EGRESS_ACTIVE) {
+		drain_gate(slot);
+		arm_dma(slot);
+	}
 	if (slot->queued_count == 0) {
 		stop_dma(slot);
 		return -EIO;

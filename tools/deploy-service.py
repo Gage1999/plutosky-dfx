@@ -32,6 +32,7 @@ START_TIMEOUT = 15
 
 INSTALL_DIR = "/opt/plutosky"
 PID_FILE = "/var/run/plutosky-service.pid"
+KEEPER_PID_FILE = "/var/run/plutosky-keeper.pid"
 LOG_FILE = "/var/log/plutosky-service.log"
 BINARY_NAME = "plutosky-service"
 BOARD_SETTINGS = "/etc/plutosky.conf"
@@ -91,8 +92,15 @@ def make_archive(files):
 
 
 def stop_service():
-    """Stop the service named in the PID file and wait for it to exit; returns whether one was running."""
+    """Stop the service named in the PID file and wait for it to exit; returns whether one was running.
+
+    The boot script's keeper goes first: it would start the boot service again beside a deployed one.
+    """
     out = remote(f"""
+if [ -f {KEEPER_PID_FILE} ]; then
+    kill $(cat {KEEPER_PID_FILE}) 2>/dev/null || true
+    rm -f {KEEPER_PID_FILE}
+fi
 if [ -f {PID_FILE} ] && [ -d /proc/$(cat {PID_FILE}) ]; then
     pid=$(cat {PID_FILE})
     kill $pid

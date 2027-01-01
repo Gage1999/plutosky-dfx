@@ -1206,11 +1206,12 @@ def check_fm_radio(checker, base, epoch, synthetic):
                   and after["dfx"]["stream_epoch"] == epoch + 1, f"got {status} {reply}")
     put_radio(base, {"sample_rate_sps": FM_LOAD_RATE_SPS})
     epoch = get_status(base)["dfx"]["stream_epoch"]
-    before = read_radio(base)
+    # automatic gain moves by itself between two reads
+    before = {**read_radio(base), "gain_db": None}
     status, reply = put_radio(base, {"center_frequency_hz": FM_STATION_HZ + 15000000})
     checker.check("fm: a center that puts the station out of reach is refused with 409, the radio untouched",
                   status == 409 and (reply or {}).get("error", {}).get("code") == "wrong_state"
-                  and read_radio(base) == before, f"got {status} {reply}")
+                  and {**read_radio(base), "gain_db": None} == before, f"got {status} {reply}")
     status, reply = put_radio(base, {"center_frequency_hz": radio["center_frequency_hz"] + 300000})
     time.sleep(0.5)
     after = get_status(base)
@@ -2356,6 +2357,39 @@ def check_corrupt_partial(checker, base, partial):
                   f"got {status} {reply}, dfx {after.get('dfx')}")
 
 
+def check_unusable_manifest(checker, base, name):
+    """The module list cannot be used: no module, but the page, the radio and the spectrum work (OPS-07)."""
+    body = wait_settled(base)
+    error = body.get("dfx", {}).get("last_error") or {}
+    profiles = (parse(request(base, "GET", "/api/v1/profiles")[2]) or {}).get("profiles")
+    mode_status, _ = post_mode(base, {"profile": "null-v1"})
+    radio_status, radio = put_json(base, "/api/v1/radio", {"center_frequency_hz": 100000000})
+    checker.check(f"{name}: the service runs with no module and says why (OPS-07)",
+                  body.get("module") is None and body["dfx"].get("state") == "DEGRADED"
+                  and error.get("stage") == "LOAD_RM" and error.get("code") == "not_loadable"
+                  and "manifest" in error.get("message", "") and "not in the manifest" not in error["message"]
+                  and body["firmware"]["manifest_static_match"] is False and profiles == [] and mode_status == 404,
+                  f"dfx {body.get('dfx')}, profiles {profiles}, mode {mode_status}")
+    checker.check(f"{name}: the radio and the spectrum still work (OPS-07)",
+                  radio_status == 200 and radio.get("radio", {}).get("center_frequency_hz") == 100000000
+                  and get_status(base).get("spectrum", {}).get("state") == "RUNNING",
+                  f"radio {radio_status} {radio}, spectrum {body.get('spectrum')}")
+
+
+def check_damaged_default(checker, base):
+    """null-v1's file is damaged before the start; the other module is intact (OPS-07)."""
+    body = wait_settled(base)
+    error = body.get("dfx", {}).get("last_error") or {}
+    status, reply = post_mode(base, {"profile": "spectrum-v1"})
+    after = wait_settled(base)
+    checker.check("a damaged default module at start: none is loaded, the reason names the hash (OPS-07)",
+                  body.get("module") is None and body["dfx"].get("state") == "DEGRADED"
+                  and error.get("code") == "not_loadable" and "hash" in error.get("message", ""), f"dfx {body.get('dfx')}")
+    checker.check("a damaged default module at start: an intact one still loads (OPS-07)",
+                  status == 202 and after["dfx"].get("state") == "ACTIVE"
+                  and (after.get("module") or {}).get("profile") == "spectrum-v1", f"got {status} {reply}, dfx {after.get('dfx')}")
+
+
 @contextlib.contextmanager
 def spawned(binary, manifest, extra_arguments=(), environment=None):
     """Run the service on a free local port; yields (base URL, process), then stops it."""
@@ -2424,6 +2458,27 @@ def run_fault_checks(binary, manifest):
             if checker.check("the service starts on a copy of the module files", base is not None):
                 check_corrupt_partial(checker, base, partial)
         stops.append(process.exit_status)
+        # the check above left the file damaged
+        with spawned(binary, copied, environment={FAKE_FAULTS_VARIABLE: ""}) as (base, process):
+            if checker.check("the service starts with a damaged default module", base is not None):
+                check_damaged_default(checker, base)
+        stops.append(process.exit_status)
+        with open(copied) as text:
+            whole = text.read()
+        incomplete = json.loads(whole)
+        del incomplete["modules"]["spectrum_v1"]["partial_sha256"]
+        for name, content in (("a truncated module list", whole[:len(whole) // 2]), ("an empty module list", ""),
+                              ("a module list with an incomplete entry", json.dumps(incomplete)),
+                              ("no module list", None)):
+            if content is None:
+                os.remove(copied)
+            else:
+                with open(copied, "w") as text:
+                    text.write(content)
+            with spawned(binary, copied, environment={FAKE_STATIC_VARIABLE: "f" * 40}) as (base, process):
+                if checker.check(f"the service starts with {name}", base is not None):
+                    check_unusable_manifest(checker, base, name)
+            stops.append(process.exit_status)
     checker.check("every fault run of the service stopped cleanly", all(code == 0 for code in stops), f"exit {stops}")
     return checker.failures
 

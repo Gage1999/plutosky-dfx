@@ -87,7 +87,7 @@ const char *mode_state_name(void)
 
 bool mode_static_matches(void)
 {
-	return strcmp(booted_static.commit, manifest->static_commit) == 0 &&
+	return manifest->static_commit[0] != '\0' && strcmp(booted_static.commit, manifest->static_commit) == 0 &&
 	       booted_static.clean == manifest->static_clean;
 }
 
@@ -493,10 +493,11 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 void mode_load_default(const char *profile)
 {
 	const struct manifest_module *module = manifest_find_by_name(manifest, profile);
-	char reason[200] = "it is not in the manifest";
+	char reason[200];
 
 	if (claim() == 0)
 		return;
+	snprintf(reason, sizeof(reason), "%s", manifest->problem[0] ? manifest->problem : "it is not in the manifest");
 	memset(&pending, 0, sizeof(pending));
 	snprintf(pending.profile, sizeof(pending.profile), "%.31s", profile);
 	if (module && loadable(module, reason, sizeof(reason))) {

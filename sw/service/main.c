@@ -81,8 +81,9 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	if (manifest_load(manifest_path, &manifest, error, sizeof(error)) != 0) {
+		// not fatal: the page still serves the radio and the spectrum, and shows this reason
 		fprintf(stderr, "%s\n", error);
-		return 1;
+		snprintf(manifest.problem, sizeof(manifest.problem), "%s", error);
 	}
 
 	// blocked before any thread starts so every thread inherits the mask and only sigwait sees them

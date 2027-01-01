@@ -1,47 +1,80 @@
 #!/bin/sh
-# Start the device service with the module files copied from the SD card
+# Start the device service with the module files copied from the SD card, and again whenever it dies
 
 . /etc/plutosky.conf
 
 INSTALL=/opt/plutosky
 PID_FILE=/var/run/plutosky-service.pid
+KEEPER_PID_FILE=/var/run/plutosky-keeper.pid
 LOG_FILE=/var/log/plutosky-service.log
 CARD=/mnt/sd
 
+# a service that dies this soon after its start gets the long wait before the next one
+SHORT_RUN_SECONDS=60
+
+# copies what it can: the service refuses a module whose files are missing or damaged, and says why
 # the card is read-only and unmounted again at once, so a power cut cannot damage it
 copy_module_files() {
 	n=0
 	while [ ! -b $SD_DEVICE ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 	mkdir -p $CARD $INSTALL/dfx
 	mount -t vfat -o ro $SD_DEVICE $CARD || return 1
-	cp $CARD/dfx-manifest.json $INSTALL/dfx/manifest.json &&
-		cp $CARD/*.bit.bin $CARD/*.dtbo $INSTALL/dfx/ &&
-		cp $CARD/manifest.json $INSTALL/bundle-manifest.json
-	result=$?
+	result=0
+	cp $CARD/dfx-manifest.json $INSTALL/dfx/manifest.json || result=1
+	cp $CARD/*.bit.bin $CARD/*.dtbo $INSTALL/dfx/ || result=1
+	cp $CARD/manifest.json $INSTALL/bundle-manifest.json || result=1
 	umount $CARD
 	return $result
+}
+
+# returns when the service ends with status 0, which it does only when asked to stop
+keep_running() {
+	while :; do
+		started=$(cut -d. -f1 /proc/uptime)
+		$INSTALL/bin/plutosky-service --dfx-manifest $INSTALL/dfx/manifest.json \
+			--bundle-manifest $INSTALL/bundle-manifest.json --ui-dir $INSTALL/ui \
+			--default-profile $DEFAULT_PROFILE \
+			--listen $USB_ADDRESS:$SERVICE_PORT,127.0.0.1:$SERVICE_PORT >> $LOG_FILE 2>&1 &
+		echo $! > $PID_FILE
+		wait $!
+		result=$?
+		[ $result -eq 0 ] && break
+		ran=$(($(cut -d. -f1 /proc/uptime) - started))
+		delay=1
+		[ $ran -lt $SHORT_RUN_SECONDS ] && delay=10
+		logger -t plutosky-service -p daemon.err "ended with status $result after $ran s, starting again in $delay s"
+		sleep $delay
+	done
+	rm -f $KEEPER_PID_FILE
+}
+
+# returns once the service is gone: until then it holds the port and the hardware
+stop_service() {
+	pid=$(cat $PID_FILE 2>/dev/null)
+	start-stop-daemon -K -q -p $PID_FILE || return 1
+	n=0
+	while [ -d /proc/$pid ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done
 }
 
 case "$1" in
 start)
 	printf "Starting plutosky-service: "
-	copy_module_files || { echo "FAIL: no module files on $SD_DEVICE"; exit 1; }
-	start-stop-daemon -S -b -m -p $PID_FILE -x /bin/sh -- -c \
-		"exec $INSTALL/bin/plutosky-service --dfx-manifest $INSTALL/dfx/manifest.json \
-		--bundle-manifest $INSTALL/bundle-manifest.json --ui-dir $INSTALL/ui \
-		--default-profile $DEFAULT_PROFILE \
-		--listen $USB_ADDRESS:$SERVICE_PORT,127.0.0.1:$SERVICE_PORT >> $LOG_FILE 2>&1" &&
-		echo "OK" || echo "FAIL"
+	copy_module_files || printf "module files missing on $SD_DEVICE, "
+	start-stop-daemon -S -q -b -m -p $KEEPER_PID_FILE -x /bin/sh -- "$0" keep && echo "OK" || echo "FAIL"
 	;;
 stop)
 	printf "Stopping plutosky-service: "
-	start-stop-daemon -K -q -p $PID_FILE && echo "OK" || echo "not running"
-	rm -f $PID_FILE
+	# the keeper first, or it would start the service again
+	start-stop-daemon -K -q -p $KEEPER_PID_FILE 2>/dev/null
+	stop_service && echo "OK" || echo "not running"
+	rm -f $KEEPER_PID_FILE $PID_FILE
 	;;
 restart)
 	"$0" stop
-	sleep 1
 	"$0" start
+	;;
+keep)
+	keep_running
 	;;
 *)
 	echo "Usage: $0 {start|stop|restart}"

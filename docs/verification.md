@@ -298,6 +298,8 @@ Fault runs, build host only:
 | a load of 6.5 s | a stream request queued behind it is answered `busy` after 5 s and not applied |
 | a different static design | no module loaded, every profile not loadable, mode requests refused |
 | the partial bitstream changed on disk | the mode request is refused, the running stream is untouched |
+| the default module's partial bitstream damaged before the start | `DEGRADED` with no module, the message names the hash; the other module loads (OPS-07) |
+| the manifest truncated, empty, with an incomplete entry, or missing | the service runs in `DEGRADED` with an empty module list and the reason; the radio and the spectrum work (OPS-07) |
 
 Each failed switch is also checked for one more `switch_failures` and for
 `profile` and `restored` in the error.  In every `DEGRADED` case the test

@@ -26,6 +26,8 @@ struct manifest_module {
 
 struct manifest {
 	char directory[256];
+	// why the file could not be used, empty when it was; the list then holds no module
+	char problem[160];
 	char static_commit[41];
 	bool static_clean;
 	int64_t static_commit_time;
@@ -33,7 +35,7 @@ struct manifest {
 	struct manifest_module modules[MANIFEST_MODULE_MAX];
 };
 
-/* Load and check a manifest file; on failure returns -1 with a reason in error */
+/* Load and check a manifest file; on failure returns -1 with a reason in error and lists no module */
 int manifest_load(const char *path, struct manifest *manifest, char *error, size_t error_size);
 
 const struct manifest_module *manifest_find_by_id(const struct manifest *manifest, unsigned module_id);

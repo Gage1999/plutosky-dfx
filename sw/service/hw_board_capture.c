@@ -96,6 +96,14 @@ static int find_device(void)
 	return result;
 }
 
+static int device_write(const char *file, const char *text)
+{
+	char path[352];
+
+	snprintf(path, sizeof(path), "%s/%s", device_dir, file);
+	return board_write_text(path, text);
+}
+
 void board_capture_open(void)
 {
 	if (find_device() != 0 || board_uio_open("capture-counters", 0, true, &counters) != 0) {
@@ -109,6 +117,9 @@ void board_capture_open(void)
 		board_uio_close(&counters);
 		return;
 	}
+	// a service that died recording left the buffer on: it would fill, and hold, every queued block
+	if (device_write("buffer/enable", "0") != 0)
+		fprintf(stderr, "board: cannot switch the capture buffer off\n");
 	available = true;
 }
 
@@ -122,14 +133,6 @@ void board_capture_close(void)
 bool hw_capture_available(void)
 {
 	return available;
-}
-
-static int device_write(const char *file, const char *text)
-{
-	char path[352];
-
-	snprintf(path, sizeof(path), "%s/%s", device_dir, file);
-	return board_write_text(path, text);
 }
 
 /* Enable RX1's I and Q, voltage0 and voltage1, and no other channel */

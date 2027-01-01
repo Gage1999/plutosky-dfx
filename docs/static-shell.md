@@ -338,9 +338,11 @@ Because the gate drives `tlast` itself, the DMA only ever sees frames of
 exactly the latched size.
 
 Padding needs the DMA to keep accepting, so the service keeps the DMA armed
-until `EGRESS_ACTIVE` is 0.  If the DMA was stopped first, the padding waits
-forever; the next open request abandons it, which is safe only because the
-service has reset the DMA in between.
+until `EGRESS_ACTIVE` is 0.  If the DMA was stopped first, or the service
+died inside a frame, the padding waits until a DMA is armed again and would
+arrive as the first frame.  So when the service arms the DMA and finds
+`EGRESS_ACTIVE` at 1, it takes the padding, resets the DMA and arms it again.
+An open request also abandons padding, the fallback if it never drains.
 
 A padded frame is not reliably marked invalid.  If the cut falls after the
 header, the buffer starts with a valid `magic` and ends in zeros.  The
@@ -356,7 +358,8 @@ Service start after boot:
 3. Wait for `STATUS.DECOUPLED` = 0
 4. Run the DFX-15 checks on the RM: identity, `SCRATCH`, self-test
 5. Read the RM's `FRAME_BYTES`, write it to `EGRESS_FRAME_BYTES`
-6. Arm the DMA and set `EGRESS_OPEN`
+6. Arm the DMA.  If `EGRESS_ACTIVE` is 1, a frame was cut off before: wait for
+   0, reset the DMA and arm it again.  Then set `EGRESS_OPEN`
 7. Set the RM's `RUN`
 8. Set `INGRESS_OPEN` with `CHANNEL_ENABLE`
 

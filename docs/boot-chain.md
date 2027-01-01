@@ -215,7 +215,7 @@ Start-up order, after Buildroot's own logging and device scripts:
 | `S41usbnet` | gives `usb0` its fixed address and starts `udhcpd`, which hands the host one address |
 | `S45sshkeys` | copies the SSH login keys and the host key from the SD card or the QSPI key store; see "SSH access" |
 | `S50avahi-daemon`, `S50dropbear` | mDNS name and SSH |
-| `S60plutosky` | mounts the SD card read-only, copies the module files and `manifest.json` to `/opt/plutosky`, unmounts, starts the device service on port 80 of the USB address and loopback |
+| `S60plutosky` | mounts the SD card read-only, copies the module files and `manifest.json` to `/opt/plutosky`, unmounts, starts the device service on port 80 of the USB address and loopback, and starts it again if it dies |
 
 Not started, unlike the vendor ramdisk: `iiod`, the vendor web server, the
 USB drive and serial functions, the firmware updater, Ethernet and Wi-Fi

@@ -429,12 +429,23 @@ script `S60plutosky`:
 | 1 | wait up to 5 s for the SD card, mount it read-only |
 | 2 | copy `dfx-manifest.json`, every `*.bit.bin` and `*.dtbo`, and the bundle's `manifest.json` into `/opt/plutosky`, then unmount the card |
 | 3 | start the service with `--default-profile`, `--bundle-manifest`, and `--listen` on the USB address and loopback |
+| 4 | stay as its keeper: when the service ends with any status but 0, log it to syslog and start it again after 1 s, or after 10 s when it ran for less than a minute |
 
 - Settings come from `/etc/plutosky.conf` in the root filesystem: the USB
   address, `SERVICE_PORT` (80) and `DEFAULT_PROFILE` (`null-v1`)
 - The module files are RAM copies; the service checks their hashes against
   the manifest before every switch, as after a deploy
-- `/etc/init.d/S60plutosky stop`, `start` and `restart` control it
+- `/etc/init.d/S60plutosky stop`, `start` and `restart` control it.  The
+  service ends with status 0 only when asked to stop, and the keeper then ends
+  too.  `stop` returns once the service is gone, after at most 5 s
+- A restarted service begins with `DEFAULT_PROFILE`; the radio keeps its
+  settings, and a recording or a stream in progress is cut
+- The kernel does not stop a recording whose service died: its DMA would fill
+  every queued block first, and the ring would stay taken that long.  The
+  restarted service switches the capture buffer off, which frees the ring
+- A file missing on the card, or damaged, does not stop the start.  Without a
+  usable manifest the service runs with an empty module list in `DEGRADED`, and
+  `dfx.last_error` says why; the page, the radio and the spectrum still work
 - `make svc-attach` records its URL in `build/svc/board-url`, so
   `make svc-board-test`, `make ui-board-test` and `make exit-test` run with
   nothing deployed
@@ -448,7 +459,7 @@ new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.
 | Step | Action |
 |---|---|
 | 1 | refuse if a partial bitstream or overlay differs from its hash in the DFX manifest |
-| 2 | stop a running service with `SIGTERM` and wait for it to exit |
+| 2 | stop the boot script's keeper, then a running service with `SIGTERM`, and wait for it to exit |
 | 3 | replace `/opt/plutosky` on the board: `bin/plutosky-service`, `dfx/manifest.json` with the files it names, and `ui/` when `--ui-dir` is given, which `make deploy` always does |
 | 4 | compare the hash of every installed file on the board |
 | 5 | start the service, wait for its status reply, write its URL to `build/svc/board-url` |
@@ -461,6 +472,7 @@ new root filesystem and on the vendor one alike.  It runs `tools/deploy-service.
 - `/opt/plutosky` is in RAM: a reboot brings back what the root filesystem
   holds, or nothing on the vendor ramdisk
 - Log: `/var/log/plutosky-service.log` on the board
+- A deployed service has no keeper: a crash stays visible
 - `make deploy DEPLOY_ARGS=--stop` stops the service and does nothing else
 - The firmware revision (`bundle_repo`) is `null` for a deployed service:
   only the start script passes `--bundle-manifest`

@@ -126,6 +126,9 @@ int manifest_load(const char *path, struct manifest *manifest, char *error, size
 	}
 	result = parse_manifest(root, manifest, error, error_size);
 	cJSON_Delete(root);
+	// a rejected manifest allows nothing, not even the entries read before the bad one
+	if (result != 0)
+		memset(manifest, 0, sizeof(*manifest));
 
 	// dirname may modify its argument, so it works on a copy
 	strcpy(path_copy, path);

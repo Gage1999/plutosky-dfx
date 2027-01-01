@@ -59,7 +59,7 @@ Updated 2026-12-31.  The state of each requirement is in the tables below.
 | 2. Control plane | Done 2026-12-31: the service starts at boot from the source-built root filesystem and `make phase2-test` passes (2026-11-15); a laptop used the page through the build host and directly over USB ("Laptop run" in [`measurements.md`](measurements.md#laptop-run)) |
 | 3. First DFX UI | Exit criterion met 2026-11-16: `make phase3-test`, 100 of 100 switches |
 | 4. Streaming modes | Exit criterion met for the 1 hour runs, 2026-12-04: every acceptance limit met for FM with the spectrum and for the recorder (`make long-run`, `make recorder-long-run`), and failed switches roll back on the board (`make failed-switch-test`).  8 hours of FM with the spectrum met them too, 2026-12-31; the 8 hour recorder run remains |
-| 5. Hardening | Not started |
+| 5. Hardening | In progress |
 
 | Scenario | Phase | Status |
 |---|---|---|
