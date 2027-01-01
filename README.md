@@ -94,8 +94,8 @@ Every target and setting is in [`docs/build.md`](docs/build.md); checks are in
 
 Version 1 is receive only and works on the board.  Still to do:
 
-- the last hardening tests: damaged files on the SD card, a power cut while the
-  card is written, and a module damaged on its way into the FPGA
+- the last hardening tests: a power cut while the card is written, and a module
+  damaged on its way into the FPGA
 
 Planned next, each as a module for the same partition: ADS-B, GOES HRIT and GPS
 L1.  The full plan is in

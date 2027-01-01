@@ -816,6 +816,8 @@ Pass, each case:
 
 Cable pulls and power cuts need someone at the board; their results are in
 [`measurements.md`](measurements.md#power-cut-and-lost-client-measurements).
+Damaged files on the SD card are tested by hand as well, because the test writes
+to the card: [`measurements.md`](measurements.md#damaged-file-measurements).
 
 ## Board test
 

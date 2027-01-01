@@ -296,6 +296,43 @@ them out and deletes them since then.
 Not covered: a real loss of power during a flash, where the card loses its
 supply too, and a mix of two releases, since old and new files were the same.
 
+## Damaged file measurements
+
+2027-01-01, release `38f11e5`, by hand.  The files the board starts from were not
+touched.
+
+Files damaged on the SD card, then a reboot:
+
+| Damaged | After the start |
+|---|---|
+| `fm_v1_partial.bit.bin`, 4 KB of zeros in the middle | `null-v1` as usual; `fm-v1` is refused for its hash, `spectrum-v1` loads |
+| `null_v1_partial.bit.bin`, cut in half | `DEGRADED`, the reason names the file; `fm-v1` loads and runs |
+| `null_v1.dtbo` and `manifest.json`, all zeros | the same; the bundle's commit is not reported |
+| `dfx-manifest.json`, all zeros | `DEGRADED`, the reason names the manifest; no module is listed |
+
+Unreadable files, in a FAT32 image in the board's memory that the start script
+reads instead of the card:
+
+| Broken | After the start |
+|---|---|
+| cluster chain of `fm_v1_partial.bit.bin`, from its middle on | `null-v1` as usual; `fm-v1` is refused for its hash |
+| cluster chain of `null_v1_partial.bit.bin` | `DEGRADED`, the reason names the file; `fm-v1` loads and runs |
+| cluster chain of `dfx-manifest.json` | `DEGRADED`, the reason names the manifest |
+| directory erased, or its chain pointing to itself | `DEGRADED`, the reason names the manifest; the start does not hang |
+| boot sector and FAT header erased | the same |
+
+Each time the page loads, the service does not restart, and the kernel logs no
+fault.  The radio and the spectrum work in every card case, and with the manifest
+or the file system gone.  In `DEGRADED` the page shows one line of advice
+([`ui.md`](ui.md)).
+
+With its files put back, the card holds the 16 files of the release again and the
+board starts as usual.
+
+Not covered: a card that stops answering while it is read, and damage to the
+files the board starts from (`BOOT.bin`, `uEnv.txt`, kernel, device tree, root
+filesystem), which need the card written again.
+
 ## Recorder measurements
 
 `make recorder-test` and `make recorder-gap-test`, 2026-12-01, static
