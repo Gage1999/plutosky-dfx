@@ -139,6 +139,28 @@ does not exist, so its apply fails.
 | `POST /api/v1/mode` for that entry | fails at `APPLY_OVERLAY`; `null-v1` is restored and streaming, `ACTIVE`, `restored` names it, `switch_failures` up by one |
 | `null-v1` overlay applied by hand with the manager's `flags` at 0 | loads as a partial image, static design untouched |
 
+## Audio during a download
+
+2026-12-31, `fm-v1` at 99.9 MHz while a 30.72 MSPS recording downloads at 24.5
+to 25.1 MB/s.  Lateness is the arrival of an audio frame on the host against
+the frames' own 40 ms clock; the browser's queue starts at 100 ms.  Downloads
+of 14 s, except the release's first five, which took 20 s:
+
+| Service | Runs | Median in a run | Worst in a run |
+|---|---|---|---|
+| release `467f2a1` | 10 | 14 to 27 ms, taken in 5 | 58 to 175 ms |
+| audio threads kept on CPU 1 | 3 | 12 ms | 20 to 24 ms |
+| the same with `tcp_nodelay` | 3 | 6 ms | 10 ms |
+| `tcp_nodelay` alone | 3 | 7 to 20 ms | 44 to 150 ms |
+
+- With no download: at most 2 ms, in every version
+- Pings during the downloads took at most 19 ms, and no packet was sent twice
+- Timed inside the service in two more runs: frames were at most 20 ms late at
+  the sender, one write took up to 71 ms, and frames queued behind it for up
+  to 116 ms
+- Why, and what the service does about it:
+  [`device-service.md`](device-service.md#layers), "Layers"
+
 ## Service crash measurements
 
 2026-12-31, release `467f2a1`, the service killed with `SIGKILL` and left to

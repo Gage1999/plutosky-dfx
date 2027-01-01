@@ -47,6 +47,13 @@ Rules:
   privilege, as on the build host, the service warns once and runs on.  A
   slow job on the hardware thread still holds the frames back: the egress
   ring keeps 16, and `counters.frame_wait_max_ms` shows the longest wait
+- the audio path's threads are kept on CPU 1.  The USB interrupt and its
+  network work run on CPU 0, and Linux lets a thread that sends from there do
+  the waiting network work first: during a full-rate download one 8 KB write
+  took up to 71 ms
+- `tcp_nodelay` is on.  CivetWeb sends a WebSocket frame as two writes, and
+  without it TCP holds the end of the frame until the client has confirmed
+  the rest
 
 ## Hardware layer
 

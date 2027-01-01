@@ -119,6 +119,9 @@ int main(int argc, char **argv)
 	server_options[count++] = "10000";
 	server_options[count++] = "request_timeout_ms";
 	server_options[count++] = "10000";
+	// a WebSocket frame is two writes: without this its tail waits for the client to confirm the rest
+	server_options[count++] = "tcp_nodelay";
+	server_options[count++] = "1";
 	server_options[count++] = "enable_directory_listing";
 	server_options[count++] = "no";
 	if (ui_dir) {

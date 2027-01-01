@@ -36,7 +36,10 @@ bool hwthread_call_within(hw_job_fn job, void *argument, unsigned wait_ms);
 /* Queue job(argument) and return at once; argument must stay valid until the job has run */
 int hwthread_post(hw_job_fn job, void *argument);
 
-/* Raise the calling thread to HWTHREAD_REALTIME_PRIORITY; without the privilege it warns once and runs on */
+/*
+ * Raise the calling thread to HWTHREAD_REALTIME_PRIORITY and keep it off the CPU that does the network work;
+ * without the privilege it warns once and runs on
+ */
 void hwthread_set_realtime(const char *who);
 
 #endif

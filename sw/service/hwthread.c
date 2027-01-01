@@ -2,6 +2,8 @@
  * The hardware thread: a worker that runs queued jobs one at a time, in arrival order,
  * and polls the hardware between them while asked to
  */
+// for CPU affinity
+#define _GNU_SOURCE
 #include "hwthread.h"
 
 #include <pthread.h>
@@ -12,6 +14,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// not CPU 0: the USB interrupt runs there, and a send from it first does a download's waiting network work
+#define REALTIME_CPU 1
 
 struct hw_job {
 	hw_job_fn run;
@@ -205,9 +210,16 @@ void hwthread_set_realtime(const char *who)
 	static bool warned;
 	struct sched_param priority = {.sched_priority = HWTHREAD_REALTIME_PRIORITY};
 	int result = pthread_setschedparam(pthread_self(), SCHED_FIFO, &priority);
+	cpu_set_t cpus;
 
+	if (result == 0) {
+		CPU_ZERO(&cpus);
+		CPU_SET(REALTIME_CPU, &cpus);
+		pthread_setaffinity_np(pthread_self(), sizeof(cpus), &cpus);
+		return;
+	}
 	// one warning for all threads: without the privilege every sender thread would repeat it
-	if (result != 0 && !__atomic_exchange_n(&warned, true, __ATOMIC_RELAXED))
+	if (!__atomic_exchange_n(&warned, true, __ATOMIC_RELAXED))
 		fprintf(stderr, "%s: running without real-time priority: %s\n", who, strerror(result));
 }
 

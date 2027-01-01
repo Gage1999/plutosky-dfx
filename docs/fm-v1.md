@@ -640,8 +640,11 @@ Rules:
 - The service's audio path, from the module's frame to the clients'
   sockets, runs at real-time priority, as the recorder's capture thread
   does.  While a recording downloaded at the link's full rate, a normal
-  thread was held off for up to 240 ms, more than the browser's buffer; a
-  real-time one for 36 ms
+  thread was held off for up to 240 ms, more than the browser's buffer.
+  Real-time priority alone was not enough: audio frames still came up to
+  175 ms late.  Kept on the CPU without the network work, and sent without
+  TCP's small-packet delay, they come at most about 10 ms late
+  ([`measurements.md`](measurements.md#audio-during-a-download))
 - Every audio frame goes to every client: 25 frames per second, exempt
   from the 20 per second limit that paces the other streams
 - The readouts travel in a 40-byte frame header, channel power in
