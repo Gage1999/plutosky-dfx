@@ -197,6 +197,7 @@ script that ends a hung one, both run from the board's memory on release
 | recording at 30.72 MSPS | 8 s | 10.4 s | `null-v1` |
 | `fm-v1` playing, frozen with `SIGSTOP` | 62 s | 28.9 s | `fm-v1` |
 
+- Release `38f11e5` on the SD card, which has both: the same times within 0.1 s
 - `fm-v1` comes back at its station with the radio's settings unchanged, and
   sends 4 s of audio frames without a gap
 - In headless Chromium the sound went on by itself 3.0 to 3.6 s after the

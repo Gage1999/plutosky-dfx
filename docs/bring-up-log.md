@@ -66,6 +66,18 @@ the front-panel port in that moment.  It agrees with the supply being at fault
 there, and the board should not be used on that port.  The start after it was
 good.
 
+Release `38f11e5` on the SD card, the same day:
+
+- `make board-test` with `--deploy`: 13 of 13
+- The release started from the card with the clock away: 7 clean failures, then
+  the page answers 7 s after the clock
+- Live link without the clock for 6 s and 11 s, driver unbound, host mode, PHY
+  silent for 8 s: all repaired
+
+When the controller goes away by itself, removing `usb0` afterwards logs three
+kernel warnings (`sysfs group ... not found for kobject 'usb0'`).  The network
+works after them.
+
 Limits:
 
 - The real fault was seen once and was not reproduced: that its PHY answers
