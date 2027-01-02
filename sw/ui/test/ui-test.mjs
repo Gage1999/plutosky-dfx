@@ -35,6 +35,9 @@ function check(description, passed, detail = '') {
   console.log(`${passed ? 'pass' : 'FAIL'}  ${description}${passed || !detail ? '' : `: ${detail}`}`);
 }
 
+// a tooltip is read at a glance
+const TOOLTIP_MAX = 70;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // the second module load of the main run fails: the first is the default profile, the second the test's mode request
@@ -148,8 +151,8 @@ async function run(base) {
     check('the page loads and its live link opens (UI-01)', true);
     check('the recorder and decoder settings start folded, the radio open',
       (await page.locator('button.fold').evaluateAll((list) => list.map((button) => `${button.textContent} ${button.getAttribute('aria-expanded')}`))).join(', ')
-        === 'Radio true, Recorder false, Decoder settings false');
-    for (const title of ['Recorder', 'Decoder settings']) {
+        === 'Radio true, Raw signal recorder false, Decoder settings false');
+    for (const title of ['Raw signal recorder', 'Decoder settings']) {
       const fold = page.locator('button.fold', { hasText: title });
       if (await fold.isVisible()) await fold.click();
     }
@@ -700,13 +703,17 @@ async function run(base) {
     const beyond = page.locator('.card.radio .outside');
     await beyond.hover();
     await tooltip.waitFor();
-    check('settings beyond the rated range are named as working, with a tooltip',
-      (await beyond.innerText()).startsWith("Works, but beyond the chip's rated range: Center frequency")
+    check('settings beyond the rated range are named, with a tooltip',
+      (await beyond.innerText()).startsWith("Outside the chip's rated range: Center frequency")
         && (await tooltip.innerText()).includes('325 MHz'), await beyond.innerText());
     await page.mouse.move(0, 0);
     const unexplained = await page.locator('.controls .field label').evaluateAll((labels) => labels
       .filter((label) => getComputedStyle(label).cursor !== 'help').map((label) => label.textContent));
     check('every setting beside the spectrum has a tooltip', unexplained.length === 0, unexplained.join(', '));
+    const source = await readFile(new URL('../src/help.ts', import.meta.url), 'utf8');
+    const texts = [...source.matchAll(/^  \[.*, ['"](.+)['"]\],$/gm)].map((match) => match[1]);
+    const long = texts.filter((text) => text.length > TOOLTIP_MAX);
+    check(`no tooltip is longer than ${TOOLTIP_MAX} characters`, texts.length > 30 && long.length === 0, `${texts.length} texts; ${long.join(' | ')}`);
     const changes = await page.evaluate(async () => {
       const counts = {};
       const numbers = ['#fm-queue', '#fm-rate', '#fm-signal-now', '#fm-swing-now', '#fm-level-now',
@@ -845,10 +852,42 @@ async function run(base) {
     await parkResult.waitFor({ timeout: 10000 });
     status = await getStatus();
     check('Reduce interference moves the center to the quietest spot near 98.0 MHz',
-      mock ? status.radio.center_frequency_hz === 97400000 : (await parkResult.innerText()).includes('quietest of 21 spots'),
+      mock ? status.radio.center_frequency_hz === 97400000 : (await parkResult.innerText()) === `Center moved to ${mega(Math.round(status.radio.center_frequency_hz / 1000) * 1000)} MHz.`,
       await parkResult.innerText());
 
-    await page.locator('#fm-record').click();
+    // out of range at 3.84 MSPS from every spot near 98.0 MHz
+    const farHz = 95100000;
+    const wide = status.radio;
+    await page.locator('#fm-station').fill('95.1');
+    await page.locator('#fm-station').press('Enter');
+    await statusWhen((latest) => latest.module?.parameters.station_hz === farHz);
+    await page.locator('#field-sample-rate').fill('3.84');
+    await page.locator('.card.radio button', { hasText: 'Apply' }).click();
+    const applied = page.locator('.card.radio .result', { hasText: 'Applied.' });
+    await applied.waitFor({ timeout: 10000 });
+    status = await getStatus();
+    const stationOffset = Math.abs(status.radio.center_frequency_hz - farHz);
+    check('a sample rate too narrow for the station is applied: the center moves, the station stays, and the page says so',
+      status.radio.sample_rate_sps === 3840000 && status.module?.parameters.station_hz === farHz
+        && stationOffset >= 149000 && stationOffset <= 1820100 && /Center moved to [\d.]+ MHz/.test(await applied.innerText()),
+      `center ${status.radio.center_frequency_hz}; ${await applied.innerText()}`);
+    check('the RF bandwidth narrows with the rate, the page says so, and no aliasing note is left',
+      status.radio.rf_bandwidth_hz === 3840000 && (await page.locator('#field-rf-bandwidth').inputValue()) === '3.84'
+        && (await applied.innerText()).startsWith('Applied. RF bandwidth narrowed to 3.84 MHz. Center moved')
+        && !(await page.locator('.card.radio .warnings').innerText()).includes('aliasing'),
+      `${status.radio.rf_bandwidth_hz} Hz; ${await applied.innerText()}; ${await page.locator('.card.radio .warnings').innerText()}`);
+    await page.locator('#field-sample-rate').fill(mega(wide.sample_rate_sps));
+    await page.locator('.card.radio button', { hasText: 'Apply' }).click();
+    await page.locator('.card.radio .result', { hasText: 'RF bandwidth widened' }).waitFor({ timeout: 10000 });
+    status = await getStatus();
+    check('the rate from before brings its RF bandwidth back',
+      status.radio.sample_rate_sps === wide.sample_rate_sps && status.radio.rf_bandwidth_hz === wide.rf_bandwidth_hz,
+      `${status.radio.sample_rate_sps}, ${status.radio.rf_bandwidth_hz}`);
+    await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: wide.center_frequency_hz }) });
+    await preset.click();
+    await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
+
+    await page.locator('#fm-record', { hasText: 'Record audio' }).click();
     await sleep(1000);
     await page.locator('#fm-play').click();
     await page.locator('#fm-underruns', { hasText: 'not playing' }).waitFor();
@@ -882,11 +921,11 @@ async function run(base) {
   // recorder card (UI-10, IQ-02, IQ-03)
   status = await getStatus();
   if (!status.capabilities.captures) {
-    check('the recorder card says the board cannot record', (await page.locator('.card.recorder .summary').innerText()).includes('cannot record'));
+    check('the recorder card says the board cannot record', (await page.locator('.card.recorder .outlook').innerText()) === 'This board cannot record.');
   } else {
     const recorder = (selector) => page.locator(`.card.recorder ${selector}`);
-    const recordButton = page.locator('.card.recorder .actions button', { hasText: 'Record' });
-    const stopButton = page.locator('.card.recorder .actions button', { hasText: 'Stop' });
+    const recordButton = page.locator('#recorder-record', { hasText: 'Record raw signal' });
+    const stopButton = page.locator('#recorder-record', { hasText: 'Stop recording' });
     const downloads = [];
     page.on('download', (download) => downloads.push(download));
     const nextDownload = async (suffix, timeoutMs = 30000) => {
@@ -910,16 +949,30 @@ async function run(base) {
     await putRate(4000000);
     status = await getStatus();
 
-    check('the recorder offers Record and describes what the radio rate means for the link',
-      !(await recordButton.isDisabled()) && (await stopButton.isDisabled()) && /^Records [\d.]+ MB\/s/.test(await recorder('.outlook').innerText()),
-      await recorder('.outlook').innerText());
+    const details = page.locator('.card.recorder-details table.values');
+    const startWindow = page.locator('dialog');
+    const idAtFirst = (await getStatus()).capture?.capture_id ?? 0;
+    await recordButton.click();
+    await startWindow.waitFor();
+    const outlook = await startWindow.locator('.hint').last().innerText();
+    await page.locator('#field-length').fill('-1');
+    await startWindow.locator('button.primary').click();
+    const refusal = await startWindow.locator('.field-error').filter({ hasText: 'length' }).innerText();
+    await page.locator('#field-length').fill('');
+    await page.keyboard.press('Escape');
+    await startWindow.waitFor({ state: 'detached' });
+    check('Record raw signal asks in a window, which gives the data rate and refuses a bad length; closed, it records nothing',
+      /^Records [\d.]+ MB\/s/.test(outlook) && refusal === 'enter a length above 0' && !(await recordButton.isDisabled())
+        && (await stopButton.count()) === 0 && ((await getStatus()).capture?.capture_id ?? 0) === idAtFirst, `${outlook}; ${refusal}`);
 
-    /* Records with the given length and note; returns the finished capture and its two downloads */
-    const recordOnce = async (seconds, note, during) => {
+    /* Records with the given length, note and file name; returns the finished capture and its two downloads */
+    const recordOnce = async (seconds, note, during, name = '') => {
       const idBefore = (await getStatus()).capture?.capture_id ?? 0;
+      await recordButton.click();
+      await page.locator('#field-file-name').fill(name);
       await page.locator('#field-length').fill(seconds);
       await page.locator('#field-note').fill(note);
-      await recordButton.click();
+      await startWindow.locator('button.primary').click();
       const data = await nextDownload('.sigmf-data');
       if (during) await during();
       const capture = (await captureWhen((latest) => latest.capture_id > idBefore && latest.state === 'done')).capture;
@@ -932,60 +985,77 @@ async function run(base) {
     if (options.spawn) {
       const { capture, data, meta } = await recordOnce('1', 'ui-test gap');
       const text = await recorder('.result').innerText();
-      check('a recording that loses samples says how many, why, and where the file ends (UI-10)',
-        capture.end_reason === 'samples_lost' && text.startsWith('Ended early') && text.includes(capture.lost_samples.toLocaleString('en-US'))
-          && text.includes('free blocks were waiting') && (await recorder('.result.error').count()) === 1, text);
+      const exact = (await details.innerText()).replace(/\s+/g, ' ');
+      check('a recording that loses samples says so in one sentence, the diagnostics how many and why (UI-10)',
+        capture.end_reason === 'samples_lost' && /^Ended early after [\d.]+ s: samples were lost\.$/.test(text)
+          && (await recorder('.result.error').count()) === 1 && exact.includes(`${capture.lost_samples.toLocaleString('en-US')} samples`)
+          && exact.includes('DMA refilled late'), `${text}; ${exact}`);
       check('the saved file ends at the sample before the gap',
         (await fileSize(data)) === capture.samples * 4, `${await fileSize(data)} bytes, ${capture.samples} samples`);
       check('the metadata places the gap', (await metaOf(meta)).global?.['plutosky:lost_at_sample'] === capture.samples);
     }
 
     {
-      const { capture, data, meta } = await recordOnce('0.25', 'ui-test limit');
+      const { capture, data, meta } = await recordOnce('0.25', 'ui-test limit', undefined, 'Roof antenna 7/8 caf\u00e9');
       const expectedSamples = Math.round(0.25 * capture.sample_rate_sps);
       check('Record starts a recording whose data the browser saves under its file name (IQ-02)',
         data !== null && data.suggestedFilename() === `${capture.file_name}.sigmf-data`, data?.suggestedFilename());
+      check('both files have the name typed, without the characters a file system or the service refuses',
+        data?.suggestedFilename() === 'Roof antenna 7-8 caf-.sigmf-data' && meta?.suggestedFilename() === 'Roof antenna 7-8 caf-.sigmf-meta',
+        `${data?.suggestedFilename()}, ${meta?.suggestedFilename()}`);
       check('a recording with a length ends there, and the page says so',
         capture.end_reason === 'limit' && capture.samples === expectedSamples
-          && (await recorder('.result').innerText()).startsWith('Reached its length'), `${capture.end_reason}, ${capture.samples}`);
+          && /^Saved [\d.]+ s, [\d.]+ MB\.$/.test(await recorder('.result').innerText()), `${capture.end_reason}, ${capture.samples}`);
       check('the saved data holds every sample', (await fileSize(data)) === expectedSamples * 4, `${await fileSize(data)} bytes`);
       const metadata = await metaOf(meta);
       check('the metadata is saved by itself, with the note, the rate and the sample count (IQ-03)',
         meta !== null && meta.suggestedFilename() === `${capture.file_name}.sigmf-meta`
           && metadata.global?.['core:description'] === 'ui-test limit' && metadata.global?.['core:sample_rate'] === capture.sample_rate_sps
           && metadata.global?.['plutosky:samples'] === expectedSamples, JSON.stringify(metadata.global ?? {}));
-      check('a Save metadata link stays on the card', (await recorder('.meta-link').getAttribute('href')) === capture.meta_url);
+      check('a Save metadata link stays in the diagnostics',
+        (await page.locator('.card.recorder-details .meta-link').getAttribute('href')) === capture.meta_url);
     }
 
     {
-      const radioHeld = page.locator('.card.radio .result.note', { hasText: 'Held by recording' });
+      const radioHeld = page.locator('.card.radio .result.note', { hasText: 'Locked while recording' });
       let heldShown = false;
       let applyOff = false;
       let progressShown = '';
+      let stateShown = '';
       const { capture, data } = await recordOnce('', 'ui-test stop', async () => {
         await captureWhen((latest) => latest.state === 'recording', 15000);
         await frequency.fill(mega(status.radio.center_frequency_hz + 1e6));
         await sleep(1500);
         heldShown = await radioHeld.isVisible();
         applyOff = await radioApply.isDisabled();
-        progressShown = await recorder('table.values').innerText();
+        stateShown = await recorder('#recorder-state').innerText();
+        progressShown = await details.innerText();
         await page.locator('.card.radio button', { hasText: 'Revert' }).click();
         await stopButton.click();
       });
       check('while recording the radio card is held and Apply is off, even with an edit',
         heldShown && applyOff, `note ${heldShown}, Apply off ${applyOff}`);
-      check('the card shows the recording\'s progress: signal captured, sent, buffer',
-        progressShown.includes('Signal captured') && progressShown.includes('samples') && /Buffer\s+[\d.]+ MiB of [\d.]+ MiB/.test(progressShown),
-        progressShown.replace(/\s+/g, ' '));
+      check('the card shows the time and size recorded, and nothing more; the exact progress is in the diagnostics',
+        /^[\d.]+ m?s, [\d.]+ MB$/.test(stateShown) && (await recorder('table').count()) === 0 && progressShown.includes('Signal captured') && progressShown.includes('samples') && /Buffer\s+[\d.]+ MiB of [\d.]+ MiB/.test(progressShown),
+        `${stateShown}; ${progressShown.replace(/\s+/g, ' ')}`);
       check('Stop ends the recording, and the page says so (UI-10)',
-        capture.end_reason === 'stopped' && (await recorder('.result').innerText()).startsWith('Stopped'), capture.end_reason);
+        capture.end_reason === 'stopped' && (await recorder('.result').innerText()).startsWith('Saved'), capture.end_reason);
       check('the saved data holds every captured sample', (await fileSize(data)) === capture.samples * 4,
         `${await fileSize(data)} bytes, ${capture.samples} samples`);
       check('after the recording the radio card is free again and Record is offered',
-        !(await radioHeld.isVisible()) && !(await recordButton.isDisabled()));
+        !(await radioHeld.isVisible()) && (await recordButton.isEnabled()));
     }
-    await page.locator('#field-length').fill('');
-    await page.locator('#field-note').fill('');
+    {
+      const other = await browser.newPage();
+      await other.goto(`${base}/`);
+      await other.locator('header .badge[data-link="live"]').waitFor();
+      await other.locator('.card.recorder-details').waitFor({ state: 'attached' });
+      await sleep(500);
+      const said = await other.locator('.card.recorder .card-content').textContent();
+      check('a page says nothing of a recording it did not start; its diagnostics do',
+        said === 'Record raw signal' && /Ended\s*stopped/.test(await other.locator('.card.recorder-details').textContent()), said);
+      await other.close();
+    }
     await putRate(rateBefore);
   }
 
@@ -1156,9 +1226,16 @@ async function runFmRecording() {
     const live = page.locator('header .badge[data-link="live"]');
     const record = page.locator('#fm-record');
     const shown = page.locator('#fm-record-state');
-    const stop = async () => {
-      const [saved] = await Promise.all([page.waitForEvent('download'), record.click()]);
+    const nameInput = page.locator('#file-name');
+    let savedAs = '';
+    /* Stops the recording and closes the name window with this name, or with Escape when there is none */
+    const stop = async (name) => {
+      await record.click();
+      await nameInput.waitFor();
+      if (name) await nameInput.fill(name);
+      const [saved] = await Promise.all([page.waitForEvent('download'), nameInput.press(name ? 'Enter' : 'Escape')]);
       await shown.filter({ hasText: 'Saved' }).waitFor();
+      savedAs = saved.suggestedFilename();
       return readWav(saved);
     };
     // the mock repeats one tone every 48 samples, so each sample tells where in the stream it belongs
@@ -1193,13 +1270,15 @@ async function runFmRecording() {
     // Playwright's close() shows no dialog here; a reload refused in the dialog never ends, so it times out
     await page.reload({ timeout: 1000 }).catch(() => {});
     check('leaving the page while it records asks first', dialog === 'beforeunload', dialog);
-    let sound = await stop();
+    let sound = await stop('Morning show 7/8.wav');
+    check('a recording the user stops is saved under the name typed in the window, made safe for a file',
+      savedAs === 'Morning show 7-8.wav', savedAs);
     const peak = sound ? 20 * Math.log10(Math.max(...sound.subarray(0, 4800)) / 32768) : NaN;
     check('with the sound off and the volume at 0 the file holds the sound at the decoder\'s level (NBFM-04)',
       sound !== null && Math.abs(peak + 4.08) <= 0.1, `${sound?.length} samples, peak ${peak.toFixed(2)} dBFS`);
     check('lost frames are silent in the file, as long as they were, and the page says so',
       sound !== null && Math.abs(silentSamples(sound) - 5 * 1920) <= 2 && keepsTime(sound)
-        && /^Saved \d\.\d s\. 0\.2 s did not arrive and is silent\.$/.test(await shown.innerText()),
+        && /^Saved \d\.\d s\. 0\.2 s is missing\.$/.test(await shown.innerText()),
       `${sound && silentSamples(sound)} silent samples; in time ${sound && keepsTime(sound)}; ${await shown.innerText()}`);
 
     await record.click();
@@ -1211,10 +1290,12 @@ async function runFmRecording() {
     await put({ frame_samples: 960 });
     await sleep(1000);
     sound = await stop();
+    check('closing the name window with no name saves under the general name',
+      /^plutosky-\d{8}T\d{6}Z-95\.1MHz-fm\.wav$/.test(savedAs), savedAs);
     const ending = await shown.innerText();
     check('a recording goes on through a lost connection, silent for that time, and through a new stream epoch',
-      sound !== null && sound.length > 48000 && silentSamples(sound) > 1920 && ending.includes('is silent.')
-        && ending.endsWith('The stream restarted, so some sound is left out.'), `${sound?.length} samples; ${ending}`);
+      sound !== null && sound.length > 48000 && silentSamples(sound) > 1920
+        && /^Saved [\d.]+ s\. Some sound is missing: the stream restarted\.$/.test(ending), `${sound?.length} samples; ${ending}`);
     return true;
   } catch (error) {
     console.error(`ui-test: the recording checks stopped early: ${error.message.split('\n')[0]}`);

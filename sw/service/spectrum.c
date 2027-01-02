@@ -461,7 +461,7 @@ cJSON *spectrum_update(const cJSON *request, struct api_error *error)
 		}
 	}
 	if (!hwthread_call_within(update_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
-		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		return NULL;
 	}
 	return job.reply;

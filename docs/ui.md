@@ -16,8 +16,8 @@ A click on the spectrum tunes, and frequencies have step buttons.  See
 |---|---|
 | App bar, top | loaded decoder, center and rate, and the state badge; stays at the top while the page scrolls |
 | Main column | the spectrum card.  In a window at least 1100 by 780 pixels it stays in view while the controls scroll, and fills the window's height |
-| Control column, right | Decoder, FM radio, Radio, Recorder, Decoder settings, in that order |
-| Diagnostics, bottom | three columns, Stream and FM audio, Spectrum and Counters, System, in a section that starts closed; below 1100 pixels two, with System across the bottom, and below 760 one.  Whether it is open is kept in the browser |
+| Control column, right | Decoder, FM radio, Radio, Raw signal recorder, Decoder settings, in that order |
+| Diagnostics, bottom | three columns, Stream, FM audio and IQ recording, Spectrum and Counters, System, in a section that starts closed; below 1100 pixels two, with System across the bottom, and below 760 one.  Whether it is open is kept in the browser |
 
 Below 1100 pixels wide the control column follows the spectrum.  Below
 600 pixels labels sit above their controls.
@@ -31,14 +31,18 @@ Below 1100 pixels wide the control column follows the spectrum.  Below
 - A live number changes at most twice a second (`setReading` in
   `src/dom.ts`), so it can be read; bars and plots move with every frame.
   Words, such as the squelch state, and a newly pointed bin show at once
-- Clicking the title of Radio, Recorder or Decoder settings folds the card.
+- Clicking the title of Radio, Raw signal recorder or Decoder settings folds the card.
   The last two start folded; the choice is kept in the browser.  A running
   recording unfolds the recorder
 - The Radio card names the settings beyond the chip's rated range in a line
   under the form
 - Tooltips explain the settings, meters and main diagnostics, on hover or when
   a button or list is reached with the keyboard.  All texts are in one list
-  in `src/help.ts`, each with the selector it belongs to
+  in `src/help.ts`, each with the selector it belongs to, and at most 70
+  characters long
+- Errors, warnings and notes are one short sentence: what happened, and what to
+  do where there is something to do.  Exact numbers and causes are in
+  Diagnostics
 - Frequencies are tuned from the spectrum or stepped at their fields, see
   "Tuning"
 
@@ -85,10 +89,11 @@ The radio's center and the FM station have a step button on each side:
 | FM radio | while `fm-v1` is loaded: Play and Stop, volume, Record with the length and size so far, the station with presets, Reduce interference, the signal strength, modulation and loudness meters, and the squelch state while a squelch is set | audio frames (type 1, `AUDIO_S32`) with their readouts, `module.readouts` in status; `PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park` |
 | Spectrum | the static spectrum, whatever module is loaded: its settings, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
 | Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
-| Recorder | Record and Stop, an optional length and note, the progress of the latest recording, how it ended and what was lost | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
+| Raw signal recorder | start, with an optional file name, length and note, and stop; the time and size recorded, and how it ended | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
 | Radio | five of the receive settings as a form, limits, lasting warnings | `radio` and `capabilities` in status; `PUT /api/v1/radio` |
 | Decoder settings | the loaded module's parameters as a form | `PUT /api/v1/mode/parameters` |
 | FM audio | while `fm-v1` is loaded: the exact meter readings, frequency offset, underruns, the audio queued, playback rate and audio dropped | as for FM radio |
+| IQ recording | once there is a recording: its file, tuning, samples, bytes sent, buffer, end and losses, and its metadata | as for Raw signal recorder |
 | Spectrum, under Diagnostics | the FFTs per row, the share of the signal used, the row rate and the eight counters of the static spectrum | `spectrum` in status |
 | Stream | start and stop, what this page received | `PUT /api/v1/stream`, binary frames |
 | Counters | the twelve counters of the status reply (SVC-08) | `status` events |
@@ -123,7 +128,8 @@ stays off until the service restarts.
   `GET /api/v1/status` once, since those change fields the `status` event
   does not carry (module parameters, the gain range)
 - If the socket closes the page retries it after 1 s, doubling to 5 s, and
-  meanwhile reads status every 2 s.  The badge then says "Polling".
+  meanwhile reads status every 2 s.  The badge then says
+  "Reconnecting".
   This is also what a fifth page sees: the service allows four sockets
 - A form field follows the device value until it is edited.  An edited field
   is highlighted and keeps its text while live values keep arriving
@@ -132,7 +138,8 @@ stays off until the service restarts.
   service, whose limits come from the driver; its error is shown at the
   field the reply names
 - After a radio change the form shows the read-back.  When that differs from
-  the request, or the service adjusted the gain, a note says so
+  the request, or the service moved another setting to fit it (the gain, the
+  RF bandwidth, the center), a note says so
 - The gain field is editable only in `manual` gain mode; in the automatic
   modes it shows the gain the chip has chosen
 - The antenna port is not on the page: this board wires one, so there is
@@ -162,8 +169,8 @@ the title.
   sent in Hz
 - A `number` that `accepts_off` takes the word off in place of a number
 - A required parameter's hint says "required" in place of a default
-- A change of `live` parameters only says "Applied to the running stream":
-  it makes no new epoch.  Any other change on a running stream restarts it
+- A change of `live` parameters makes no new epoch.  Any other change on a
+  running stream restarts it, and the card says so
 - The rules are in `src/parameters.ts`, shared with the decoder card
 
 ## Decoder card
@@ -202,7 +209,7 @@ Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
   when another module runs
 - Volume scales the sound after the level meter; it is kept in local
   storage
-- Record saves the decoder's audio as a WAV file, see
+- "Record audio" saves the decoder's audio as a WAV file, see
   [Recording the sound](#recording-the-sound)
 - Station: typed in MHz and sent by Tune or Enter, a live change with no
   new epoch.  It can also be stepped or picked on the spectrum, see
@@ -252,49 +259,61 @@ for it.  Raw IQ is recorded by another card, see
 | Item | Behavior |
 |---|---|
 | File | WAV, 48 kHz, mono, 16 bit: 5.8 MB per minute.  The module sends 24 bit; the lower 8 are left out |
-| Name | `plutosky-<UTC time>-<station>-fm.wav`, with the station at the start |
+| Name | asked for in a window after "Stop recording".  Left empty, or closed with Escape: `plutosky-<UTC time>-<station>-fm.wav`, with the station at the start.  Characters a file system refuses become `-` |
 | Source | the frames as they arrive, before the player: the volume, underruns and dropped audio do not change the file, and Play can be off |
 | Lost frames | filled with silence of the same length, found by the sequence number, also over a lost connection.  The card says how much |
 | New stream epoch | the file goes on without a gap, since the time missed is not known, and the card says so |
-| End | "Stop recording", another decoder, or 4 hours (1.4 GB): the browser holds the file until it is saved |
+| End | "Stop recording", another decoder, or 4 hours (1.4 GB): the browser holds the file until it is saved.  The last two save under the general name without asking, as nobody may be there |
 | Leaving the page | the browser asks first; the recording is lost if the user leaves |
 
 ## Recorder card
 
 The recorder is in `src/recorder.ts`; the API and the file format are in
-[`recorder.md`](recorder.md).
+[`recorder.md`](recorder.md).  The card is titled "Raw signal recorder" and its
+button "Record raw signal", so it is not taken for "Record audio" on the FM
+card, which saves the sound ([Recording the sound](#recording-the-sound)).
 
-- Record sends `POST /api/v1/captures` with the laptop's clock as
+- "Record raw signal" opens a window for a file name, a length and a note, all
+  optional.  The name is asked before the recording, not after as for FM: the
+  browser names the file when the download begins.  Cancel or Escape records
+  nothing
+- "Start recording" sends `POST /api/v1/captures` with the laptop's clock as
   `client_time`, the length in seconds times the radio's sample rate as
-  `max_samples` when one is typed, and the note as `description`.  It then
+  `max_samples`, the note as `description` and the name as `file_name`.
+  Characters the service refuses in a name become `-`.  The page then
   starts the data download as a link click, so the browser's own download
   manager saves the file as it arrives.  Starting that download starts the
   recording
 - When a recording this page started is done, the page saves its metadata
-  by itself.  The "Save metadata" link stays on the card for the latest
-  recording, for a reload or a browser that blocked the second download:
+  by itself.  A "Save metadata" link for the latest recording is in the
+  diagnostics, for a reload or a browser that blocked the second download:
   Chrome asks once per site before a download no click started
-- Stop sends `DELETE`.  The capture ends with the block being filled, and
-  the rest of the buffer is still sent
-- Record is off while a recording is armed, recording or draining, from
-  this page or another.  The radio card's Apply is off then too, with a
-  note: the service refuses radio changes while a recording holds the radio
-- Progress, from the `capture` object of the status and `capture` events,
-  once a second: file name, tuning, elapsed time on this page, signal
-  captured in seconds and samples, bytes sent and the send rate, the
-  buffer in use as a bar and in MiB, when the buffer will fill, and samples
-  lost
+- During a recording the same button is "Stop recording".  It sends `DELETE`:
+  the capture ends with the block being filled, and the rest of the buffer is
+  still sent, with the button off meanwhile.  It stops a recording of another
+  page too
+- The card speaks only of recordings this page started.  How an earlier one or
+  one of another page ended is in the diagnostics
+- The radio card's Apply is off during a recording, with a note: the service
+  refuses radio changes while a recording holds the radio
+- The card shows the time and size recorded.  Once a tenth of the buffer is in
+  use and it is filling, it also says when the recording will end by itself
+- The exact progress is the "IQ recording" card in the diagnostics, from the
+  `capture` object of the status and `capture` events, once a second: file
+  name, tuning, elapsed time on this page, signal captured in seconds and
+  samples, bytes sent and the send rate, the buffer in use in MiB, when the
+  buffer will fill, how it ended, and the samples lost with the cause.  Bytes
+  sent are those the board handed to the network; it cannot know what the browser
+  kept
 - The send rate is measured over the last 3 s of updates.  "Buffer full
   in" is the free buffer over the difference between the radio's data rate
   and that send rate; "not filling" when the radio is no more than 5 %
   faster than the link
-- When the recording is done the card says how it ended, in words: green
-  for a stop or its length, amber for a full buffer, red for lost samples,
-  a cancelled download, no download, or a fault.  For lost samples it
-  gives the count, the time, the cause and where the file ends
-- Before a recording the card states the data rate to save, 4 bytes per
-  sample, and once a recording has finished whether the link should keep
-  up.  It compares with the highest send rate that recording reached, which the browser keeps in local storage: no link
+- When the recording is done the card says how long and how large the file is,
+  or why it ended early: green for a stop or its length, amber for a full
+  buffer, red for lost samples, an interrupted download, no download, or a fault
+- The window states the data rate to save, 4 bytes per sample, and when the
+  link is known to be slower, after how long the recording will end.  It compares with the highest send rate that recording reached, which the browser keeps in local storage: no link
   speed is built in (NET-08)
 
 ## Spectrum view

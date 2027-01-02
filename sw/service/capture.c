@@ -32,7 +32,7 @@
 // how long a gap may take to end, and its block to fill, before the capture stops anyway
 #define GAP_SETTLE_MS 2500
 #define DESCRIPTION_MAX 200
-#define FILE_NAME_MAX 96
+#define FILE_NAME_MAX 120
 #define REALTIME_PRIORITY 50
 // times of the latest block releases, for the free blocks at a gap: a gap is found within a block of it
 #define RELEASE_HISTORY 256
@@ -79,7 +79,7 @@ struct recording {
 	int64_t client_time_ms;
 	uint64_t max_samples;
 	char description[DESCRIPTION_MAX + 1];
-	char file_name[FILE_NAME_MAX];
+	char file_name[FILE_NAME_MAX + 1];
 	struct moment created, started, ended;
 	struct hw_capture_ring ring;
 	uint32_t ring_setup_ms;
@@ -241,6 +241,20 @@ static bool parse_client_time(const char *text, int64_t *ms)
 	return true;
 }
 
+/* A name every laptop's file system takes, and never a path; it goes in a quoted header field as it is */
+static bool valid_file_name(const char *name)
+{
+	size_t length = strlen(name);
+
+	if (length == 0 || length > FILE_NAME_MAX || name[0] == '.' || name[0] == ' ')
+		return false;
+	for (const char *at = name; *at; at++) {
+		if (*at < 0x20 || *at > 0x7E || strchr("\\/:*?\"<>|", *at))
+			return false;
+	}
+	return true;
+}
+
 static bool parse_request(const cJSON *body, struct recording *recording, struct api_error *error)
 {
 	const cJSON *item;
@@ -274,6 +288,13 @@ static bool parse_request(const cJSON *body, struct recording *recording, struct
 				return false;
 			}
 			snprintf(recording->description, sizeof(recording->description), "%s", item->valuestring);
+		} else if (strcmp(item->string, "file_name") == 0) {
+			if (!cJSON_IsString(item) || !valid_file_name(item->valuestring)) {
+				api_error_set(error, 400, "invalid_value", "file_name",
+					      "file_name must be a plain name of at most 120 characters");
+				return false;
+			}
+			snprintf(recording->file_name, sizeof(recording->file_name), "%s", item->valuestring);
 		} else {
 			api_error_set(error, 400, "unknown_field", item->string, "%.40s is not a capture setting", item->string);
 			return false;
@@ -282,10 +303,13 @@ static bool parse_request(const cJSON *body, struct recording *recording, struct
 	return true;
 }
 
+/* Name the recording by its date, frequency and rate, unless the request named it */
 static void name_file(struct recording *recording)
 {
 	char time_text[24], frequency[24], rate[24];
 
+	if (recording->file_name[0])
+		return;
 	if (!recording->has_client_time) {
 		snprintf(recording->file_name, sizeof(recording->file_name), "plutosky-capture-%u", recording->id);
 		return;
@@ -719,7 +743,7 @@ cJSON *capture_create(const cJSON *request, struct api_error *error)
 	pthread_mutex_lock(&lock);
 	if (creating || shutting_down || (latest && latest->state != STATE_DONE)) {
 		pthread_mutex_unlock(&lock);
-		api_error_set(error, 409, "busy", NULL, "a recording is armed, recording or draining");
+		api_error_set(error, 409, "busy", NULL, "a recording is already running");
 		return NULL;
 	}
 	// from here the radio is held: a radio change queued after this point is refused
@@ -738,7 +762,7 @@ cJSON *capture_create(const cJSON *request, struct api_error *error)
 	if (!parse_request(request, recording, error))
 		goto refused;
 	if (!read_moment(&recording->created) || !recording->created.radio_read) {
-		api_error_set(error, 409, "busy", NULL, "the radio could not be read behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		goto refused;
 	}
 	recording->started = recording->created;
@@ -846,7 +870,7 @@ static void give_back(struct recording *recording, unsigned index)
 bool capture_send_data(struct mg_connection *connection, unsigned id, struct api_error *error)
 {
 	struct recording *recording;
-	char file_name[FILE_NAME_MAX];
+	char file_name[FILE_NAME_MAX + 1];
 	bool sent_all = true;
 
 	pthread_mutex_lock(&lock);

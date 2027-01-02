@@ -42,6 +42,10 @@
 #define COUNTS_PER_TURN 65536.0
 #define WINDOW_SAMPLES 8192
 #define CHANNEL_HALF_WIDTH_HZ 100000LL
+// the radio leaves a bump at its center; from here on the channel filter removes it
+#define CENTER_CLEARANCE_HZ 150000LL
+// a center reads back a few Hz off the one asked for
+#define CENTER_STEP_HZ 10
 // CHANNEL_POWER of a full-scale tone when R is a power of two; one step is 10 log10(2) / 256 dB
 #define FULL_SCALE_POWER 11264.0
 #define DB_PER_POWER_STEP 0.011758984205624
@@ -60,6 +64,7 @@
 #define PARK_SPOT_HZ 100000LL
 #define PARK_SPOTS_EACH_SIDE 10
 #define PARK_SPOTS (2 * PARK_SPOTS_EACH_SIDE + 1)
+#define PARK_REACH_HZ (PARK_SPOTS_EACH_SIDE * PARK_SPOT_HZ)
 // two windows of 34 ms are needed per spot; a stalled module must not hold the hardware thread
 #define PARK_WINDOW_TIMEOUT_NS 500000000LL
 #define WAIT_POLL_NS 2000000L
@@ -155,17 +160,32 @@ static int64_t usable_offset_hz(int64_t rate_sps, int64_t bandwidth_hz)
 	return half - CHANNEL_HALF_WIDTH_HZ;
 }
 
-static bool station_reachable(int64_t station_hz, int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz,
-			      const char *field, struct api_error *error)
+static bool station_reachable(int64_t station_hz, int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz)
 {
-	int64_t offset = station_hz - center_hz, usable = usable_offset_hz(rate_sps, bandwidth_hz);
+	return llabs(station_hz - center_hz) <= usable_offset_hz(rate_sps, bandwidth_hz) + CENTER_STEP_HZ;
+}
 
-	if (llabs(offset) <= usable)
-		return true;
-	api_error_set(error, 409, "wrong_state", field,
-		      "the station would be %lld Hz from the center, outside the usable %lld Hz either side",
-		      (long long)offset, (long long)usable);
-	return false;
+/*
+ * The centers a park may choose from at these settings, all in reach of the station and clear of its channel, and the
+ * center to read them from; with none, in a band too narrow for that, middle is the best center there is
+ */
+static int park_spots(int64_t station_hz, int64_t rate_sps, int64_t bandwidth_hz, int64_t *middle, int64_t *spots)
+{
+	int64_t usable = usable_offset_hz(rate_sps, bandwidth_hz);
+	int count = 0;
+
+	*middle = LOAD_CENTER_HZ;
+	if (llabs(station_hz - LOAD_CENTER_HZ) + PARK_REACH_HZ > usable)
+		*middle = (station_hz + PARK_SPOT_HZ / 2) / PARK_SPOT_HZ * PARK_SPOT_HZ;
+	for (int i = -PARK_SPOTS_EACH_SIDE; i <= PARK_SPOTS_EACH_SIDE; i++) {
+		int64_t spot = *middle + i * PARK_SPOT_HZ, offset = llabs(station_hz - spot);
+
+		if (offset >= CENTER_CLEARANCE_HZ && offset <= usable && llabs(spot - *middle) <= usable)
+			spots[count++] = spot;
+	}
+	if (count == 0)
+		*middle = station_hz + (usable > 0 ? usable : 0);
+	return count;
 }
 
 static uint32_t clamp_register(double value, double low)
@@ -228,13 +248,14 @@ bool fm_setup(const int64_t *values, const struct hw_radio *radio, struct hw_str
 
 	if (!decimation) {
 		api_error_set(error, 409, "wrong_state", NULL,
-			      "fm-v1 needs a sample rate that is a whole multiple of 480 kHz from 2.4 to 61.44 MSPS, not %lld",
-			      (long long)radio->sample_rate_sps);
+			      "the sample rate must be a multiple of 480 kHz");
 		return false;
 	}
 	if (!station_reachable(values[FM_STATION_HZ], radio->center_frequency_hz, radio->sample_rate_sps,
-			       radio->rf_bandwidth_hz, "station_hz", error))
+			       radio->rf_bandwidth_hz)) {
+		api_error_set(error, 409, "wrong_state", "station_hz", "the station is out of range");
 		return false;
+	}
 	full_scale = full_scale_power(decimation);
 	{
 		const uint32_t registers[][2] = {
@@ -264,6 +285,38 @@ bool fm_radio_ready(const int64_t *parameters)
 	struct hw_radio radio;
 
 	return hw_read_radio(&radio) == 0 && fm_setup(parameters, &radio, &unused_setup, &unused_error);
+}
+
+/* The nearest rate that is a whole multiple of 480 kHz from 2.4 to 61.44 MSPS */
+static int64_t nearest_rate(int64_t rate_sps)
+{
+	int64_t r = (rate_sps + RATE_PER_DECIMATION / 2) / RATE_PER_DECIMATION;
+
+	if (r < DECIMATION_MIN)
+		r = DECIMATION_MIN;
+	if (r > DECIMATION_MAX)
+		r = DECIMATION_MAX;
+	return r * RATE_PER_DECIMATION;
+}
+
+bool fm_prepare_radio(const int64_t *values, bool *center_moved, struct api_error *error)
+{
+	int64_t spots[PARK_SPOTS], center = 0, rate = 0;
+	struct hw_radio radio;
+
+	*center_moved = false;
+	if (hw_read_radio(&radio) != 0) {
+		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
+		return false;
+	}
+	if (!decimation_of(radio.sample_rate_sps))
+		radio.sample_rate_sps = rate = nearest_rate(radio.sample_rate_sps);
+	if (!station_reachable(values[FM_STATION_HZ], radio.center_frequency_hz, radio.sample_rate_sps,
+			       radio.rf_bandwidth_hz)) {
+		park_spots(values[FM_STATION_HZ], radio.sample_rate_sps, radio.rf_bandwidth_hz, &center, spots);
+		*center_moved = true;
+	}
+	return (!center && !rate) || radio_set(center, rate, 0, &radio, error);
 }
 
 unsigned fm_input_samples_per_frame(const int64_t *values, const struct hw_radio *radio)
@@ -313,25 +366,47 @@ void fm_stopped(void)
 	publish_view();
 }
 
+/* Tune to another station, with a new center if the one set does not reach it; false with the old station kept */
+static bool tune(int64_t station_hz, struct api_error *error)
+{
+	int64_t station_before = fm.values[FM_STATION_HZ];
+	struct api_error unused_error;
+	struct hw_radio radio;
+	cJSON *park = NULL;
+	bool parked;
+
+	if (hw_read_radio(&radio) != 0) {
+		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
+		return false;
+	}
+	if (station_reachable(station_hz, radio.center_frequency_hz, radio.sample_rate_sps, radio.rf_bandwidth_hz)) {
+		// the module marks a retune SETTLING by itself
+		hw_write_module_extension(REG_TUNE_STEP,
+					  tune_step(station_hz - radio.center_frequency_hz, radio.sample_rate_sps));
+		restart_average();
+		return true;
+	}
+	if (!radio_is_free(error))
+		return false;
+	// held until the station and the center belong together again, also after a failed park
+	fm_radio_begin();
+	fm.values[FM_STATION_HZ] = station_hz;
+	parked = fm_park(&park, error);
+	cJSON_Delete(park);
+	if (!parked) {
+		fm.values[FM_STATION_HZ] = station_before;
+		radio_set(radio.center_frequency_hz, 0, 0, &radio, &unused_error);
+	}
+	fm_radio_end();
+	return parked;
+}
+
 bool fm_apply_live(const int64_t *values, struct api_error *error)
 {
-	struct hw_radio radio;
-
 	if (!fm.running)
 		return true;
-	if (values[FM_STATION_HZ] != fm.values[FM_STATION_HZ]) {
-		if (hw_read_radio(&radio) != 0) {
-			api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
-			return false;
-		}
-		if (!station_reachable(values[FM_STATION_HZ], radio.center_frequency_hz, radio.sample_rate_sps,
-				       radio.rf_bandwidth_hz, "station_hz", error))
-			return false;
-		// the module marks a retune SETTLING by itself
-		hw_write_module_extension(REG_TUNE_STEP, tune_step(values[FM_STATION_HZ] - radio.center_frequency_hz,
-								   radio.sample_rate_sps));
-		restart_average();
-	}
+	if (values[FM_STATION_HZ] != fm.values[FM_STATION_HZ] && !tune(values[FM_STATION_HZ], error))
+		return false;
 	if (values[FM_DEEMPHASIS] != fm.values[FM_DEEMPHASIS])
 		hw_write_module_extension(REG_DEEMPH_ALPHA, deemphasis_alpha[values[FM_DEEMPHASIS]]);
 	if (values[FM_SQUELCH_DBFS] != fm.values[FM_SQUELCH_DBFS])
@@ -434,22 +509,27 @@ void fm_poll(void)
 
 int64_t fm_fit_sample_rate(int64_t rate_sps)
 {
-	int64_t r = (rate_sps + RATE_PER_DECIMATION / 2) / RATE_PER_DECIMATION;
+	return fm.running ? nearest_rate(rate_sps) : rate_sps;
+}
 
-	if (!fm.running)
-		return rate_sps;
-	if (r < DECIMATION_MIN)
-		r = DECIMATION_MIN;
-	if (r > DECIMATION_MAX)
-		r = DECIMATION_MAX;
-	return r * RATE_PER_DECIMATION;
+int64_t fm_fit_center(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz)
+{
+	int64_t spots[PARK_SPOTS], middle;
+
+	if (!fm.running || station_reachable(fm.values[FM_STATION_HZ], center_hz, rate_sps, bandwidth_hz))
+		return center_hz;
+	park_spots(fm.values[FM_STATION_HZ], rate_sps, bandwidth_hz, &middle, spots);
+	return middle;
 }
 
 bool fm_radio_allows(int64_t center_hz, int64_t rate_sps, int64_t bandwidth_hz, struct api_error *error)
 {
-	if (!fm.running)
+	if (!fm.running || station_reachable(fm.values[FM_STATION_HZ], center_hz, rate_sps, bandwidth_hz))
 		return true;
-	return station_reachable(fm.values[FM_STATION_HZ], center_hz, rate_sps, bandwidth_hz, NULL, error);
+	api_error_set(error, 409, "wrong_state", NULL,
+		      "%.7g MHz would be out of range",
+		      (double)fm.values[FM_STATION_HZ] / 1e6);
+	return false;
 }
 
 /* Keep both streams moving while a job waits on the module, as the hardware thread's poll would */
@@ -512,36 +592,42 @@ bool fm_park(cJSON **result, struct api_error *error)
 {
 	struct hw_radio radio;
 	uint32_t powers[PARK_SPOTS];
-	int64_t spot_hz[PARK_SPOTS], chosen;
-	int quietest = 0;
+	int64_t spot_hz[PARK_SPOTS], middle, chosen;
+	int count, quietest = 0;
 	cJSON *spots;
 
 	if (!fm.running) {
 		api_error_set(error, 409, "wrong_state", NULL, "the park needs fm-v1 running");
 		return false;
 	}
+	if (!radio_is_free(error))
+		return false;
+	if (hw_read_radio(&radio) != 0) {
+		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
+		return false;
+	}
+	count = park_spots(fm.values[FM_STATION_HZ], radio.sample_rate_sps, radio.rf_bandwidth_hz, &middle, spot_hz);
 	fm_radio_begin();
-	if (!radio_set(LOAD_CENTER_HZ, 0, 0, &radio, error)) {
+	if (!radio_set(middle, 0, 0, &radio, error)) {
 		fm_radio_end();
 		return false;
 	}
-	for (int i = 0; i < PARK_SPOTS; i++) {
-		spot_hz[i] = LOAD_CENTER_HZ + (i - PARK_SPOTS_EACH_SIDE) * PARK_SPOT_HZ;
+	for (int i = 0; i < count; i++) {
 		hw_write_module_extension(REG_TUNE_STEP, tune_step(spot_hz[i] - radio.center_frequency_hz,
 								   radio.sample_rate_sps));
 		if (!next_window_power(&powers[i])) {
 			fm_radio_end();
-			api_error_set(error, 500, "hardware_error", NULL, "the module stopped ending readout windows");
+			api_error_set(error, 500, "hardware_error", NULL, "the decoder stopped responding");
 			return false;
 		}
 	}
-	// on a tie the spot nearer 98.0 MHz wins
-	for (int i = 1; i < PARK_SPOTS; i++) {
+	// on a tie the spot nearer the middle wins
+	for (int i = 1; i < count; i++) {
 		if (powers[i] < powers[quietest] ||
-		    (powers[i] == powers[quietest] && abs(i - PARK_SPOTS_EACH_SIDE) < abs(quietest - PARK_SPOTS_EACH_SIDE)))
+		    (powers[i] == powers[quietest] && llabs(spot_hz[i] - middle) < llabs(spot_hz[quietest] - middle)))
 			quietest = i;
 	}
-	chosen = spot_hz[quietest];
+	chosen = count ? spot_hz[quietest] : middle;
 	if (!radio_set(chosen, 0, 0, &radio, error)) {
 		fm_radio_end();
 		return false;
@@ -551,7 +637,7 @@ bool fm_park(cJSON **result, struct api_error *error)
 	*result = cJSON_CreateObject();
 	cJSON_AddNumberToObject(*result, "center_frequency_hz", (double)chosen);
 	spots = cJSON_AddArrayToObject(*result, "spots");
-	for (int i = 0; i < PARK_SPOTS; i++) {
+	for (int i = 0; i < count; i++) {
 		cJSON *spot = cJSON_CreateObject();
 
 		cJSON_AddNumberToObject(spot, "frequency_hz", (double)spot_hz[i]);
@@ -590,7 +676,7 @@ cJSON *fm_park_request(const cJSON *request, struct api_error *error)
 		return NULL;
 	}
 	if (!hwthread_call_within(park_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
-		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		return NULL;
 	}
 	return job.reply;

@@ -851,7 +851,7 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
       weakest.value.trim() !== '' && strongest.value.trim() !== '' && setColorRange(Number(weakest.value), Number(strongest.value));
     setText(
       rangeError,
-      valid ? '' : `Enter two levels from ${DB_MIN} to ${DB_MAX} dBFS, the weakest below the strongest. The range in use is ${colorRange.min} to ${colorRange.max} dBFS.`,
+      valid ? '' : `Enter ${DB_MIN} to ${DB_MAX} dBFS, the lower level first.`,
     );
     if (valid) {
       fitPending = false;
@@ -904,16 +904,10 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
     const available = spectrum.state !== 'FAILED';
     settings.hidden = plot.hidden = range.hidden = readouts.hidden = details.hidden = !available;
     if (!available) {
-      setText(stateLine, `The spectrum is not available: ${spectrum.error ?? 'no reason given'}.`);
+      setText(stateLine, 'The spectrum is off.');
       return;
     }
-    const end = state.spectrumEnd;
-    setText(
-      stateLine,
-      spectrum.state === 'RUNNING'
-        ? ''
-        : `The spectrum is stopped${end ? ` (${end.reason.replace('_', ' ')})` : ''}. Its settings are kept for the next start.`,
-    );
+    setText(stateLine, spectrum.state === 'RUNNING' ? '' : 'The spectrum is stopped.');
     stateLine.hidden = spectrum.state === 'RUNNING';
 
     sampleUsage(spectrum, status.dfx.state === 'SWITCHING');
@@ -940,7 +934,7 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
         ? `${trimmed(measured.rowsPerSecond, 1)} per second, every ${trimmed(1000 / Math.max(measured.rowsPerSecond, 1e-3), 1)} ms`
         : unmeasured,
     );
-    if (busy) setText(settingResult, 'Applying: the spectrum restarts with the new setting.');
+    if (busy) setText(settingResult, 'Applying.');
     else if (settingResult.className !== 'result error') setText(settingResult, '');
 
     layOutBins();

@@ -91,8 +91,8 @@ async function killWhileRecording() {
   await loadModule({ profile: 'null-v1' });
   await send('PUT', '/api/v1/radio', { sample_rate_sps: 4000000 });
   const { page, kill } = await openPage();
-  await page.locator('#field-length').fill('');
-  await page.locator('.card.recorder .actions button', { hasText: 'Record' }).click();
+  await page.locator('#recorder-record').click();
+  await page.locator('dialog button.primary').click();
   const started = await waitFor((status) => status.capture?.state === 'recording' && status.capture.sent_bytes > 20e6);
   check('recording: data flows before the kill', started.ms !== null, `${started.status.capture?.sent_bytes} bytes sent`);
   kill();

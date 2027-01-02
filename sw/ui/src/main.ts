@@ -27,7 +27,7 @@ const DIAGNOSTICS_KEY = 'plutosky.diagnostics';
 const LINK_TEXT: Record<Link, string> = {
   connecting: 'Connecting',
   live: 'Connected',
-  polling: 'Polling: live link closed',
+  polling: 'Reconnecting',
   down: 'No answer from the service',
 };
 
@@ -93,7 +93,6 @@ function handleEvent(event: ServerEvent): void {
       state.epoch = null;
       state.streamEnd = null;
       state.spectrumEpoch = null;
-      state.spectrumEnd = null;
       resetFrames();
       resetSpectrum();
       fmReset();
@@ -149,13 +148,11 @@ function handleEvent(event: ServerEvent): void {
       break;
     case 'spectrum_epoch':
       state.spectrumEpoch = event;
-      state.spectrumEnd = null;
       resetSpectrum();
       void refreshStatus();
       break;
     case 'spectrum_end':
       // the picture stays until the next spectrum epoch clears it
-      state.spectrumEnd = event;
       state.spectrumEpoch = null;
       void refreshStatus();
       break;
@@ -166,7 +163,7 @@ function buildPage(root: HTMLElement): void {
   const badge = el('span', 'badge');
   const module = el('span', 'headline');
   const tuning = el('span', 'headline');
-  const mock = el('p', 'banner', 'Mock backend: this page is talking to simulated hardware on the build host, not the board.');
+  const mock = el('p', 'banner', 'Simulated hardware, not the board.');
   mock.hidden = true;
   const failureText = el('p');
   const failureDetail = el('p', 'detail');
@@ -202,7 +199,7 @@ function buildPage(root: HTMLElement): void {
       el('div', 'primary', spectrum.panel),
       el('aside', 'controls', mode.panel, fm.panel, radio.panel, recorder.panel, settings.panel),
     ),
-    diagnostics([stream.panel, fm.details], [spectrum.details, counters.panel], [system.panel]),
+    diagnostics([stream.panel, fm.details, recorder.details], [spectrum.details, counters.panel], [system.panel]),
   );
 
   subscribe(() => {
@@ -233,7 +230,7 @@ function buildPage(root: HTMLElement): void {
       const spectrumState = status.spectrum;
       spectrumFailure.hidden = spectrumState.state !== 'FAILED';
       if (spectrumState.state === 'FAILED') {
-        setText(spectrumFailure, `The spectrum is off: ${spectrumState.error ?? 'no reason given'}. It is checked again when the service restarts; decoders still work.`);
+        setText(spectrumFailure, `The spectrum is off: ${spectrumState.error ?? 'no reason given'}. Restart the board to try again.`);
       }
     }
     fm.update();

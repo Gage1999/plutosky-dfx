@@ -478,6 +478,20 @@ def check_radio(checker, base, capabilities, fake_faults):
                         {"sample_rate_sps": 4000000, "rf_bandwidth_hz": 10000000},
                         {"sample_rate_sps": 4000000, "rf_bandwidth_hz": 10000000}, warned=["rf_bandwidth_hz"],
                         code="aliasing")
+    check_radio_accepts(checker, base, "a rate below the bandwidth narrows it to the rate, with a warning",
+                        {"sample_rate_sps": 3840000}, {"sample_rate_sps": 3840000, "rf_bandwidth_hz": 3840000},
+                        warned=["rf_bandwidth_hz"], code="adjusted")
+    check_radio_accepts(checker, base, "a higher rate widens it again, no further than the rate",
+                        {"sample_rate_sps": 7680000}, {"sample_rate_sps": 7680000, "rf_bandwidth_hz": 7680000},
+                        warned=["rf_bandwidth_hz"], code="adjusted")
+    check_radio_accepts(checker, base, "a rate above the bandwidth held before brings that one back",
+                        {"sample_rate_sps": 15360000}, {"sample_rate_sps": 15360000, "rf_bandwidth_hz": 10000000},
+                        warned=["rf_bandwidth_hz"], code="adjusted")
+    put_radio(base, {"sample_rate_sps": 3840000})
+    check_radio_accepts(checker, base, "a bandwidth set by hand at a low rate is taken", {"rf_bandwidth_hz": 3000000},
+                        {"sample_rate_sps": 3840000, "rf_bandwidth_hz": 3000000})
+    check_radio_accepts(checker, base, "and a higher rate then leaves it alone", {"sample_rate_sps": 15360000},
+                        {"sample_rate_sps": 15360000, "rf_bandwidth_hz": 3000000})
     check_radio_accepts(checker, base, "back to a plain manual setting", full, full)
     gain_at = {}
     for frequency_hz in (1090000000, 2400000000):
@@ -987,6 +1001,10 @@ FAKE_FM_SWING_HZ = 75000
 FAKE_FM_OFFSET_HZ = 250
 FAKE_FM_QUIET_HZ = 97400000
 FM_LEVEL_TOLERANCE_DB = 0.1
+# a radio rate that shows 3.84 MHz of the band, and a station out of its range from any spot within 1 MHz of 98.0 MHz
+# and from FM_STATION_HZ
+FM_NARROW_RATE_SPS = 3840000
+FM_FAR_STATION_HZ = 95100000
 
 
 def fm_frames(base, seconds, epoch, action=None):
@@ -1198,6 +1216,82 @@ def check_fm_live(checker, base, epoch):
     return get_status(base)["dfx"]["stream_epoch"]
 
 
+def fm_center_problem(base, station_hz):
+    """What is wrong with the radio's center for a station at the settings held now, or an empty string."""
+    status = get_status(base)
+    radio, parameters = status["radio"], status["module"]["parameters"]
+    offset = abs(radio["center_frequency_hz"] - station_hz)
+    usable = min(radio["sample_rate_sps"], radio["rf_bandwidth_hz"]) / 2 - 100000
+    clear = min(150000, usable) - FREQUENCY_TOLERANCE_HZ
+    if parameters["station_hz"] != station_hz or status["dfx"]["state"] != "ACTIVE":
+        return f"station {parameters['station_hz']}, state {status['dfx']['state']}"
+    if not clear <= offset <= usable + FREQUENCY_TOLERANCE_HZ:
+        return f"center {radio['center_frequency_hz']}, {offset} Hz from the station, usable {usable:.0f} Hz"
+    return ""
+
+
+def check_fm_narrow(checker, base, synthetic):
+    """Settings and stations out of reach from the center: the center moves, the station never does."""
+    def park_problem():
+        """Whether a park at the settings held now agrees with the center the service chose."""
+        chosen = read_radio(base)["center_frequency_hz"]
+        status, _, payload = request(base, "POST", "/api/v1/mode/park", {})
+        park = (parse(payload) or {}).get("park") or {}
+        spots = park.get("spots") or []
+        quietest = min((spot["channel_power_dbfs"] for spot in spots), default=None)
+        picked = next((spot for spot in spots if spot["frequency_hz"] == park.get("center_frequency_hz")), {})
+        if status != 200 or not spots or picked.get("channel_power_dbfs") != quietest:
+            return f"park gives {status} {park}"
+        if synthetic and abs(chosen - park["center_frequency_hz"]) > FREQUENCY_TOLERANCE_HZ:
+            return f"chose {chosen}, the quietest is {park['center_frequency_hz']}"
+        return ""
+
+    fm_put(base, {"station_hz": FM_FAR_STATION_HZ})
+    status, reply = put_radio(base, {"sample_rate_sps": FM_NARROW_RATE_SPS})
+    radio = (reply or {}).get("radio", {})
+    adjusted = [entry["field"] for entry in radio.get("warnings", []) if entry["code"] == "adjusted"]
+    problem = fm_center_problem(base, FM_FAR_STATION_HZ)
+    checker.check("fm: a rate too narrow for the station is taken, the bandwidth narrowed to it and the center moving into range",
+                  status == 200 and radio.get("sample_rate_sps") == FM_NARROW_RATE_SPS and not problem
+                  and radio.get("rf_bandwidth_hz") == FM_NARROW_RATE_SPS
+                  and adjusted == ["rf_bandwidth_hz", "center_frequency_hz"]
+                  and radio.get("center_frequency_hz") == read_radio(base)["center_frequency_hz"],
+                  f"got {status} {reply}; {problem}")
+    problem = park_problem() or fm_center_problem(base, FM_FAR_STATION_HZ)
+    checker.check("fm: that center is the quietest spot in range, and a park at that rate works", not problem, problem)
+
+    epoch = get_status(base)["dfx"]["stream_epoch"]
+    status, reply = fm_put(base, {"station_hz": FM_STATION_HZ})
+    problem = fm_center_problem(base, FM_STATION_HZ) or park_problem()
+    checker.check("fm: a station out of range is tuned with a new center: same epoch",
+                  status == 200 and reply["parameters"]["station_hz"] == FM_STATION_HZ and not problem
+                  and get_status(base)["dfx"]["stream_epoch"] == epoch, f"got {status} {reply}; {problem}")
+    status, reply = fm_put(base, {"station_hz": FM_FAR_STATION_HZ, "frame_samples": 960})
+    problem = fm_center_problem(base, FM_FAR_STATION_HZ)
+    checker.check("fm: a station out of range together with a parameter that restarts the stream",
+                  status == 200 and not problem and get_status(base)["dfx"]["stream_epoch"] == epoch + 1,
+                  f"got {status} {reply}; {problem}")
+    fm_put(base, {"station_hz": FM_STATION_HZ, "frame_samples": FM_DEFAULTS["frame_samples"]})
+
+    problems = []
+    for bandwidth in (1000000, 200000):
+        status, reply = put_radio(base, {"rf_bandwidth_hz": bandwidth})
+        problem = fm_center_problem(base, FM_STATION_HZ)
+        if status != 200 or problem:
+            problems.append(f"{bandwidth}: {status} {problem or reply}")
+    checker.check("fm: a narrow RF bandwidth keeps the station in range too, down to 200 kHz", not problems, "; ".join(problems))
+    put_radio(base, {"rf_bandwidth_hz": FM_LOAD_BANDWIDTH_HZ})
+
+    put_json(base, "/api/v1/stream", {"run": False})
+    put_radio(base, {"sample_rate_sps": 5000000, "center_frequency_hz": 433000000})
+    status, reply = put_json(base, "/api/v1/stream", {"run": True})
+    problem = fm_center_problem(base, FM_STATION_HZ)
+    checker.check("fm: a stream started after the radio went elsewhere brings it back to a rate and center it can use",
+                  status == 200 and not problem
+                  and abs(read_radio(base)["sample_rate_sps"] - 4800000) <= 1,
+                  f"got {status} {reply}; {problem}")
+
+
 def check_fm_radio(checker, base, epoch, synthetic):
     """The radio rules while fm-v1 runs, and the park."""
     radio = read_radio(base)
@@ -1214,6 +1308,10 @@ def check_fm_radio(checker, base, epoch, synthetic):
     checker.check("fm: a center that puts the station out of reach is refused with 409, the radio untouched",
                   status == 409 and (reply or {}).get("error", {}).get("code") == "wrong_state"
                   and {**read_radio(base), "gain_db": None} == before, f"got {status} {reply}")
+    check_fm_narrow(checker, base, synthetic)
+    put_radio(base, {"sample_rate_sps": FM_LOAD_RATE_SPS, "rf_bandwidth_hz": FM_LOAD_BANDWIDTH_HZ,
+                     "center_frequency_hz": radio["center_frequency_hz"]})
+    epoch = get_status(base)["dfx"]["stream_epoch"]
     status, reply = put_radio(base, {"center_frequency_hz": radio["center_frequency_hz"] + 300000})
     time.sleep(0.5)
     after = get_status(base)
@@ -1816,7 +1914,7 @@ def capture_problems(capture):
     problems = [name for name in CAPTURE_NUMBERS if not is_int(capture.get(name)) or capture[name] < 0]
     if capture.get("state") not in CAPTURE_STATES:
         problems.append(f"state {capture.get('state')}")
-    if not isinstance(capture.get("file_name"), str) or not re.fullmatch(r"plutosky-[0-9A-Za-z.\-]+", capture["file_name"]):
+    if not isinstance(capture.get("file_name"), str) or not re.fullmatch(r'[^\\/:*?"<>|]+', capture["file_name"]):
         problems.append(f"file_name {capture.get('file_name')}")
     for name, suffix in (("data_url", "data"), ("meta_url", "meta")):
         if capture.get(name) != f"/api/v1/captures/{capture.get('capture_id')}/{suffix}":
@@ -1943,6 +2041,9 @@ def check_capture_errors(checker, base, status_body):
                           "invalid_value", "description")
     check_capture_rejects(checker, base, "a description with a line break", {"description": "a\nb"},
                           "invalid_value", "description")
+    for what, name in (("a path", "../etc/passwd"), ("a drive letter", "C:name"), ("a quote", 'a"b'), ("nothing in it", ""),
+                       ("a leading dot", ".hidden"), ("a line break", "a\nb"), ("121 characters", "x" * 121)):
+        check_capture_rejects(checker, base, f"a file name with {what}", {"file_name": name}, "invalid_value", "file_name")
     check_capture_rejects(checker, base, "a body that is not JSON", None, "invalid_json", None, raw=b"record")
 
 
@@ -2091,13 +2192,18 @@ def check_recordings_without_data(checker, base):
 
 
 def check_closed_download(checker, base):
-    status, capture = post_capture(base, {})
+    name = "Morning show 7-8 (roof).v2"
+    status, capture = post_capture(base, {"client_time": CAPTURE_CLIENT_TIME, "file_name": name})
     if not checker.check("capture: POST for a cancelled download gives 201", status == 201 and isinstance(capture, dict),
                          f"got {status} {capture}"):
         return
     download = Download(base, capture["capture_id"])
     download.read(seconds=2, limit=1 << 20)
     download.close()
+    checker.check("capture: a file name in the request names the download",
+                  capture["file_name"] == name
+                  and f'filename="{name}.sigmf-data"' in (download.headers.get("Content-Disposition") or ""),
+                  f"got {capture['file_name']!r}, {download.headers.get('Content-Disposition')!r}")
     final = wait_capture(base, capture["capture_id"], {"done"}, CAPTURE_DONE_TIMEOUT) or {}
     checker.check("capture: a download closed by the client ends the capture as client_closed, early",
                   final.get("end_reason") == "client_closed" and final.get("ended_early") is True, f"got {final}")

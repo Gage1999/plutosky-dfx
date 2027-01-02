@@ -33,7 +33,10 @@ parameters, written without a new epoch; the `PARK` switch stage and `POST
 /api/v1/mode/park`; the radio rules while `fm-v1` runs; `module.readouts`;
 `counters.frame_wait_max_ms`; `module` in the `status` event; and audio frames
 with a 40-byte header, sent outside the frame rate limit.  Nothing was removed
-or renamed.  The scenarios are in
+or renamed.  Version 1.7 (2027-01-01) added `file_name` to `POST
+/api/v1/captures`, the RF bandwidth that follows a new sample rate and the center
+that follows the FM station, each reported in an `adjusted` warning.  Nothing was
+removed or renamed.  The scenarios are in
 [`concept-of-operations.md`](concept-of-operations.md).  The mock backend and
 the board must both pass the same contract test against this file.
 
@@ -92,7 +95,7 @@ Returns the whole system state (SVC-07, SVC-08).  No parameters.
 
 ```json
 {
-  "api": "1.6",
+  "api": "1.7",
   "service": {
     "version": "0.1.0",
     "build_id": "829ce10",
@@ -324,7 +327,8 @@ Parameter schema entry:
 Validates and applies AD9363 receive settings (RAD-01 to RAD-04), then reads
 them back.
 
-Request: any subset of the six settings.  Fields left out keep their value.
+Request: any subset of the six settings.  Fields left out keep their value,
+except where a rule below moves one to fit another.
 
 ```json
 {
@@ -371,9 +375,14 @@ Rules:
   for the gain the radio already held
 - `gain_db` outside the range with no frequency change is `out_of_range`:
   that range is the one in `capabilities.gain_db`
-- `rf_bandwidth_hz` above `sample_rate_sps` is accepted with a warning,
-  `code` `aliasing`: the analog filter then passes signals from outside the
-  sampled band, which fold into it
+- A `sample_rate_sps` sent without `rf_bandwidth_hz` takes the bandwidth with
+  it: one wider than the new rate is narrowed to the rate.  A higher rate later
+  widens it again, up to the bandwidth held before; a service restart forgets
+  that one.  The reply has an `adjusted` warning for `rf_bandwidth_hz`
+- An `rf_bandwidth_hz` in the request is used as sent, and later rates start
+  from it.  Above `sample_rate_sps` it is accepted with a warning, `code`
+  `aliasing`: the analog filter then passes signals from outside the sampled
+  band, which can fold into it
 - The body is at most 4096 bytes; a larger one is `invalid_json`
 - During `SWITCHING` the request waits; see "Requests during a switch"
 - A sample-rate change while a stream runs restarts the stream with a new
@@ -392,10 +401,14 @@ browser"):
 - A sample rate moves to the nearest whole multiple of 480 kHz from 2.4 to
   61.44 MSPS: 20 MSPS gives 20.16 MSPS.  The reply gives the rate set, and
   the stream restarts with a new epoch as for any rate change
-- A request that would put the station outside the usable band, more than
-  the smaller of half `rf_bandwidth_hz` and half `sample_rate_sps`, less
-  100 kHz, from the center, is refused with 409 `wrong_state` and changes
-  nothing: change the station first
+- The station stays in range: at most the smaller of half `rf_bandwidth_hz`
+  and half `sample_rate_sps`, less 100 kHz, from the center.  When a new rate
+  or bandwidth would leave it out, the center moves to the quietest spot in
+  range of the station, as the park does.  The reply takes about 1 s longer and
+  has an `adjusted` warning for `center_frequency_hz`
+- A `center_frequency_hz` that would leave the station out of range is refused
+  with 409 `wrong_state` and changes nothing.  Tune to a station near the new
+  center instead: the center follows
 - Every other change is taken with the audio marked `SETTLING` from the
   first write; a new center rewrites the tuner, so the station stays where
   it was, with no new epoch
@@ -412,7 +425,7 @@ An `adjusted` warning is different: it reports what one request did, so it
 appears in that request's reply only and not in later status replies.
 
 ```json
-{"field": "gain_db", "code": "adjusted", "message": "73 dB is outside -3 to 71 dB at this frequency, set to 71"}
+{"field": "gain_db", "code": "adjusted", "message": "Gain set to 71 dB, the limit at this frequency"}
 ```
 
 One more warning can appear, with `field` `tx` and `code` `tx_enabled`: the
@@ -548,8 +561,10 @@ Reply, 200: all current values.
   restarting the stream, which publishes a new epoch.  The stream ends with
   reason `parameter_change`
 - A request that changes only `live` parameters writes them to the running
-  module: same epoch, no gap.  A `live` change can be refused with 409
-  `wrong_state`, as a `station_hz` the radio cannot reach; nothing is changed
+  module: same epoch, no gap.  A `station_hz` out of range from the center
+  moves the center too, as in [PUT /api/v1/radio](#put-apiv1radio), with about
+  1 s of silence.  While a recording holds the radio such a station is refused
+  with 409 `wrong_state`, and nothing is changed
 - With the stream stopped the values are written and take effect at the next
   start
 - With no module loaded the reply is 409 `wrong_state`
@@ -557,7 +572,8 @@ Reply, 200: all current values.
 
 ## POST /api/v1/mode/park
 
-Moves the center to the quietest spot near 98.0 MHz while `fm-v1` runs.
+Moves the center to a quiet spot near 98.0 MHz, or near the station, while
+`fm-v1` runs.
 The load of `fm-v1` does the same in its `PARK` stage.
 
 Request: an empty object.
@@ -569,7 +585,11 @@ Request: an empty object.
 The service sets the center to 98.0 MHz, steps the tuner across the 21
 spots 100 kHz apart from 97.0 to 99.0 MHz, reads `CHANNEL_POWER` over one
 whole window at each, and sets the center to the spot that reads lowest; on
-a tie the one nearer 98.0 MHz.  The audio is marked `SETTLING` throughout,
+a tie the one nearer 98.0 MHz.  If the station is not in range from all of
+them, at a low sample rate, the spots lie within 1 MHz of the station instead.
+Spots within 150 kHz of the station or out of its range are left out, so
+`spots` can have fewer than 21 entries; in a band too narrow for any, the
+center goes as far from the station as it can.  The audio is marked `SETTLING` throughout,
 and frames keep flowing.  About 1.5 s; the reply comes when it is done.
 
 Reply, 200: the radio as read back, and the spots.
@@ -589,7 +609,6 @@ Reply, 200: the radio as read back, and the spots.
 | any field in the request | 400 `unknown_field` |
 | `fm-v1` is not running | 409 `wrong_state` |
 | a recording holds the radio | 409 `wrong_state` |
-| the station is out of reach from 98.0 MHz at the bandwidth set | 409 `wrong_state` |
 
 ## PUT /api/v1/stream
 

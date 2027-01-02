@@ -86,7 +86,7 @@ export function systemView(): { panel: HTMLElement; update(): void } {
     panel,
     update() {
       const status = state.status;
-      setText(moduleMissing, status && !status.module ? 'No module is answering in the partition.' : '');
+      setText(moduleMissing, status && !status.module ? 'No module is loaded.' : '');
       moduleMissing.hidden = !status || status.module !== null;
       sections.forEach((entry) => entry.update());
     },

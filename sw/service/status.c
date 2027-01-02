@@ -24,7 +24,7 @@
 #include "stream.h"
 #include "ws.h"
 
-#define API_VERSION "1.6"
+#define API_VERSION "1.7"
 #define SERVICE_VERSION "0.1.0"
 
 struct snapshot {

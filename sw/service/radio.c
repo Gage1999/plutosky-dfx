@@ -14,6 +14,8 @@
 #include "stream.h"
 
 #define MANUAL_GAIN_MODE "manual"
+// a rate reads back a few samples per second off the one asked for
+#define RATE_ROUNDING_SPS 10
 
 enum {
 	WROTE_RATE = 1 << 0,
@@ -40,9 +42,14 @@ struct radio_job {
 	bool held;
 	// set when a frequency move left a manual gain different from the one asked for or held
 	bool gain_adjusted;
-	int gain_wanted;
-	struct hw_range gain_range;
+	// the center was moved to keep fm-v1's station in range, and its quietest spot is still to be found
+	bool center_moved;
+	// the bandwidth followed a new rate: below 0 narrowed, above 0 widened again
+	int bandwidth_followed;
 };
+
+// the RF bandwidth to go back to once the rate allows it, or 0 while no rate has narrowed it; hardware thread only
+static int64_t full_bandwidth_hz;
 
 static void add_warning(cJSON *warnings, const char *field, const char *code, const char *message)
 {
@@ -73,7 +80,7 @@ cJSON *radio_to_json(const struct hw_radio *radio)
 		add_warning(warnings, "sample_rate_sps", "unguaranteed", "above 30.72 MSPS");
 	if (radio->rf_bandwidth_hz > GUARANTEED_BANDWIDTH_MAX_HZ)
 		add_warning(warnings, "rf_bandwidth_hz", "unguaranteed", "above 20 MHz");
-	if (radio->rf_bandwidth_hz > radio->sample_rate_sps)
+	if (radio->rf_bandwidth_hz > radio->sample_rate_sps + RATE_ROUNDING_SPS)
 		add_warning(warnings, "rf_bandwidth_hz", "aliasing", "wider than the sample rate");
 	if (radio->tx_lo_enabled)
 		add_warning(warnings, "tx", "tx_enabled", "the transmit oscillator is powered up");
@@ -133,6 +140,15 @@ static void refused(struct radio_job *job, const struct hw_radio *previous, unsi
 	job->failed = true;
 }
 
+bool radio_is_free(struct api_error *error)
+{
+	if (!capture_holds_radio())
+		return true;
+	api_error_set(error, 409, "wrong_state", NULL,
+		      "a recording is running");
+	return false;
+}
+
 static void apply_request(void *argument)
 {
 	struct radio_job *job = argument;
@@ -142,17 +158,15 @@ static void apply_request(void *argument)
 	struct hw_radio_limits limits;
 	struct hw_radio previous;
 	const char *gain_mode;
+	int64_t rate, bandwidth, full_bandwidth;
 	unsigned written = 0;
 	bool frequency_moves, gain_known;
-	int result, gain;
+	int result, gain, gain_wanted;
 
 	job->failed = true;
 	// checked here, on the hardware thread: a recording reads its settings there after it holds the radio
-	if (capture_holds_radio()) {
-		api_error_set(error, 409, "wrong_state", NULL,
-			      "the radio cannot change while a recording is armed, recording or draining");
+	if (!radio_is_free(error))
 		return;
-	}
 	if (hw_read_radio_limits(&limits) != 0 || hw_read_radio(&previous) != 0) {
 		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
 		return;
@@ -165,10 +179,25 @@ static void apply_request(void *argument)
 	// while fm-v1 runs a rate moves to a whole multiple of 480 kHz, and the reply gives the rate set
 	if (fitted.has_rate)
 		fitted.rate = fm_fit_sample_rate(fitted.rate);
-	if (!fm_radio_allows(request->has_frequency ? request->frequency : previous.center_frequency_hz,
-			     request->has_rate ? request->rate : previous.sample_rate_sps,
-			     request->has_bandwidth ? request->bandwidth : previous.rf_bandwidth_hz, error))
-		return;
+	rate = request->has_rate ? request->rate : previous.sample_rate_sps;
+	full_bandwidth = request->has_bandwidth ? 0 : full_bandwidth_hz;
+	if (request->has_rate && !request->has_bandwidth) {
+		int64_t full = full_bandwidth ? full_bandwidth : previous.rf_bandwidth_hz;
+
+		fitted.bandwidth = full < rate ? full : rate;
+		fitted.has_bandwidth = true;
+		full_bandwidth = full > rate ? full : 0;
+		job->bandwidth_followed = (fitted.bandwidth > previous.rf_bandwidth_hz) -
+					  (fitted.bandwidth < previous.rf_bandwidth_hz);
+	}
+	bandwidth = request->has_bandwidth ? request->bandwidth : previous.rf_bandwidth_hz;
+	if (request->has_frequency) {
+		if (!fm_radio_allows(request->frequency, rate, bandwidth, error))
+			return;
+	} else {
+		fitted.frequency = fm_fit_center(previous.center_frequency_hz, rate, bandwidth);
+		fitted.has_frequency = job->center_moved = fitted.frequency != previous.center_frequency_hz;
+	}
 	if (request->has_gain_mode && !in_choices(request->gain_mode, limits.gain_modes, limits.gain_mode_count)) {
 		api_error_set(error, 400, "invalid_value", "gain_mode", "gain_mode is not one of the supported modes");
 		return;
@@ -226,6 +255,7 @@ static void apply_request(void *argument)
 	if (request->has_gain && (result = hw_write_radio_gain(gain)) != 0)
 		return refused(job, &previous, written, "gain_db", result);
 
+	full_bandwidth_hz = full_bandwidth;
 	if (hw_read_radio(&job->result) != 0) {
 		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio back");
 		job->failed = true;
@@ -233,10 +263,24 @@ static void apply_request(void *argument)
 	}
 	// a held gain is only known when the radio was already in manual mode
 	gain_known = request->has_gain || strcmp(previous.gain_mode, MANUAL_GAIN_MODE) == 0;
-	job->gain_wanted = request->has_gain ? request->gain : previous.gain_db;
-	job->gain_range = limits.gain_db;
+	gain_wanted = request->has_gain ? request->gain : previous.gain_db;
 	job->gain_adjusted = frequency_moves && gain_known && strcmp(job->result.gain_mode, MANUAL_GAIN_MODE) == 0 &&
-			     job->result.gain_db != job->gain_wanted;
+			     job->result.gain_db != gain_wanted;
+}
+
+/* Park a center that was moved for the station; on a failure the station still plays from where the center is */
+static void find_quiet_center(struct radio_job *job)
+{
+	struct api_error error;
+	cJSON *park = NULL;
+
+	if (!fm_park(&park, &error))
+		fprintf(stderr, "radio: no quiet center found: %s\n", error.message);
+	cJSON_Delete(park);
+	if (hw_read_radio(&job->result) != 0) {
+		api_error_set(job->error, 500, "hardware_error", NULL, "could not read the radio back");
+		job->failed = true;
+	}
 }
 
 static void apply_and_resume(void *argument)
@@ -244,10 +288,13 @@ static void apply_and_resume(void *argument)
 	struct radio_job *job = argument;
 
 	apply_request(job);
-	if (job->held)
-		fm_radio_end();
+	// a new rate restarts fm-v1, which drops the hold; fm_radio_end then does nothing
 	if (job->stream_paused)
 		stream_resume();
+	if (job->center_moved && !job->failed)
+		find_quiet_center(job);
+	if (job->held)
+		fm_radio_end();
 	if (job->spectrum_paused)
 		spectrum_resume();
 }
@@ -308,7 +355,7 @@ cJSON *radio_update(const cJSON *body, struct api_error *error)
 	if (!parse_request(body, &request, error))
 		return NULL;
 	if (!hwthread_call_within(apply_and_resume, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
-		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		return NULL;
 	}
 	if (job.failed)
@@ -316,9 +363,20 @@ cJSON *radio_update(const cJSON *body, struct api_error *error)
 	reply = cJSON_CreateObject();
 	radio = radio_to_json(&job.result);
 	if (job.gain_adjusted) {
-		snprintf(message, sizeof(message), "%d dB is outside %lld to %lld dB at this frequency, set to %d",
-			 job.gain_wanted, (long long)job.gain_range.min, (long long)job.gain_range.max, job.result.gain_db);
+		snprintf(message, sizeof(message), "Gain set to %d dB, the limit at this frequency", job.result.gain_db);
 		add_warning(cJSON_GetObjectItemCaseSensitive(radio, "warnings"), "gain_db", "adjusted", message);
+	}
+	if (job.bandwidth_followed) {
+		snprintf(message, sizeof(message),
+			 job.bandwidth_followed < 0 ? "RF bandwidth narrowed to %.7g MHz"
+						    : "RF bandwidth widened to %.7g MHz",
+			 (double)job.result.rf_bandwidth_hz / 1e6);
+		add_warning(cJSON_GetObjectItemCaseSensitive(radio, "warnings"), "rf_bandwidth_hz", "adjusted", message);
+	}
+	if (job.center_moved) {
+		snprintf(message, sizeof(message), "Center moved to %.7g MHz",
+			 (double)job.result.center_frequency_hz / 1e6);
+		add_warning(cJSON_GetObjectItemCaseSensitive(radio, "warnings"), "center_frequency_hz", "adjusted", message);
 	}
 	cJSON_AddItemToObject(reply, "radio", radio);
 	return reply;

@@ -97,14 +97,14 @@ export function settingsView(): { panel: HTMLElement; update(): void } {
         if (schema.required && profileName && parameters[schema.name] !== undefined) rememberValue(profileName, schema.name, parameters[schema.name]!);
       }
       const running = state.status?.dfx.state === 'ACTIVE';
-      report('ok', !running ? 'Applied. Takes effect at the next start.' : live ? 'Applied to the running stream.' : 'Applied. The stream restarted under a new epoch.');
+      report('ok', !running ? 'Applied. Takes effect at the next start.' : live ? 'Applied.' : 'Applied. The stream restarted.');
       setStatus(await getStatus());
     } catch (error) {
       const failure = error instanceof ApiError ? error : new ApiError(0, 'internal', String(error));
       const named = fields.find(({ schema }) => schema.name === failure.field);
       if (named) {
         named.field.setError(failure.message);
-        report('error', 'Not applied: nothing was changed.');
+        report('error', 'Not applied.');
       } else {
         report('error', `Not applied: ${failure.message}.`);
       }

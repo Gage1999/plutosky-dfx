@@ -292,7 +292,8 @@ metadata, as SigMF allows with a new capture segment.
 
 ## API
 
-API 1.5: everything here is added; nothing is removed or renamed.
+API 1.5: everything here is added; nothing is removed or renamed.  API 1.7 added
+`file_name` to the `POST`.
 `capabilities.captures` becomes `true`.
 
 | Request | Does |
@@ -312,7 +313,8 @@ Only the latest recording is kept.  Its metadata stays until the next
 {
   "client_time": "2026-11-30T21:20:05.123Z",
   "max_samples": 0,
-  "description": "FM band, roof antenna"
+  "description": "FM band, roof antenna",
+  "file_name": "Roof antenna"
 }
 ```
 
@@ -321,6 +323,7 @@ Only the latest recording is kept.  Its metadata stays until the next
 | `client_time` | optional; the laptop's UTC time as ISO 8601.  The board has no clock (it reads 1970), so this is the only source of the recording's date |
 | `max_samples` | optional; 0 or absent: until stopped |
 | `description` | optional; up to 200 printable characters, stored in the metadata only.  Never a path (SVC-06) |
+| `file_name` | optional; the name of both files, without an extension.  1 to 120 printable ASCII characters, none of `\ / : * ? " < > \|`, and no dot or space at the start: never a path (SVC-06).  The board writes no file |
 
 Answers 201 with `{"capture": <capture object>}`.  Errors as in
 [`api.md`](api.md), plus:
@@ -367,8 +370,9 @@ Answers 201 with `{"capture": <capture object>}`.  Errors as in
 - `ring_setup_ms` is how long the `POST` took to allocate and map the ring
 - `loss_cause` is `null` unless samples were lost: then `ring_exhausted`,
   `refill_late` or `memory_slow`
-- `file_name` has no extension; the data and metadata add theirs.  Without
-  `client_time` it is `plutosky-capture-<capture_id>`
+- `file_name` has no extension; the data and metadata add theirs.  It is the one
+  in the `POST`, else made from `client_time`, frequency and rate as above, else
+  `plutosky-capture-<capture_id>`
 
 ### The downloads
 

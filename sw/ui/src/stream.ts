@@ -55,9 +55,9 @@ export function streamView(): { panel: HTMLElement; update(): void } {
     setText(toggle, running ? 'Stop stream' : 'Start stream');
     let text: string;
     if (!status.module) {
-      text = 'No module is answering in the partition, so there is no stream to start.';
+      text = 'No module is loaded.';
     } else if (!profile) {
-      text = 'The loaded module is not a known profile, so its stream cannot be started.';
+      text = 'The loaded module is not a known profile.';
     } else if (running && state.epoch) {
       text = `Running, epoch ${state.epoch.stream_epoch}`;
     } else if (running) {

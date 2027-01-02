@@ -7,7 +7,7 @@ system is in [`project-definition.md`](project-definition.md).
 
 ## Status
 
-API 1.6, release `1ed4d8d`: the service runs on the build host with a fake
+API 1.7, after release `1ed4d8d`: the service runs on the build host with a fake
 hardware layer and on the board with the real one, where the root filesystem
 starts it at boot on port 80.  It serves status, profiles and the UI bundle
 ([`ui.md`](ui.md)), sets the radio, loads modules into the partition, starts and
@@ -324,6 +324,9 @@ no other request sees a half-applied change.
 - The service checks ranges itself because the driver cannot be relied on to:
   it clamps an out-of-range bandwidth silently instead of refusing it
 - The receive port is checked but never written: the board connects one
+- A rate sent alone takes the RF bandwidth with it.  The bandwidth held before
+  a rate narrowed it is kept in memory until a request sets one; see
+  [PUT /api/v1/radio](api.md#put-apiv1radio)
 - The gain range depends on the frequency band.  After a frequency move the
   limits are read again and a manual gain is fitted to them; see
   [`api.md`](api.md)

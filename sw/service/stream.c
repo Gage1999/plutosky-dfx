@@ -139,13 +139,16 @@ bool stream_start(struct api_error *error)
 	const struct profile_info *info = loaded_profile(&entry, error);
 	struct hw_stream_setup setup = {0};
 	struct hw_radio radio = {0};
+	bool center_moved = false;
 	unsigned epoch;
-	cJSON *event;
+	cJSON *event, *park = NULL;
 	int result;
 
 	if (!info)
 		return false;
 	load_parameters(info);
+	if (info->module_id == FM_MODULE_ID && !fm_prepare_radio(stream.parameters, &center_moved, error))
+		return false;
 	// only fm-v1 needs the radio to start; for the others it only describes the epoch
 	if (hw_read_radio(&radio) != 0 && info->module_id == FM_MODULE_ID) {
 		api_error_set(error, 500, "hardware_error", NULL, "could not read the radio");
@@ -192,6 +195,10 @@ bool stream_start(struct api_error *error)
 	cJSON_AddNumberToObject(event, "center_frequency_hz", (double)radio.center_frequency_hz);
 	cJSON_AddItemToObject(event, "parameters", profile_parameters_json(info, stream.parameters));
 	ws_begin_epoch(event);
+	// without the quietest spot the station still plays, so a failure here does not undo the start
+	if (center_moved && !fm_park(&park, error))
+		fprintf(stderr, "stream: no quiet center found: %s\n", error->message);
+	cJSON_Delete(park);
 	return true;
 }
 
@@ -358,7 +365,7 @@ cJSON *stream_update(const cJSON *request, struct api_error *error)
 	}
 	job.run = cJSON_IsTrue(run);
 	if (!hwthread_call_within(run_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
-		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		return NULL;
 	}
 	return job.reply;
@@ -478,10 +485,10 @@ static void parameters_job(void *argument)
 	for (int i = 0; i < info->parameter_count; i++)
 		restart |= updated[i] != stream.parameters[i] && !info->parameters[i].live;
 
+	// live values go straight to the running fm-v1, also before a restart: refused here, the stream goes on
+	if (info->module_id == FM_MODULE_ID && !fm_apply_live(updated, job->error))
+		return;
 	if (info->module_id == FM_MODULE_ID && !restart) {
-		// live values go straight to the running module, with no new epoch
-		if (!fm_apply_live(updated, job->error))
-			return;
 		memcpy(stream.parameters, updated, sizeof(updated));
 	} else {
 		// the module samples its other parameters when it starts, so a running stream ends and a new one begins
@@ -514,7 +521,7 @@ cJSON *stream_parameters_update(const cJSON *request, struct api_error *error)
 		return NULL;
 	}
 	if (!hwthread_call_within(parameters_job, &job, HWTHREAD_QUEUE_LIMIT_MS)) {
-		api_error_set(error, 409, "busy", NULL, "the request waited too long behind a module switch");
+		api_error_set(error, 409, "busy", NULL, "busy with a decoder switch, try again");
 		return NULL;
 	}
 	return job.reply;

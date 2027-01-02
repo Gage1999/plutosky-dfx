@@ -25,6 +25,9 @@ cJSON *radio_to_json(const struct hw_radio *radio);
  */
 cJSON *radio_update(const cJSON *request, struct api_error *error);
 
+/* Whether the radio may change now; false with error filled in while a recording holds it */
+bool radio_is_free(struct api_error *error);
+
 /*
  * Hardware thread only: set the center, sample rate and RF bandwidth as a PUT would, each left as it is when 0
  * result holds the settings read back; false with error filled in

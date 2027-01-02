@@ -2,6 +2,9 @@
 
 type Child = Node | string;
 
+// the longest name the service takes for a recording
+export const FILE_NAME_MAX = 120;
+
 /* Creates an element with a class list and children */
 export function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -28,6 +31,69 @@ export function download(url: string, name = ''): void {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+/*
+ * Opens a window over the page with a form in it; resolves true when it is submitted, false when it is closed
+ * With a cancel text it has a button for that; check can refuse a submit, which keeps the window open
+ */
+export function openForm(heading: string, content: Child[], texts: { submit: string; cancel?: string }, check = () => true): Promise<boolean> {
+  const actions = el('div', 'actions', el('button', 'primary', texts.submit));
+  const form = el('form', '', el('h2', '', heading), ...content, actions);
+  const dialog = el('dialog', 'card', form);
+  dialog.setAttribute('aria-label', heading);
+  if (texts.cancel) {
+    const cancel = el('button', '', texts.cancel);
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => dialog.close());
+    actions.prepend(cancel);
+  }
+  let submitted = false;
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!check()) return;
+    submitted = true;
+    dialog.close();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(submitted);
+    });
+  });
+}
+
+/* A typed name without what Windows, macOS or Linux refuses in one, and without a leading dot, which hides the file */
+export function cleanFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^[\s.]+/, '').trim();
+}
+
+/*
+ * Asks for a file name in a window over the page; resolves with the name given, or the suggested one when the
+ * window is closed without any
+ */
+export async function askFileName(heading: string, detail: string, suggested: string): Promise<string> {
+  const extension = suggested.slice(suggested.lastIndexOf('.'));
+  const input = el('input');
+  input.type = 'text';
+  input.id = 'file-name';
+  input.maxLength = FILE_NAME_MAX;
+  input.autocomplete = 'off';
+  input.placeholder = suggested.slice(0, -extension.length);
+  const label = el('label', '', 'File name');
+  label.htmlFor = input.id;
+  const content = [
+    el('p', 'summary', detail),
+    label,
+    el('div', 'name', input, el('span', 'unit', extension)),
+    el('p', 'hint', 'Leave it empty to use the name shown.'),
+  ];
+  await openForm(heading, content, { submit: 'Save' });
+  const typed = input.value.trim();
+  const name = cleanFileName(typed.toLowerCase().endsWith(extension) ? typed.slice(0, -extension.length) : typed);
+  return name ? name + extension : suggested;
 }
 
 // slow enough to read a number before it changes

@@ -45,7 +45,7 @@ export function addStepper(
     const large = `${trimmed(stepMhz * largeFactor, 3)} MHz`;
     const control = el('button', 'step', direction > 0 ? '+' : '\u2212');
     control.type = 'button';
-    control.title = `${direction > 0 ? 'Up' : 'Down'} ${size}; with Shift ${large}. The arrow keys and the wheel step too.`;
+    control.title = `${direction > 0 ? 'Up' : 'Down'} ${size}, with Shift ${large}`;
     control.setAttribute('aria-label', `${direction > 0 ? 'Up' : 'Down'} ${size}`);
     control.addEventListener('click', (event) => step(direction, event.shiftKey));
     return control;

@@ -484,7 +484,7 @@ static const struct manifest_module *check_request(const cJSON *request, int64_t
 			return NULL;
 		for (int i = 0; i < info->parameter_count; i++) {
 			if (info->parameters[i].required && !(given & 1u << i)) {
-				api_error_set(error, 400, "invalid_value", info->parameters[i].name, "%s is required: it has no default",
+				api_error_set(error, 400, "invalid_value", info->parameters[i].name, "%s is required",
 					      info->parameters[i].name);
 				return NULL;
 			}
@@ -527,12 +527,12 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 		return NULL;
 	// loading fm-v1 sets the radio, which a recording holds
 	if (module->module_id == FM_MODULE_ID && capture_holds_radio()) {
-		api_error_set(error, 409, "wrong_state", NULL, "%s sets the radio, which a recording holds", module->name);
+		api_error_set(error, 409, "wrong_state", NULL, "%s changes the radio, and a recording is running", module->name);
 		return NULL;
 	}
 	// answered before the file hashes are computed, so a second request is refused at once
 	if (mode_switching()) {
-		api_error_set(error, 409, "busy", NULL, "a module switch is already running");
+		api_error_set(error, 409, "busy", NULL, "a decoder switch is already running");
 		return NULL;
 	}
 	if (!loadable(module, reason, sizeof(reason))) {
@@ -540,7 +540,7 @@ cJSON *mode_request(const cJSON *request, struct api_error *error)
 		return NULL;
 	}
 	if ((id = claim()) == 0) {
-		api_error_set(error, 409, "busy", NULL, "a module switch is already running");
+		api_error_set(error, 409, "busy", NULL, "a decoder switch is already running");
 		return NULL;
 	}
 	set_pending(module, parameters);

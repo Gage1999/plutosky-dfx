@@ -3,7 +3,7 @@
  * kept in this browser, the park of the center, and three meters, each shown when the audio it describes plays
  */
 import { ApiError, getStatus, postPark, putParameters } from './api';
-import { card, download, el, setReading, setText } from './dom';
+import { askFileName, card, download, el, setReading, setText } from './dom';
 import { Field } from './field';
 import { formatHz, formatMB, formatSeconds, tidyHz, trimmed } from './format';
 import { Player } from './player';
@@ -15,6 +15,7 @@ import type { FrameHeader } from './types';
 import { WAV_RATE, WavFile } from './wav';
 
 const PROFILE = 'fm-v1';
+const RECORD_TEXT = 'Record audio';
 const FULL_SWING_HZ = 75000;
 const FULL_SCALE = 2 ** 31;
 const FLAG_BITS = 0xff;
@@ -75,22 +76,26 @@ function startRecording(stationHz: number): void {
   window.addEventListener('beforeunload', warnBeforeClosing);
 }
 
-/* Ends the recording and saves its file */
-function endRecording(): void {
+/* Ends the recording and saves its file, under a name asked for when the user ended it, else under its own */
+async function endRecording(byUser = false): Promise<void> {
   if (!recording) return;
   const { file, name, restarts } = recording;
+  const length = formatSeconds(file.samples / WAV_RATE);
   recording = null;
-  window.removeEventListener('beforeunload', warnBeforeClosing);
   if (file.samples === 0) {
+    window.removeEventListener('beforeunload', warnBeforeClosing);
     recorded = 'Nothing saved: no sound arrived.';
     return;
   }
+  const chosen = byUser ? await askFileName('Save recording', `${length}, ${formatMB(file.bytes)}`, name) : name;
+  window.removeEventListener('beforeunload', warnBeforeClosing);
   const url = URL.createObjectURL(file.blob());
-  download(url, name);
+  download(url, chosen);
   window.setTimeout(() => URL.revokeObjectURL(url), FILE_URL_KEPT_MS);
-  recorded = `Saved ${formatSeconds(file.samples / WAV_RATE)}${file.full ? ', the longest a file can be' : ''}.`;
-  if (file.silent > 0) recorded += ` ${trimmed(file.silent / WAV_RATE, 2)} s did not arrive and is silent.`;
-  if (restarts > 0) recorded += ' The stream restarted, so some sound is left out.';
+  recorded = `Saved ${length}${file.full ? ', the longest possible' : ''}.`;
+  if (restarts > 0) recorded += ' Some sound is missing: the stream restarted.';
+  else if (file.silent > 0) recorded += ` ${trimmed(file.silent / WAV_RATE, 2)} s is missing.`;
+  changed();
 }
 
 /* Adds one frame to the recording; frames lost before it in its epoch become silence, so the file keeps time */
@@ -104,7 +109,7 @@ function recordFrame(current: Recording, header: FrameHeader, samples: Float32Ar
   }
   current.latest = header;
   file.add(samples);
-  if (file.full) endRecording();
+  if (file.full) void endRecording();
 }
 
 /* Takes one AUDIO_S32 frame of the current epoch: records it, plays it and keeps what the meters need */
@@ -206,7 +211,7 @@ export function fmView(): FmView {
   volume.value = localStorage.getItem(VOLUME_KEY) ?? String(DEFAULT_VOLUME);
   const volumeLabel = el('label', '', 'Volume');
   volumeLabel.htmlFor = volume.id;
-  const record = el('button', '', 'Record');
+  const record = el('button', 'primary', RECORD_TEXT);
   record.type = 'button';
   record.id = 'fm-record';
   const recordState = el('span', 'record-state');
@@ -332,7 +337,7 @@ export function fmView(): FmView {
 
   record.addEventListener('click', () => {
     const current = state.status?.module?.parameters.station_hz;
-    if (recording) endRecording();
+    if (recording) void endRecording(true);
     else if (typeof current === 'number') startRecording(current);
     changed();
   });
@@ -359,9 +364,7 @@ export function fmView(): FmView {
     changed();
     try {
       const reply = await postPark();
-      const chosen = reply.park.spots.find((spot) => spot.frequency_hz === reply.park.center_frequency_hz);
-      report('ok', `Center moved to ${formatHz(tidyHz(reply.park.center_frequency_hz))}: the quietest of ${reply.park.spots.length} spots` +
-        (chosen ? `, ${chosen.channel_power_dbfs.toFixed(1)} dBFS.` : '.'));
+      report('ok', `Center moved to ${formatHz(tidyHz(reply.park.center_frequency_hz))}.`);
       setStatus(await getStatus());
     } catch (error) {
       report('error', `Not moved: ${error instanceof ApiError ? error.message : String(error)}.`);
@@ -402,7 +405,7 @@ export function fmView(): FmView {
       // during a switch fm-v1 may still come back, as after a service restart: Play and the recording stay on
       if (status?.dfx.state !== 'SWITCHING') {
         if (player.playing) player.stop();
-        endRecording();
+        void endRecording();
       }
       return;
     }
@@ -413,7 +416,7 @@ export function fmView(): FmView {
     const running = status.dfx.state === 'ACTIVE';
     setText(play, player.playing ? 'Stop' : 'Play');
     play.disabled = !running && !player.playing;
-    setText(record, recording ? 'Stop recording' : 'Record');
+    setText(record, recording ? 'Stop recording' : RECORD_TEXT);
     record.disabled = !running && !recording;
     if (recording) {
       setReading(recordState, `${formatSeconds(recording.file.samples / WAV_RATE)}, ${formatMB(recording.file.bytes)}`, recording.name);
@@ -421,7 +424,7 @@ export function fmView(): FmView {
       setReading(recordState, recorded, 'ended');
     }
     tune.disabled = savePreset.disabled = park.disabled = busy || !running;
-    setText(summary, running ? '' : 'The stream is stopped: start it under Diagnostics, Stream, to listen.');
+    setText(summary, running ? '' : 'The stream is stopped. Start it under Diagnostics.');
     summary.hidden = running;
 
     const now = clock();

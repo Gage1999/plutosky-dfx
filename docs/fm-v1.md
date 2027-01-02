@@ -609,14 +609,22 @@ Rules:
   and moves the center to the quietest, under `SETTLING_HOLD` so none of
   it is heard.  About 1.5 s.  The band, 88.1 to 107.9 MHz, stays inside
   the usable +-10.9 MHz from any center within 1 MHz of 98.0
-- After that the service never moves the center by itself.  The user may
-  set it by hand on the radio card, and a Reduce interference control on the FM
-  card runs the park again
+- After that the service moves the center only when the station would be out of
+  range.  The user may set it by hand on the radio card, and a Reduce
+  interference control on the FM card runs the park again
 - A radio rate written while `fm-v1` runs moves to the nearest whole R
   from 5 to 128, and the reply gives the rate set
-- A radio change while `fm-v1` runs that would put the station outside the
-  usable band is refused (409); change the station first.  Other radio
-  changes are taken: for a new center frequency the service rewrites
+- The RF bandwidth follows the rate, as with any module
+  ([PUT /api/v1/radio](api.md#put-apiv1radio)): at 3.84 MSPS it is 3.84 MHz,
+  and back at 30.72 MSPS it is 22 MHz again
+- A new rate, bandwidth or station that would put the station outside the
+  usable band moves the center as well: the service steps across the spots
+  100 kHz apart within 1 MHz of the station, but not within 150 kHz of it, and
+  takes the quietest.  About 1 s, muted; the station itself never changes
+- A new center that would lose the station is refused (409), since the two
+  requests contradict each other.  A start of the stream fits the radio the
+  same way, after the radio was changed while the stream was stopped
+- Other radio changes are taken: for a new center frequency the service rewrites
   `TUNE_STEP` under `SETTLING_HOLD`, and for a new rate it restarts the
   stream (a new epoch)
 - The frequency offset in Hz goes in the status once a second, averaged

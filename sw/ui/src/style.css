@@ -434,10 +434,6 @@ select:disabled {
 
 input[type='checkbox'],
 input[type='range'],
-progress {
-  accent-color: var(--accent);
-}
-
 .field.dirty input[type='text'],
 .field.dirty select {
   background: var(--dirty);
@@ -743,6 +739,36 @@ table.values td {
   font-variant-numeric: tabular-nums;
 }
 
+dialog {
+  width: min(32rem, calc(100vw - 32px));
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+dialog .name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+dialog .name input {
+  flex: 1;
+  min-width: 0;
+}
+
+dialog .hint {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+dialog .actions {
+  justify-content: flex-end;
+}
+
 .field.station {
   grid-template-columns: 4rem minmax(0, 1fr);
 }
@@ -848,18 +874,8 @@ table.values td {
   color: var(--muted);
 }
 
-.card.recorder .progress {
-  margin-top: 10px;
-}
-
-.card.recorder table.values td {
+.card.recorder-details table.values td {
   overflow-wrap: anywhere;
-}
-
-.card.recorder progress {
-  width: 100%;
-  height: 10px;
-  margin-bottom: 6px;
 }
 
 .meta-link {

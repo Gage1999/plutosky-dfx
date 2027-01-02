@@ -152,6 +152,7 @@ export interface CaptureRequest {
   client_time?: string;
   max_samples?: number;
   description?: string;
+  file_name?: string;
 }
 export interface Status {
   api: string;

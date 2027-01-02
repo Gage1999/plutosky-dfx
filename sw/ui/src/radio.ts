@@ -88,7 +88,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
   revert.type = 'button';
   const result = el('p', 'result');
   const warnings = el('ul', 'warnings');
-  const held = el('p', 'result note');
+  const held = el('p', 'result note', 'Locked while recording.');
   const outside = el('p', 'hint outside');
   let busy = false;
   let shownWarnings = '';
@@ -143,7 +143,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
     const others = radio.warnings.filter((warning) => warning.code !== 'unguaranteed');
     const items = others.map((warning) => el('li', '', el('span', 'badge warn', warning.code), ` ${describe(warning)}`));
     const names = unguaranteed.map((warning) => FIELD_LABELS[warning.field] ?? warning.field).join(', ');
-    setText(outside, names && `Works, but beyond the chip's rated range: ${names}`);
+    setText(outside, names && `Outside the chip's rated range: ${names}`);
     warnings.replaceChildren(...items);
   };
 
@@ -156,9 +156,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       numericFields.get(setting.key)!.setHint(rangeHint(setting, capabilities[setting.key]));
     }
     showRadio(status.radio);
-    const capture = holdingCapture();
-    held.hidden = capture === null;
-    if (capture) setText(held, `Held by recording ${capture.capture_id}: the radio cannot change until it ends, so the file has one setting.`);
+    held.hidden = holdingCapture() === null;
     refreshControls();
   };
 
@@ -189,8 +187,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       const adjusted = radio.warnings.some((warning) => warning.code === 'adjusted' && warning.field === setting.key);
       if (asked !== undefined && shown(setting, asked) !== shown(setting, radio[setting.key]) && !adjusted) {
         notes.push(
-          `${setting.label} is ${shown(setting, radio[setting.key])} ${setting.unit}, ` +
-            `the nearest the radio can set to ${shown(setting, asked)}`,
+          `${setting.label} set to ${shown(setting, radio[setting.key])} ${setting.unit}, the nearest possible`,
         );
       }
     }
@@ -209,7 +206,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       // drawn now: until the queued redraw the reverted fields would show the settings from before the request
       showRadio(settled);
       const notes = describeDifferences(request, radio);
-      setText(result, ['Applied.', ...notes].join(' '));
+      setText(result, `${['Applied', ...notes].join('. ')}.`);
       result.classList.add(notes.length ? 'note' : 'ok');
       if (state.status) {
         state.status.radio = settled;
@@ -223,7 +220,7 @@ export function radioView(): { panel: HTMLElement; update(): void; pick(hz: numb
       const named = field ?? (failure.field === 'gain_mode' ? gainMode : undefined);
       if (named) {
         named.setError(failure.message);
-        setText(result, 'Not applied: nothing was changed.');
+        setText(result, 'Not applied.');
       } else {
         setText(result, `Not applied: ${failure.message}.`);
       }

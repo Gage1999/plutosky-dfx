@@ -1,13 +1,15 @@
 /*
- * The recorder card: starts a raw IQ recording, which the browser's own download manager saves as it
- * arrives, stops it, follows its progress and says how it ended and what was lost
+ * The recorder card: asks for a file name, a length and a note, starts a raw IQ recording, which the browser's own
+ * download manager saves as it arrives, stops it and says how it ended
+ * It speaks only of recordings this page started; the exact state of the latest one is a card for the diagnostics
+ * The name is asked before the start, since the browser names the file when the download begins
  * The metadata of a recording this page started is saved by itself once the recording is done
  */
 import { ApiError, postCapture, stopCapture } from './api';
-import { download, el, foldingCard, setText, valueTable } from './dom';
+import { card, cleanFileName, download, el, FILE_NAME_MAX, foldingCard, openForm, setReading, setText, valueTable } from './dom';
 import { formatCount, formatHz, formatMB, formatMiB, formatSeconds, tidyHz, trimmed } from './format';
 import { changed, state } from './state';
-import type { Capture, CaptureRequest } from './types';
+import type { Capture, CaptureEnd, CaptureRequest } from './types';
 
 const BYTES_PER_SAMPLE = 4;
 const DESCRIPTION_MAX = 200;
@@ -16,19 +18,27 @@ const RATE_WINDOW_MS = 3000;
 const RATE_SPAN_MIN_MS = 900;
 // the ring counts as filling only when the radio outpaces the link by more than this share
 const FILLING_MARGIN = 1.05;
+// the card warns from this share of the ring on: the send rate wanders, so an estimate alone warns for nothing
+const FILLING_SHARE = 0.1;
+// not just Record: the FM card records too, the audio
+const RECORD_TEXT = 'Record raw signal';
 const LINK_RATE_KEY = 'plutosky.recorder.linkRate';
 
-const STATE_TEXT: Record<Capture['state'], string> = {
-  armed: 'Starting',
-  recording: 'Recording',
-  draining: 'Recording stopped; sending the rest of the buffer',
-  done: 'Done',
+const CAUSE_TEXT: Record<NonNullable<Capture['loss_cause']>, string> = {
+  ring_exhausted: 'buffer full',
+  refill_late: 'DMA refilled late',
+  memory_slow: 'memory too slow',
 };
 
-const CAUSE_TEXT: Record<NonNullable<Capture['loss_cause']>, string> = {
-  ring_exhausted: "the board's buffer ran out before the recording could stop",
-  refill_late: 'the DMA was not given its next block in time, though free blocks were waiting',
-  memory_slow: "the board's memory took the samples too slowly",
+// the end of the latest recording, for the diagnostics
+const END_TEXT: Record<CaptureEnd, string> = {
+  stopped: 'stopped',
+  limit: 'length reached',
+  buffer_full: 'buffer full',
+  samples_lost: 'samples lost',
+  client_closed: 'download interrupted',
+  not_downloaded: 'download not started',
+  fault: 'fault on the board',
 };
 
 type Tone = 'ok' | 'note' | 'error';
@@ -51,41 +61,23 @@ function saveLinkRate(bytesPerSecond: number): void {
   }
 }
 
-/* How a finished recording ended, in words, and how it should look */
+/* How a finished recording ended, in one sentence, and how it should look */
 function endText(capture: Capture): { text: string; tone: Tone } {
-  const rate = capture.sample_rate_sps;
-  const held = `The file holds ${formatSeconds(capture.samples / rate)} of signal, ${formatCount(capture.samples)} samples.`;
+  const length = formatSeconds(capture.samples / capture.sample_rate_sps);
   switch (capture.end_reason) {
     case 'stopped':
-      return { text: `Stopped. ${held}`, tone: 'ok' };
     case 'limit':
-      return { text: `Reached its length. ${held}`, tone: 'ok' };
+      return { text: `Saved ${length}, ${formatMB(capture.samples * BYTES_PER_SAMPLE)}.`, tone: 'ok' };
     case 'buffer_full':
-      return {
-        text: `Ended early: the board's buffer filled, because the link is slower than the radio. ${held} No sample is missing.`,
-        tone: 'note',
-      };
-    case 'samples_lost': {
-      const cause = capture.loss_cause ? CAUSE_TEXT[capture.loss_cause] : 'of an unknown cause';
-      return {
-        text:
-          `Ended early: ${formatCount(capture.lost_samples)} samples (${trimmed((1e3 * capture.lost_samples) / rate, 1)} ms) ` +
-          `were lost, because ${cause}. The file ends at the last sample before them: ` +
-          `${formatSeconds(capture.samples / rate)} of signal, ${formatCount(capture.samples)} samples.`,
-        tone: 'error',
-      };
-    }
+      return { text: `Ended early after ${length}: the link is too slow for this sample rate.`, tone: 'note' };
+    case 'samples_lost':
+      return { text: `Ended early after ${length}: samples were lost.`, tone: 'error' };
     case 'client_closed':
-      return {
-        text:
-          'Ended early: the download stopped before the whole file was sent, cancelled in the browser or cut off. ' +
-          `${formatMB(capture.sent_bytes)} were sent; the browser may not have kept the file.`,
-        tone: 'error',
-      };
+      return { text: 'Download interrupted: the file is incomplete.', tone: 'error' };
     case 'not_downloaded':
-      return { text: 'Not recorded: the download did not start within 10 s of the request, so nothing was captured.', tone: 'error' };
+      return { text: 'Not recorded: the browser did not start the download.', tone: 'error' };
     case 'fault':
-      return { text: `Ended early: a DMA or kernel error stopped the capture. ${held}`, tone: 'error' };
+      return { text: `Ended early after ${length}: the board had a fault.`, tone: 'error' };
     default:
       return { text: '', tone: 'ok' };
   }
@@ -102,34 +94,37 @@ function inputRow(label: string, input: HTMLInputElement, unit: string, hint: st
   return { row, error };
 }
 
-/* Builds the recorder card and returns it with its redraw function */
-export function recorderView(): { panel: HTMLElement; update(): void } {
-  const { panel, content, open } = foldingCard('Recorder', 'recorder', false);
-  const summary = el('p', 'summary');
-  const outlook = el('p', 'outlook');
+/* Builds the recorder card and returns it with its exact progress, for the diagnostics, and its redraw function */
+export function recorderView(): { panel: HTMLElement; details: HTMLElement; update(): void } {
+  const { panel, content, open } = foldingCard('Raw signal recorder', 'recorder', false);
+  const { panel: details, content: detailsContent } = card('IQ recording', 'recorder-details');
+  const note = el('p', 'outlook');
+  const nameInput = el('input');
+  nameInput.type = 'text';
+  nameInput.maxLength = FILE_NAME_MAX;
+  nameInput.autocomplete = 'off';
+  const nameRow = inputRow('File name', nameInput, '', 'automatic');
   const lengthInput = el('input');
   lengthInput.type = 'text';
   lengthInput.inputMode = 'decimal';
   lengthInput.autocomplete = 'off';
-  const length = inputRow('Length', lengthInput, 's', 'until Stop');
+  const lengthRow = inputRow('Length', lengthInput, 's', 'until stopped');
   const noteInput = el('input');
   noteInput.type = 'text';
   noteInput.maxLength = DESCRIPTION_MAX;
   noteInput.autocomplete = 'off';
-  const note = inputRow('Note', noteInput, '', 'optional, saved in the metadata');
-  const record = el('button', 'primary', 'Record');
+  const noteRow = inputRow('Note', noteInput, '', 'optional');
+  const record = el('button', 'primary', RECORD_TEXT);
   record.type = 'button';
-  const stop = el('button', '', 'Stop');
-  stop.type = 'button';
-  const bar = el('progress');
-  bar.max = 1;
-  bar.value = 0;
+  record.id = 'recorder-record';
+  const progress = el('span', 'record-state');
+  progress.id = 'recorder-state';
   const result = el('p', 'result');
   const metaLink = el('a', 'meta-link', 'Save metadata');
   metaLink.download = '';
-  const progress = el('div', 'progress');
-  content.append(summary, length.row, note.row, el('div', 'actions', record, stop), outlook, progress, result, metaLink);
+  content.append(el('div', 'transport', record, progress), note, result);
 
+  // true from a click until the service has answered, the open window included
   let busy = false;
   // a refused Record or Stop; shown until the next attempt
   let failure = '';
@@ -157,13 +152,19 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     return span >= RATE_SPAN_MIN_MS ? ((last.sent - first.sent) * 1000) / span : null;
   };
 
+  /* Seconds until the ring is full and the recording ends by itself; null while that is not known, infinite when the link keeps up */
+  const secondsLeft = (current: Capture): number | null => {
+    const sending = sendRate();
+    if (current.state !== 'recording' || sending === null) return null;
+    const dataRate = current.sample_rate_sps * BYTES_PER_SAMPLE;
+    return dataRate <= sending * FILLING_MARGIN ? Infinity : (current.ring_bytes - current.ring_used_bytes) / (dataRate - sending);
+  };
+
   const ringFullIn = (current: Capture): string => {
     if (current.state !== 'recording') return 'not recording';
-    const sending = sendRate();
-    if (sending === null) return 'measuring';
-    const dataRate = current.sample_rate_sps * BYTES_PER_SAMPLE;
-    if (dataRate <= sending * FILLING_MARGIN) return 'not filling: the link keeps up';
-    return `about ${formatSeconds((current.ring_bytes - current.ring_used_bytes) / (dataRate - sending))}`;
+    const seconds = secondsLeft(current);
+    if (seconds === null) return 'measuring';
+    return Number.isFinite(seconds) ? `about ${formatSeconds(seconds)}` : 'not filling: the link keeps up';
   };
 
   const table = valueTable([
@@ -191,15 +192,20 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
       const current = capture();
       return current ? ringFullIn(current) : '';
     }],
+    ['Ended', () => {
+      const current = capture();
+      return current?.end_reason ? END_TEXT[current.end_reason] : '';
+    }],
     ['Lost', () => {
       const current = capture();
       if (!current) return '';
       if (current.lost_samples === 0) return 'none';
-      const cause = current.loss_cause ? `: ${current.loss_cause.replace('_', ' ')}` : '';
-      return `${formatCount(current.lost_samples)} samples${cause}`;
+      const cause = current.loss_cause ? `: ${CAUSE_TEXT[current.loss_cause]}` : '';
+      const milliseconds = trimmed((1e3 * current.lost_samples) / current.sample_rate_sps, 1);
+      return `${formatCount(current.lost_samples)} samples, ${milliseconds} ms${cause}`;
     }],
   ]);
-  progress.append(bar, table.element);
+  detailsContent.append(table.element, metaLink);
 
   /* Follows a new capture object: the send history, the recording's start and end, the link rate */
   const follow = (current: Capture | null) => {
@@ -226,69 +232,78 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     }
   };
 
-  /* What the radio's current rate means for the link, from the last recording this browser saw */
+  /* The data rate of a recording at the radio's rate, and its end if the last one showed that the link is slower */
   const describeOutlook = (): string => {
     const status = state.status!;
-    const rate = status.radio.sample_rate_sps;
-    const dataRate = rate * BYTES_PER_SAMPLE;
+    const dataRate = status.radio.sample_rate_sps * BYTES_PER_SAMPLE;
     const makes = `Records ${formatMB(dataRate)}/s`;
     const link = savedLinkRate();
+    if (link === null || dataRate <= link * FILLING_MARGIN) return `${makes}.`;
     const ring = status.capture?.ring_bytes;
-    if (link === null) return makes;
-    if (dataRate <= link * FILLING_MARGIN) return `${makes}, the link should keep up`;
-    return `${makes}, faster than the link: may stop ${ring ? `after about ${formatSeconds(ring / (dataRate - link))}` : 'early'}`;
+    return `${makes}, too fast for the link: ends ${ring ? `after about ${formatSeconds(ring / (dataRate - link))}` : 'early'}.`;
+  };
+
+  /* The typed length in samples, 0 when there is none; null with the error shown when it is not a length */
+  const typedSamples = (): number | null => {
+    const seconds = lengthInput.value.trim();
+    const samples = Math.round(Number(seconds) * state.status!.radio.sample_rate_sps);
+    const valid = seconds === '' || (Number.isFinite(samples) && samples >= 1);
+    setText(lengthRow.error, valid ? '' : 'enter a length above 0');
+    lengthRow.row.classList.toggle('invalid', !valid);
+    return valid ? samples : null;
+  };
+
+  /* Asks for the name, length and note, then starts a recording; does nothing when the window is closed */
+  const start = async () => {
+    nameInput.value = '';
+    const content = [nameRow.row, lengthRow.row, noteRow.row, el('p', 'hint', describeOutlook())];
+    if (!(await openForm(RECORD_TEXT, content, { submit: 'Start recording', cancel: 'Cancel' }, () => typedSamples() !== null))) return;
+    const request: CaptureRequest = { client_time: new Date().toISOString() };
+    const samples = typedSamples();
+    if (samples) request.max_samples = samples;
+    // the service takes plain ASCII only
+    const name = cleanFileName(nameInput.value.replace(/[^ -~]/g, '-'));
+    if (name) request.file_name = name;
+    if (noteInput.value.trim() !== '') request.description = noteInput.value.trim();
+    const created = await postCapture(request);
+    ownId = created.capture_id;
+    state.status!.capture = created;
+    // starting the download starts the recording; it must begin within 10 s of the request
+    download(created.data_url);
   };
 
   record.addEventListener('click', async () => {
-    const status = state.status;
-    if (busy || !status) return;
-    setText(length.error, '');
-    length.row.classList.remove('invalid');
-    failure = '';
-    const request: CaptureRequest = { client_time: new Date().toISOString() };
-    const seconds = lengthInput.value.trim();
-    if (seconds !== '') {
-      const value = Number(seconds);
-      const samples = Math.round(value * status.radio.sample_rate_sps);
-      if (!Number.isFinite(value) || samples < 1) {
-        setText(length.error, 'enter a length above 0, or leave it blank');
-        length.row.classList.add('invalid');
-        return;
-      }
-      request.max_samples = samples;
-    }
-    if (noteInput.value.trim() !== '') request.description = noteInput.value.trim();
+    if (busy || !state.status) return;
+    const current = capture();
+    const stopping = current !== null && current.state !== 'done';
     busy = true;
+    failure = '';
     changed();
     try {
-      const created = await postCapture(request);
-      ownId = created.capture_id;
-      state.status!.capture = created;
-      // starting the download starts the recording; it must begin within 10 s of the request
-      download(created.data_url);
+      if (stopping) state.status.capture = await stopCapture(current.capture_id);
+      else await start();
     } catch (error) {
-      failure = `Not started: ${error instanceof ApiError ? error.message : String(error)}.`;
+      failure = `Not ${stopping ? 'stopped' : 'started'}: ${error instanceof ApiError ? error.message : String(error)}.`;
     } finally {
       busy = false;
       changed();
     }
   });
 
-  stop.addEventListener('click', async () => {
-    const current = capture();
-    if (busy || !current) return;
-    busy = true;
-    failure = '';
-    changed();
-    try {
-      state.status!.capture = await stopCapture(current.capture_id);
-    } catch (error) {
-      failure = `Not stopped: ${error instanceof ApiError ? error.message : String(error)}.`;
-    } finally {
-      busy = false;
-      changed();
-    }
-  });
+  /* The recording under way in a few words, next to the button */
+  const describeProgress = (current: Capture): string => {
+    if (current.state === 'armed') return 'Starting';
+    if (current.state === 'draining') return `Sending the last ${formatMB(current.ring_used_bytes)}`;
+    return `${formatSeconds(current.samples / current.sample_rate_sps)}, ${formatMB(current.samples * BYTES_PER_SAMPLE)}`;
+  };
+
+  /* What the user must know of a recording under way; empty when nothing */
+  const describeSituation = (current: Capture): string => {
+    if (current.capture_id !== ownId) return 'Another page is recording.';
+    const seconds = secondsLeft(current);
+    const filling = seconds !== null && Number.isFinite(seconds) && current.ring_used_bytes > FILLING_SHARE * current.ring_bytes;
+    return filling ? `The link is too slow: ends in about ${formatSeconds(seconds)}.` : '';
+  };
 
   const update = () => {
     const status = state.status;
@@ -302,29 +317,18 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
       open();
     }
 
-    if (!supported) {
-      setText(summary, 'This static design has no capture path, so the board cannot record.');
-    } else if (current && active) {
-      const own = current.capture_id === ownId ? '' : ' It was started from another page, which is saving the file.';
-      setText(summary, `${STATE_TEXT[current.state]}.${own}`);
-    } else {
-      setText(summary, '');
-    }
-    summary.hidden = summary.textContent === '';
-    setText(outlook, supported ? describeOutlook() : '');
-    outlook.hidden = active || !supported;
-
-    progress.hidden = current === null || !supported;
-    if (current) {
-      bar.value = current.ring_bytes > 0 ? current.ring_used_bytes / current.ring_bytes : 0;
-      table.update();
-    }
+    setText(note, !supported ? 'This board cannot record.' : active ? describeSituation(current) : '');
+    note.hidden = note.textContent === '';
+    setReading(progress, active ? describeProgress(current) : '');
+    details.hidden = current === null || !supported;
+    if (current) table.update();
 
     const done = current !== null && current.state === 'done';
+    const own = current !== null && current.capture_id === ownId;
     if (failure) {
       result.className = 'result error';
       setText(result, failure);
-    } else if (done && current.end_reason) {
+    } else if (done && own) {
       const { text, tone } = endText(current);
       result.className = `result ${tone}`;
       setText(result, text);
@@ -335,17 +339,15 @@ export function recorderView(): { panel: HTMLElement; update(): void } {
     metaLink.hidden = !hasMeta;
     if (hasMeta) {
       metaLink.href = current.meta_url;
-      setText(metaLink, `Save metadata (${current.file_name}.sigmf-meta)`);
-      if (current.capture_id === ownId && metaSavedFor !== ownId) {
+      if (own && metaSavedFor !== ownId) {
         metaSavedFor = ownId;
         download(current.meta_url);
       }
     }
 
-    record.disabled = busy || !supported || active;
-    stop.disabled = busy || !current || (current.state !== 'armed' && current.state !== 'recording');
-    lengthInput.disabled = noteInput.disabled = !supported || active;
+    setText(record, active ? 'Stop recording' : RECORD_TEXT);
+    record.disabled = busy || !supported || current?.state === 'draining';
   };
 
-  return { panel, update };
+  return { panel, details, update };
 }
