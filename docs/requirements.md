@@ -213,6 +213,7 @@ Scenario S2.
 | NBFM-01 | The FM decoder shall apply a channel filter and decimator, an FM discriminator and an audio decimator, with the channel width as a setting: broadcast (200 kHz) first, narrowband widths later | 4 | T | met 2026-12-04: `fm-v1`, broadcast width only ([`fm-v1.md`](fm-v1.md)); the RTL equals the model bit for bit (`make sim`) and a loopback carrier gives the predicted offset, power, swing and audio on the board (`make fm-test`) |
 | NBFM-02 | With the FM decoder the UI shall show an audio level and optionally play audio in the browser (48 kHz, mono, 24 bit; stereo and RDS in a later version) | 4 | D | met 2026-12-04: the FM card plays the audio and shows the level, signal and swing meters, in headless Chromium against the mock and the board (`make ui-test`, `make ui-board-test`) and for an hour (`make long-run`).  Listening on the laptop is not done yet |
 | NBFM-03 | Audio underruns shall be counted and shown | 4 | T | met 2026-12-04: a stalled page counts one underrun and raises the queue target (`make ui-test`, `make ui-board-test`); none in the 1 hour run (`make long-run`) |
+| NBFM-04 | The UI shall record the FM decoder's audio to a file on the laptop, whether or not it is played, and say when audio is missing from it | 4 | T | met 2027-01-01: Record on the FM card saves a WAV file, with lost frames silent and named on the card (`make ui-test`, `make ui-board-test`, headless Chromium on the build host; [`ui.md`](ui.md#recording-the-sound)).  10 s of 99.9 MHz from the board sound clean when played.  Saving one on a laptop is not tried |
 | IQ-01 | deleted 2026-11-26: a recorder module, `iq-record-v1`, with decimation and framing.  Replaced by IQ-06: the recorder takes raw IQ from the static capture path.  Recording a narrow slice through a tuner and decimator is a later step | | | deleted |
 | IQ-02 | The operator shall be able to start a recording, stop it, and receive it on the laptop as a download streamed while it runs | 4 | D | met 2026-12-01: from the recorder card, the browser saves the data as it arrives (`make ui-board-test`, headless Chromium on the build host; saving one on a laptop is not tried) |
 | IQ-03 | A recording shall download as an IQ file plus metadata with frequency, rate, gain, the static design and service builds, the modules running by name, and the loss counters.  Reworded 2026-12-01: raw IQ never passes through a module, so a module's build does not describe it ([`recorder.md`](recorder.md#metadata), "Metadata") | 4 | I | met 2026-12-01: `plutosky:static_commit`, `core:recorder`, the radio fields, `plutosky:module_start`, `module_end` and `module_switches`, and the loss fields, saved by the recorder card (`make ui-test`, `make ui-board-test`) |
@@ -322,7 +323,7 @@ The recording buffer is in the board's RAM, so a reboot ends a recording.
 | S2 configure the radio | RAD-01 to RAD-07, SVC-06 |
 | S3 switch decoder | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05, UI-08 |
 | S4 watch the spectrum | SPEC-01 to SPEC-04, STA-10, UI-07, SVC-05, SVC-09 |
-| S5 listen to FM | NBFM-01 to NBFM-03, UI-09 |
+| S5 listen to FM | NBFM-01 to NBFM-04, UI-09 |
 | S6 record IQ | IQ-02 to IQ-08, UI-10, NET-08 |
 | S7 recover from a failed switch | DFX-09, NULL-02, UI-06, OPS-07 |
 | S8 recover a hung board | OPS-04, PLT-06, DFX-12 |
@@ -350,7 +351,7 @@ requirements each covers.  A requirement's own row above holds its evidence.
 | `make shell-test` | STA-03, RM-02, RM-03, RM-06, RM-07, NULL-01 |
 | `make exit-test` | DFX-07, DFX-11, DFX-13 |
 | `make svc-test`, `make svc-board-test` | SVC-03 to SVC-10, RAD-01 to RAD-05, RAD-07, DFX-02, DFX-05, DFX-08 to DFX-10, DFX-15, SPEC-04; failed loads on the mock only |
-| `make ui-test`, `make ui-board-test` | UI-02, UI-03, UI-05 to UI-10, SPEC-03, NBFM-02, NBFM-03, IQ-02, IQ-03, NET-08 |
+| `make ui-test`, `make ui-board-test` | UI-02, UI-03, UI-05 to UI-10, SPEC-03, NBFM-02 to NBFM-04, IQ-02, IQ-03, NET-08 |
 | `make spectrum-test` | SPEC-01 to SPEC-03, STA-10 |
 | `make phase2-test` | PLT-09, UI-02; runs the contract, browser and exit tests |
 | `make phase3-test` | DFX-14, PRF-04, PRF-05 |

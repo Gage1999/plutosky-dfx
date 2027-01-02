@@ -276,8 +276,8 @@ never share one.
 |---|---|
 | Actor | operator |
 | Precondition | the FM decoder selected through S3 |
-| Steps | choose a preset or the station and the channel width (broadcast, 200 kHz, first); optionally enable audio playback |
-| Outcome | audio level meter, and audio in the browser if enabled |
+| Steps | choose a preset or the station and the channel width (broadcast, 200 kHz, first); optionally enable audio playback, and record the audio |
+| Outcome | audio level meter, audio in the browser if enabled, and a WAV file of each recording |
 | Failure | audio underruns are counted and shown |
 
 ### S6: record IQ

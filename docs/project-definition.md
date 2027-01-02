@@ -47,7 +47,7 @@ Receive-only operation with an always-on spectrum and one decoder at a time:
   or FM (`fm-v1`).  The decoder is the module in the reconfigurable partition
 - listen to FM: broadcast (200 kHz) first, with the channel width a setting
   so narrowband widths (12.5 and 25 kHz) can follow; mono audio at 48 kHz,
-  with level and playback in the browser.  Stereo and RDS come in a later
+  with level, playback and recording to a file in the browser.  Stereo and RDS come in a later
   version
 - record raw IQ of the whole band as a download streamed to the laptop, with
   metadata; a buffer on the board absorbs the difference between the radio

@@ -46,6 +46,16 @@ const MAIN_FAULTS = {
   PLUTOSKY_FAKE_CAPTURE_BLOCK_BYTES: '262144',
 };
 
+/* The samples of a saved WAV file, or null when it is not 48 kHz, mono, 16 bit with the sizes its header gives */
+async function readWav(download) {
+  const bytes = await readFile(await download.path());
+  const text = (from, to) => bytes.toString('latin1', from, to);
+  const valid = text(0, 4) === 'RIFF' && text(8, 16) === 'WAVEfmt ' && text(36, 40) === 'data' && bytes.readUInt32LE(4) === bytes.length - 8
+    && bytes.readUInt16LE(20) === 1 && bytes.readUInt16LE(22) === 1 && bytes.readUInt32LE(24) === 48000 && bytes.readUInt16LE(34) === 16
+    && bytes.readUInt32LE(40) === bytes.length - 44;
+  return valid ? new Int16Array(bytes.buffer.slice(bytes.byteOffset + 44, bytes.byteOffset + bytes.length)) : null;
+}
+
 /* Starts the service and waits until its first load has ended; returns the process and its base URL */
 async function spawnService(faults, port = Number(options.port), manifest = options['dfx-manifest'], extra = []) {
   const base = `http://127.0.0.1:${port}`;
@@ -838,14 +848,21 @@ async function run(base) {
       mock ? status.radio.center_frequency_hz === 97400000 : (await parkResult.innerText()).includes('quietest of 21 spots'),
       await parkResult.innerText());
 
+    await page.locator('#fm-record').click();
+    await sleep(1000);
     await page.locator('#fm-play').click();
     await page.locator('#fm-underruns', { hasText: 'not playing' }).waitFor();
     check('Stop ends playback', true);
     await page.locator('.card.fm .preset-remove').first().click();
     await preset.waitFor({ state: 'detached' });
+    await sleep(1000);
 
     await modeSelect.selectOption(profileBefore);
-    await modeButton.click();
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), modeButton.click()]);
+    const sound = await readWav(file);
+    check('a recording goes on when playback stops, and is saved as a WAV file when another decoder loads (NBFM-04)',
+      /^plutosky-\d{8}T\d{6}Z-99\.9MHz-fm\.wav$/.test(file.suggestedFilename()) && sound !== null && sound.length >= 1.8 * 48000
+        && sound.some((sample) => sample !== 0), `${file.suggestedFilename()}, ${sound?.length} samples`);
     status = await statusWhen((latest) => latest.module?.profile === profileBefore && latest.dfx.state === 'ACTIVE', 15000);
     await fmCard.waitFor({ state: 'hidden' });
     check('the FM card hides again once another decoder is loaded', !(await fmCard.isVisible()));
@@ -1116,6 +1133,98 @@ async function runRestart() {
   }
 }
 
+/* Records the mock's tone through a WebSocket that loses frames and closes; true when the checks ran to the end */
+async function runFmRecording() {
+  const { child, base } = await spawnService({}, Number(options.port) + 5);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    page.setDefaultTimeout(8000);
+    let losing = 0;
+    let socket = null;
+    await page.routeWebSocket(/.*/, (route) => {
+      socket = route;
+      route.connectToServer().onMessage((message) => {
+        // byte 2 is the frame type: 1 is a frame of the decoder
+        if (losing > 0 && typeof message !== 'string' && message[2] === 1) losing--;
+        else route.send(message);
+      });
+    });
+    const put = (parameters) => fetch(`${base}/api/v1/mode/parameters`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parameters }),
+    });
+    const live = page.locator('header .badge[data-link="live"]');
+    const record = page.locator('#fm-record');
+    const shown = page.locator('#fm-record-state');
+    const stop = async () => {
+      const [saved] = await Promise.all([page.waitForEvent('download'), record.click()]);
+      await shown.filter({ hasText: 'Saved' }).waitFor();
+      return readWav(saved);
+    };
+    // the mock repeats one tone every 48 samples, so each sample tells where in the stream it belongs
+    const keepsTime = (sound) => {
+      const tone = sound.subarray(0, 48);
+      return sound.every((sample, i) => sample === tone[i % 48] || sample === 0);
+    };
+    const silentSamples = (sound) => {
+      let longest = 0;
+      for (let i = 0, run = 0; i < sound.length; i++) {
+        run = sound[i] === 0 ? run + 1 : 0;
+        longest = Math.max(longest, run);
+      }
+      return longest;
+    };
+    await page.goto(`${base}/`);
+    await live.waitFor();
+    await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'fm-v1', parameters: { station_hz: 95100000 } }) });
+    await page.locator('#fm-volume').fill('0');
+    await record.click();
+    await sleep(1500);
+    const progress = await shown.innerText();
+    check('while recording the card shows its length and size, and offers to stop',
+      /^[12]\.\d s, 0\.\d MB$/.test(progress) && (await record.innerText()) === 'Stop recording', progress);
+    losing = 5;
+    await sleep(1000);
+    let dialog = '';
+    page.once('dialog', async (shownDialog) => {
+      dialog = shownDialog.type();
+      await shownDialog.dismiss();
+    });
+    // Playwright's close() shows no dialog here; a reload refused in the dialog never ends, so it times out
+    await page.reload({ timeout: 1000 }).catch(() => {});
+    check('leaving the page while it records asks first', dialog === 'beforeunload', dialog);
+    let sound = await stop();
+    const peak = sound ? 20 * Math.log10(Math.max(...sound.subarray(0, 4800)) / 32768) : NaN;
+    check('with the sound off and the volume at 0 the file holds the sound at the decoder\'s level (NBFM-04)',
+      sound !== null && Math.abs(peak + 4.08) <= 0.1, `${sound?.length} samples, peak ${peak.toFixed(2)} dBFS`);
+    check('lost frames are silent in the file, as long as they were, and the page says so',
+      sound !== null && Math.abs(silentSamples(sound) - 5 * 1920) <= 2 && keepsTime(sound)
+        && /^Saved \d\.\d s\. 0\.2 s did not arrive and is silent\.$/.test(await shown.innerText()),
+      `${sound && silentSamples(sound)} silent samples; in time ${sound && keepsTime(sound)}; ${await shown.innerText()}`);
+
+    await record.click();
+    await sleep(500);
+    await socket.close();
+    await page.locator('header .badge:not([data-link="live"])').waitFor();
+    await live.waitFor();
+    await sleep(500);
+    await put({ frame_samples: 960 });
+    await sleep(1000);
+    sound = await stop();
+    const ending = await shown.innerText();
+    check('a recording goes on through a lost connection, silent for that time, and through a new stream epoch',
+      sound !== null && sound.length > 48000 && silentSamples(sound) > 1920 && ending.includes('is silent.')
+        && ending.endsWith('The stream restarted, so some sound is left out.'), `${sound?.length} samples; ${ending}`);
+    return true;
+  } catch (error) {
+    console.error(`ui-test: the recording checks stopped early: ${error.message.split('\n')[0]}`);
+    return false;
+  } finally {
+    await browser.close();
+    child.kill();
+  }
+}
+
 let service = null;
 let base = options.url?.replace(/\/$/, '');
 if (!base) {
@@ -1130,7 +1239,7 @@ let completed = false;
 try {
   completed = await run(base);
   // only the mock can be brought into DEGRADED from here; after the main run, whose audio checks need the machine quiet
-  if (service) completed = (await runDegraded()) && completed;
+  if (service) completed = (await Promise.all([runDegraded(), runFmRecording()])).every(Boolean) && completed;
   if (service) completed = (await runRestart()) && completed;
 } catch (error) {
   console.error(`ui-test: stopped early: ${error.message.split('\n')[0]}`);

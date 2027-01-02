@@ -19,6 +19,17 @@ export function setText(element: HTMLElement, text: string): void {
   if (element.textContent !== text) element.textContent = text;
 }
 
+/* Starts a download of a same-origin URL through the browser's download manager; with no name the server gives it */
+export function download(url: string, name = ''): void {
+  const link = el('a');
+  link.href = url;
+  link.download = name;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 // slow enough to read a number before it changes
 const READING_INTERVAL_MS = 500;
 const readings = new WeakMap<HTMLElement, { at: number; subject: string }>();

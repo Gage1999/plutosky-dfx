@@ -1,17 +1,18 @@
 /*
- * The FM card, shown while fm-v1 is loaded: playback, the station with presets kept in this browser,
- * the park of the center, and three meters, each shown when the audio it describes plays
+ * The FM card, shown while fm-v1 is loaded: playback, recording to a WAV file, the station with presets
+ * kept in this browser, the park of the center, and three meters, each shown when the audio it describes plays
  */
 import { ApiError, getStatus, postPark, putParameters } from './api';
-import { card, el, setReading, setText } from './dom';
+import { card, download, el, setReading, setText } from './dom';
 import { Field } from './field';
-import { formatHz, tidyHz, trimmed } from './format';
+import { formatHz, formatMB, formatSeconds, tidyHz, trimmed } from './format';
 import { Player } from './player';
 import { rememberValue } from './remember';
 import type { FrequencyBand, PickAction } from './spectrum';
 import { changed, loadedProfile, setStatus, state } from './state';
 import { addStepper } from './stepper';
 import type { FrameHeader } from './types';
+import { WAV_RATE, WavFile } from './wav';
 
 const PROFILE = 'fm-v1';
 const FULL_SWING_HZ = 75000;
@@ -32,6 +33,8 @@ const CHANNEL_ORIGIN_HZ = 100000;
 const SIGNAL_RANGE = [-100, 0] as const;
 const SWING_RANGE_KHZ = [0, 100] as const;
 const LEVEL_RANGE = [-60, 0] as const;
+// long enough for the browser to have opened the file it saves
+const FILE_URL_KEPT_MS = 60000;
 
 /* One frame as it was heard: its play time in the player's time base, or its arrival while stopped */
 interface Heard {
@@ -46,12 +49,65 @@ interface Heard {
   settling: boolean;
 }
 
+/* A recording under way: its file, the latest frame in it, and how often the stream started again */
+interface Recording {
+  file: WavFile;
+  name: string;
+  latest: FrameHeader | null;
+  restarts: number;
+}
+
 const player = new Player();
 let heard: Heard[] = [];
+let recording: Recording | null = null;
+// how the latest recording ended, in words
+let recorded = '';
 
 const clock = () => player.now ?? performance.now() / 1000;
 
-/* Takes one AUDIO_S32 frame of the current epoch: plays it and keeps what the meters need */
+const warnBeforeClosing = (event: BeforeUnloadEvent) => event.preventDefault();
+
+function startRecording(stationHz: number): void {
+  const time = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
+  const name = `plutosky-${time}-${formatHz(stationHz).replace(' ', '')}-fm.wav`;
+  recording = { file: new WavFile(), name, latest: null, restarts: 0 };
+  recorded = '';
+  window.addEventListener('beforeunload', warnBeforeClosing);
+}
+
+/* Ends the recording and saves its file */
+function endRecording(): void {
+  if (!recording) return;
+  const { file, name, restarts } = recording;
+  recording = null;
+  window.removeEventListener('beforeunload', warnBeforeClosing);
+  if (file.samples === 0) {
+    recorded = 'Nothing saved: no sound arrived.';
+    return;
+  }
+  const url = URL.createObjectURL(file.blob());
+  download(url, name);
+  window.setTimeout(() => URL.revokeObjectURL(url), FILE_URL_KEPT_MS);
+  recorded = `Saved ${formatSeconds(file.samples / WAV_RATE)}${file.full ? ', the longest a file can be' : ''}.`;
+  if (file.silent > 0) recorded += ` ${trimmed(file.silent / WAV_RATE, 2)} s did not arrive and is silent.`;
+  if (restarts > 0) recorded += ' The stream restarted, so some sound is left out.';
+}
+
+/* Adds one frame to the recording; frames lost before it in its epoch become silence, so the file keeps time */
+function recordFrame(current: Recording, header: FrameHeader, samples: Float32Array): void {
+  const { latest, file } = current;
+  // a restarted service counts its epochs again, so the same epoch can come back with a lower sequence
+  if (latest && latest.epoch === header.epoch && header.sequence > latest.sequence) {
+    file.addSilence((header.sequence - latest.sequence - 1) * samples.length);
+  } else if (latest) {
+    current.restarts++;
+  }
+  current.latest = header;
+  file.add(samples);
+  if (file.full) endRecording();
+}
+
+/* Takes one AUDIO_S32 frame of the current epoch: records it, plays it and keeps what the meters need */
 export function fmFrame(header: FrameHeader, payload: DataView): void {
   const count = Math.floor(payload.byteLength / 4);
   const samples = new Float32Array(count);
@@ -68,6 +124,7 @@ export function fmFrame(header: FrameHeader, payload: DataView): void {
     squelched ||= (word & SAMPLE_SQUELCHED) !== 0;
     settling ||= (word & SAMPLE_SETTLING) !== 0;
   }
+  if (recording) recordFrame(recording, header, samples);
   const now = clock();
   const dropped = player.droppedS;
   const at = player.push(samples) ?? now;
@@ -149,6 +206,11 @@ export function fmView(): FmView {
   volume.value = localStorage.getItem(VOLUME_KEY) ?? String(DEFAULT_VOLUME);
   const volumeLabel = el('label', '', 'Volume');
   volumeLabel.htmlFor = volume.id;
+  const record = el('button', '', 'Record');
+  record.type = 'button';
+  record.id = 'fm-record';
+  const recordState = el('span', 'record-state');
+  recordState.id = 'fm-record-state';
 
   const stationInput = el('input');
   stationInput.type = 'text';
@@ -206,6 +268,7 @@ export function fmView(): FmView {
   content.append(
     summary,
     el('div', 'transport', play, volumeLabel, volume),
+    el('div', 'transport', record, recordState),
     station.row,
     el('div', 'preset-bar', presets, savePreset),
     result,
@@ -264,6 +327,13 @@ export function fmView(): FmView {
       }
     }
     heard = [];
+    changed();
+  });
+
+  record.addEventListener('click', () => {
+    const current = state.status?.module?.parameters.station_hz;
+    if (recording) endRecording();
+    else if (typeof current === 'number') startRecording(current);
     changed();
   });
 
@@ -329,8 +399,11 @@ export function fmView(): FmView {
     const loaded = loadedProfile()?.name === PROFILE && status?.module;
     panel.hidden = details.hidden = !loaded;
     if (!loaded || !status?.module) {
-      // during a switch fm-v1 may still come back, as after a service restart: the listener's Play stays on
-      if (player.playing && status?.dfx.state !== 'SWITCHING') player.stop();
+      // during a switch fm-v1 may still come back, as after a service restart: Play and the recording stay on
+      if (status?.dfx.state !== 'SWITCHING') {
+        if (player.playing) player.stop();
+        endRecording();
+      }
       return;
     }
     const parameters = status.module.parameters;
@@ -340,6 +413,13 @@ export function fmView(): FmView {
     const running = status.dfx.state === 'ACTIVE';
     setText(play, player.playing ? 'Stop' : 'Play');
     play.disabled = !running && !player.playing;
+    setText(record, recording ? 'Stop recording' : 'Record');
+    record.disabled = !running && !recording;
+    if (recording) {
+      setReading(recordState, `${formatSeconds(recording.file.samples / WAV_RATE)}, ${formatMB(recording.file.bytes)}`, recording.name);
+    } else {
+      setReading(recordState, recorded, 'ended');
+    }
     tune.disabled = savePreset.disabled = park.disabled = busy || !running;
     setText(summary, running ? '' : 'The stream is stopped: start it under Diagnostics, Stream, to listen.');
     summary.hidden = running;

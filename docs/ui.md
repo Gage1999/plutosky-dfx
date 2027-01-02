@@ -82,7 +82,7 @@ The radio's center and the FM station have a step button on each side:
 | Card | Contents | Source |
 |---|---|---|
 | App bar | loaded module, center and rate, and one badge: Connected while all is well, else the link's state, or the DFX state in words (Stopped, Switching with the stage, Degraded) | WebSocket events |
-| FM radio | while `fm-v1` is loaded: Play and Stop, volume, the station with presets, Reduce interference, the signal strength, modulation and loudness meters, and the squelch state while a squelch is set | audio frames (type 1, `AUDIO_S32`) with their readouts, `module.readouts` in status; `PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park` |
+| FM radio | while `fm-v1` is loaded: Play and Stop, volume, Record with the length and size so far, the station with presets, Reduce interference, the signal strength, modulation and loudness meters, and the squelch state while a squelch is set | audio frames (type 1, `AUDIO_S32`) with their readouts, `module.readouts` in status; `PUT /api/v1/mode/parameters`, `POST /api/v1/mode/park` |
 | Spectrum | the static spectrum, whatever module is loaded: its settings, the newest row as two lines, average and peak, and a waterfall of either | binary frames of type 2, `spectrum_epoch` and `spectrum_end` events, `spectrum` in status; `PUT /api/v1/spectrum` |
 | Decoder | the profiles offered, a switch request, the progress of a switch | `GET /api/v1/profiles`, `POST /api/v1/mode`, `transition` events |
 | Recorder | Record and Stop, an optional length and note, the progress of the latest recording, how it ended and what was lost | `POST` and `DELETE /api/v1/captures`, the data and metadata downloads, `capture` events and `capture` in status |
@@ -202,6 +202,8 @@ Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
   when another module runs
 - Volume scales the sound after the level meter; it is kept in local
   storage
+- Record saves the decoder's audio as a WAV file, see
+  [Recording the sound](#recording-the-sound)
 - Station: typed in MHz and sent by Tune or Enter, a live change with no
   new epoch.  It can also be stepped or picked on the spectrum, see
   "Tuning".  "Save as preset" keeps the current station in local storage; a
@@ -239,6 +241,23 @@ so an AudioWorklet could replace it:
 | Underrun | a frame that comes with less than 5 ms queued: the queue starts again at the target, with a 5 ms fade in |
 | Backlog | a queue more than 150 ms over its target, after the audio clock stalled or frames held up by the network came at once: it is dropped and starts again at the target.  What is playing fades out over 5 ms, 50 ms ahead of the clock, since the browser renders ahead of it.  Not counted as an underrun; the audio dropped is shown |
 | Fades | each frame moves a 5 ms fade to 0 at the end of the queued audio, so a gap starts with a fade, not a click |
+
+### Recording the sound
+
+Record collects the audio frames in the page (`src/wav.ts`) and "Stop recording"
+saves them through the browser's downloads (NBFM-04).  The board does nothing
+for it.  Raw IQ is recorded by another card, see
+[Recorder card](#recorder-card).
+
+| Item | Behavior |
+|---|---|
+| File | WAV, 48 kHz, mono, 16 bit: 5.8 MB per minute.  The module sends 24 bit; the lower 8 are left out |
+| Name | `plutosky-<UTC time>-<station>-fm.wav`, with the station at the start |
+| Source | the frames as they arrive, before the player: the volume, underruns and dropped audio do not change the file, and Play can be off |
+| Lost frames | filled with silence of the same length, found by the sequence number, also over a lost connection.  The card says how much |
+| New stream epoch | the file goes on without a gap, since the time missed is not known, and the card says so |
+| End | "Stop recording", another decoder, or 4 hours (1.4 GB): the browser holds the file until it is saved |
+| Leaving the page | the browser asks first; the recording is lost if the user leaves |
 
 ## Recorder card
 
@@ -384,7 +403,7 @@ internet.
 | `src/socket.ts` | the WebSocket, reconnection, binary frame header parsing |
 | `src/state.ts` | the shared state and the redraw queue |
 | `src/frames.ts` | per-epoch frame counts and the `TEST_U64` payload check |
-| `src/fm.ts`, `src/player.ts` | the FM card and its meters; the audio player |
+| `src/fm.ts`, `src/player.ts`, `src/wav.ts` | the FM card and its meters; the audio player; the WAV file of a recording |
 | `src/parameters.ts`, `src/remember.ts` | how a parameter is shown and read in a form; the values kept for the next load |
 | `src/help.ts` | the tooltips and their texts |
 | `src/field.ts` | one form control that follows a live value until edited |

@@ -13,7 +13,7 @@ station.*
 ## What it does
 
 - Shows a live spectrum and waterfall at all times, computed in the FPGA
-- Plays broadcast FM in the browser, demodulated in the FPGA
+- Plays broadcast FM in the browser, demodulated in the FPGA, and saves it as WAV
 - Records raw IQ of the whole band, up to 61.44 MSPS, as a SigMF download
 - Swaps the decoder on request, and restores the previous one if a load fails
 - Needs only a USB cable and a browser: the board serves the page itself

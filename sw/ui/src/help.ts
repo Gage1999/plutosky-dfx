@@ -24,6 +24,7 @@ const HELP: [selector: string, text: string][] = [
   ['label[for="mode-field-station"]', 'The station to start on. You can change it at any time.'],
 
   ['label[for="fm-station"]', 'Type a frequency, step with the buttons, or click a station on the spectrum.'],
+  ['#fm-record', 'Saves the sound to a WAV file. The volume does not change it, and it also records while nothing plays.'],
   ['.meter-row:has(#fm-signal-now)', 'How strong the station is. Closer to 0 is stronger. Watch this while you move the antenna.'],
   ['.meter-row:has(#fm-swing-now)', 'How far the signal swings to carry the sound. Around 75 kHz is normal. High on a weak station usually means static.'],
   ['.meter-row:has(#fm-level-now)', 'How loud the sound is before the volume control. Closer to 0 is louder.'],

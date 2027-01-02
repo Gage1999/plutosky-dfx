@@ -373,6 +373,9 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
 | the spectrum marks the station; a click on the spectrum tunes the nearest 100 kHz and the mark follows; + beside the station steps it 100 kHz and tunes; Enter in the field tunes | |
 | Tune sets the station with no new epoch; a saved preset tunes back; Reduce interference moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
+| Record on the FM card: the recording goes on when playback stops and is saved as a WAV file, named after the station, when another decoder loads | NBFM-04 |
+| mock only, on a service of its own, with Play off and the volume at 0: the card shows the length and size; a reload of the page asks first; the file holds the fake's tone at -4.1 dBFS | NBFM-04 |
+| mock only, same page: five audio frames lost on the way are 200 ms of silence in the file, every sample after them is at its place in the tone, and the card says so; a recording goes on through a closed WebSocket and a new stream epoch | NBFM-04 |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | the recorder offers Record, Stop off, and states the radio's data rate | NET-08 |
 | mock only: a 1 s recording meets the fault before the third block; the card names the samples lost, the cause and where the file ends, in red; the saved file ends there and the metadata places the gap | UI-10, IQ-08 |

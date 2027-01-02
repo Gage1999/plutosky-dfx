@@ -4,7 +4,7 @@
  * The metadata of a recording this page started is saved by itself once the recording is done
  */
 import { ApiError, postCapture, stopCapture } from './api';
-import { el, foldingCard, setText, valueTable } from './dom';
+import { download, el, foldingCard, setText, valueTable } from './dom';
 import { formatCount, formatHz, formatMB, formatMiB, formatSeconds, tidyHz, trimmed } from './format';
 import { changed, state } from './state';
 import type { Capture, CaptureRequest } from './types';
@@ -49,17 +49,6 @@ function saveLinkRate(bytesPerSecond: number): void {
   } catch {
     // only the hint before the next recording is lost
   }
-}
-
-/* Starts a download of a same-origin URL through the browser's download manager */
-function download(url: string): void {
-  const link = el('a');
-  link.href = url;
-  link.download = '';
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
 }
 
 /* How a finished recording ended, in words, and how it should look */

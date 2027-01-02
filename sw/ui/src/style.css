@@ -735,6 +735,14 @@ table.values td {
   min-width: 0;
 }
 
+.transport .record-state {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.9rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .field.station {
   grid-template-columns: 4rem minmax(0, 1fr);
 }
