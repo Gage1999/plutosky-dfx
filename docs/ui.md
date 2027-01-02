@@ -103,6 +103,7 @@ short line for the user:
 |---|---|
 | a module was restored | "The switch failed. FM broadcast is running.", with the name of what runs |
 | nothing was restored (`DEGRADED`) | "No decoder could be loaded. Choose one to try again, or restart the board." |
+| the default module's files cannot be used at the start, others can (`not_loadable`) | "No decoder could be loaded. Choose another one, or write the board's SD card again." |
 | the board has no module it can use | "No decoder could be loaded. Restart the board, or write its SD card again."  The decoder card shows no list |
 
 Its Details, closed until clicked, give `dfx.last_error`: the module asked for,

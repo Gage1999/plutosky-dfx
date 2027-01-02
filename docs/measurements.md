@@ -293,8 +293,32 @@ After the reset while writing out, 6 of the 12 `.new` files on the card could
 not be read, and `make flash` first failed on them in its snapshot.  It leaves
 them out and deletes them since then.
 
-Not covered: a real loss of power during a flash, where the card loses its
-supply too, and a mix of two releases, since old and new files were the same.
+2027-01-01, a real power cut: the board's only cable pulled by hand while the
+flash code of `make flash` wrote releases `12d1aa3` and `38f11e5` in turn.  Each cut
+was aimed at another step.  Old is the release that was on the card, new the one
+being written:
+
+| Power lost while | On the card afterwards | The board starts |
+|---|---|---|
+| uploading `uEnv.txt` | the old release, nothing of the new one | as usual |
+| writing the uploaded files out | the old release; 3 of the 7 `.new` files cannot be read | as usual |
+| reading the uploaded files back | the old release and all 16 `.new` files | as usual |
+| renaming `null_v1_partial.bit.bin` | 2 files new, 6 old | `DEGRADED` |
+| renaming `authorized_keys` | 6 files new, 2 old | `DEGRADED` |
+| renaming `BOOT.bin` | 6 files new, 2 old | `DEGRADED` |
+
+The other 8 files are the same in both releases.  Each time:
+
+- No file of either release is damaged or missing
+- The board starts by itself.  With files of both releases it refuses modules
+  built for the other static design and says so; the service and SSH run
+- The next flash repairs the card: the 16 files of one release and nothing else
+
+Before and after the six cuts `fsck.vfat` counts the same clusters in use, so no
+space is lost.
+
+Not covered: a cut while the card itself moves data internally, which cannot be
+aimed at.
 
 ## Damaged file measurements
 

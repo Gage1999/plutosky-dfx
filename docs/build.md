@@ -147,6 +147,8 @@ If a flash is interrupted:
 - During step 4 the old files are untouched and still start the board.  During
   step 5 the card can pair the new kernel and tree with the old bitstream
   until the rename finishes
+- If the power was cut in step 5, the board starts and the page may say that no
+  decoder could be loaded: run `make flash` again
 - The next `make flash` unmounts the card if the interrupted one left it
   mounted, leaves the half-written `.new` files out of the snapshot, and
   deletes them before it writes

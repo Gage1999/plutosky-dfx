@@ -8,9 +8,9 @@
  * Settings it changes are put back before it ends
  */
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
 
@@ -1041,7 +1041,22 @@ async function runDegraded() {
       await sleep(1000);
       check('the spectrum runs on', (await rows()) > before, `${before} rows, then ${await rows()}`);
     });
-    return first && second;
+    const copy = join(folder, 'modules');
+    await cp(dirname(options['dfx-manifest']), copy, { recursive: true });
+    const copied = join(copy, basename(options['dfx-manifest']));
+    await writeFile(join(copy, JSON.parse(await readFile(copied, 'utf8')).modules.null_v1.partial), 'damaged');
+    const third = await withDegraded({}, Number(options.port) + 4, copied, async (page, base, banner) => {
+      await banner.filter({ hasText: 'SD card' }).waitFor();
+      const text = await shownLine(banner);
+      check('with only the default decoder damaged the page offers the others, and no restart, which would not help (OPS-07)',
+        text === "No decoder could be loaded. Choose another one, or write the board's SD card again.", text);
+      await page.locator('#mode-select').selectOption('fm-v1');
+      await page.locator('#mode-field-station').fill('95.1');
+      await page.locator('.card.mode button.primary').click();
+      await page.locator('header .badge', { hasText: 'Connected' }).waitFor();
+      check('an intact decoder loads from there, and the message goes', !(await banner.isVisible()), await badge(page));
+    });
+    return first && second && third;
   } finally {
     await rm(folder, { recursive: true });
   }

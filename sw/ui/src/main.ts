@@ -38,8 +38,9 @@ const DFX_TEXT: Record<DfxState, string> = {
   DEGRADED: 'Degraded',
 };
 
-// what to do while no module is loaded: with a module left to try, and with none
+// what to do while no module is loaded: with a module left to try, with the default one's files damaged, and with none
 const RETRY_ADVICE = 'Choose one to try again, or restart the board.';
+const DAMAGED_ADVICE = "Choose another one, or write the board's SD card again.";
 const CARD_ADVICE = 'Restart the board, or write its SD card again.';
 
 /* The collapsible section for the cards a developer reads, in columns; whether it is open is kept in this browser */
@@ -224,8 +225,9 @@ function buildPage(root: HTMLElement): void {
       failure.hidden = !latestFailed;
       if (error && latestFailed) {
         const restored = state.profiles.find((profile) => profile.name === error.restored)?.title ?? error.restored;
-        const advice = !state.profilesRead ? '' : state.profiles.some((profile) => profile.loadable) ? ` ${RETRY_ADVICE}` : ` ${CARD_ADVICE}`;
-        setText(failureText, error.restored ? `The switch failed. ${restored} is running.` : `No decoder could be loaded.${advice}`);
+        const anyLoadable = state.profiles.some((profile) => profile.loadable);
+        const advice = !anyLoadable ? CARD_ADVICE : error.code === 'not_loadable' ? DAMAGED_ADVICE : RETRY_ADVICE;
+        setText(failureText, error.restored ? `The switch failed. ${restored} is running.` : `No decoder could be loaded.${state.profilesRead ? ` ${advice}` : ''}`);
         setText(failureDetail, `Loading ${error.profile} failed at ${error.stage}, ${STAGE_TEXT[error.stage] ?? 'an unknown stage'}: ${error.message}. (${error.log_reference ?? 'no log reference'})`);
       }
       const spectrumState = status.spectrum;
