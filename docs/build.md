@@ -107,9 +107,9 @@ inputs change:
   the static spectrum) by their parameters only, so `make bitstream`
   removes their entries before each build and they are always synthesized
   from their sources; ADI's IP still comes from the cache
-- `kernel` rebuilds when the defconfig, a patch in `sw/linux/patches/` or
-  the `third_party/adi-linux` pin changes; a patch or pin change exports the
-  source again and rebuilds everything
+- `kernel` rebuilds when the defconfig, the patches in `sw/linux/patches/` or
+  the `third_party/adi-linux` pin change; a patch added, changed or removed, or
+  a new pin, exports the source again and rebuilds everything
 - `rootfs` rebuilds when the service, the UI, a file in `sw/rootfs/` or the
   `third_party/adi-buildroot` pin changes.  The ramdisk is not byte
   reproducible: file times in the archive follow the build

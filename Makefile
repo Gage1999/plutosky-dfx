@@ -285,9 +285,11 @@ $(BUILD)/boot/BOOT.bin: $(BITSTREAM) $(BUILD)/toolchain/.extracted tools/make-bo
 
 kernel: $(BUILD)/kernel/$(KERNEL_IMAGE)
 
+# depends on the folder too: its date changes when a patch is removed, which no other prerequisite shows
+# exported files carry the commit's date: objects kept from an earlier export look newer and would stay in the kernel
 # .scmversion carries the release suffix git would have given, since the export has no git data
-$(KERNEL_SRC)/.patched: $(LINUX_HEAD) $(KERNEL_PATCHES)
-	rm -rf $(KERNEL_SRC) && mkdir -p $(KERNEL_SRC)
+$(KERNEL_SRC)/.patched: $(LINUX_HEAD) $(KERNEL_PATCHES) sw/linux/patches
+	rm -rf $(KERNEL_SRC) $(KERNEL_OUT) && mkdir -p $(KERNEL_SRC)
 	git -C $(LINUX_SRC) archive HEAD | tar -x -C $(KERNEL_SRC)
 	for patch in $(KERNEL_PATCHES); do patch -s -d $(KERNEL_SRC) -p1 < $$patch; done
 	echo "$$(git -C $(LINUX_SRC) describe | sed -E 's/^v[^-]*//')-plutosky" > $(KERNEL_SRC)/.scmversion
