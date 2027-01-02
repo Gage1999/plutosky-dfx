@@ -199,6 +199,7 @@ Scenario S2.
 | UI-08 | The UI shall offer the installed decoders as a choice, with `null-v1` as "No decoder", and shall not offer a module kept for tests | 4 | D | met 2026-12-04: the decoder card offers "No decoder" (`null-v1`) and "FM broadcast" (`fm-v1`); `spectrum-v1`, kept as a second module for tests, is not offered (`make ui-test`, `make ui-board-test`) |
 | UI-09 | The UI shall offer presets for the decoders; their contents are set in each decoder's spec | 4 | D | met 2026-12-04: `fm-v1`'s presets are stations the user saves, kept in the browser ([`fm-v1.md`](fm-v1.md#service-and-browser), "Service and browser"); saving, tuning to and removing one are tested (`make ui-test`, `make ui-board-test`) |
 | UI-10 | The UI shall start and stop a recording and show its progress and whether it ended early | 4 | D | met 2026-12-01: Record, Stop, progress and how the recording ended, lost samples included (`make ui-test`, `make ui-board-test`, headless Chromium on the build host) |
+| UI-11 | The UI shall hold the highest level seen of each spectrum bin, pause the picture while the radio goes on, and save it as an image file | 4 | D | met 2027-01-02: Max hold, Pause and Save picture on the spectrum card (`make ui-test`, `make ui-board-test`; [`ui.md`](ui.md#spectrum-view)) |
 
 ## Personalities (NULL, SPEC, NBFM, IQ)
 
@@ -322,7 +323,7 @@ The recording buffer is in the board's RAM, so a reboot ends a recording.
 | S1 power up and connect | PLT-03, PLT-05, NET-01, NET-02, NET-06, NET-07, UI-01, UI-03, SVC-07 |
 | S2 configure the radio | RAD-01 to RAD-07, SVC-06 |
 | S3 switch decoder | DFX-01 to DFX-15, RM-01 to RM-07, STA-02 to STA-04, UI-05, UI-08 |
-| S4 watch the spectrum | SPEC-01 to SPEC-04, STA-10, UI-07, SVC-05, SVC-09 |
+| S4 watch the spectrum | SPEC-01 to SPEC-04, STA-10, UI-07, UI-11, SVC-05, SVC-09 |
 | S5 listen to FM | NBFM-01 to NBFM-04, UI-09 |
 | S6 record IQ | IQ-02 to IQ-08, UI-10, NET-08 |
 | S7 recover from a failed switch | DFX-09, NULL-02, UI-06, OPS-07 |
@@ -351,7 +352,7 @@ requirements each covers.  A requirement's own row above holds its evidence.
 | `make shell-test` | STA-03, RM-02, RM-03, RM-06, RM-07, NULL-01 |
 | `make exit-test` | DFX-07, DFX-11, DFX-13 |
 | `make svc-test`, `make svc-board-test` | SVC-03 to SVC-10, RAD-01 to RAD-05, RAD-07, DFX-02, DFX-05, DFX-08 to DFX-10, DFX-15, SPEC-04; failed loads on the mock only |
-| `make ui-test`, `make ui-board-test` | UI-02, UI-03, UI-05 to UI-10, SPEC-03, NBFM-02 to NBFM-04, IQ-02, IQ-03, NET-08 |
+| `make ui-test`, `make ui-board-test` | UI-02, UI-03, UI-05 to UI-11, SPEC-03, NBFM-02 to NBFM-04, IQ-02, IQ-03, NET-08 |
 | `make spectrum-test` | SPEC-01 to SPEC-03, STA-10 |
 | `make phase2-test` | PLT-09, UI-02; runs the contract, browser and exit tests |
 | `make phase3-test` | DFX-14, PRF-04, PRF-05 |

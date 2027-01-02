@@ -12,6 +12,7 @@
   --accent-soft: #e6effd;
   --accent-text: #ffffff;
   --peak: #c2410c;
+  --hold: #a21caf;
   --ok: #1a7f37;
   --ok-soft: #e3f3e8;
   --warn: #8a5d00;
@@ -40,6 +41,7 @@
     --accent-soft: #1c2a45;
     --accent-text: #0b0e13;
     --peak: #f0883e;
+    --hold: #e0529c;
     --ok: #4cc26a;
     --ok-soft: #173322;
     --warn: #d9a43a;
@@ -596,6 +598,45 @@ table.values td {
   margin-bottom: 10px;
 }
 
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+}
+
+.card-head h2 {
+  margin: 0;
+}
+
+.tool-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+button.on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* the color of the line the button shows */
+#spectrum-hold::before {
+  display: inline-block;
+  width: 12px;
+  height: 3px;
+  margin-right: 6px;
+  background: var(--line-strong);
+  content: '';
+  vertical-align: middle;
+}
+
+#spectrum-hold.on::before {
+  background: var(--hold);
+}
+
 .spectrum-plot {
   position: relative;
 }
@@ -632,6 +673,10 @@ table.values td {
 
 .readout:last-child {
   min-width: 13.5rem;
+}
+
+.readouts.with-hold .readout:last-child {
+  min-width: 17rem;
 }
 
 .readout-label,
@@ -748,21 +793,20 @@ dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
 
-dialog .name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 4px 0;
-}
-
-dialog .name input {
-  flex: 1;
-  min-width: 0;
-}
-
 dialog .hint {
   margin: 0;
   font-size: 0.8rem;
+}
+
+dialog .hint.note {
+  color: var(--warn);
+}
+
+dialog .offer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 dialog .actions {
@@ -783,6 +827,16 @@ dialog .actions {
   padding: 0;
   font-size: 1.1rem;
   line-height: 1;
+}
+
+.skip {
+  display: flex;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.skip button {
+  flex: 1;
 }
 
 .preset-bar {

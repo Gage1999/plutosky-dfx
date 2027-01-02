@@ -715,8 +715,8 @@ Browser:
     300 ms and the highest peak of the last second, in dBFS.  A 1 kHz
     tone at full modulation reads -4.1 dBFS peak and -7.1 dBFS RMS
 - A new epoch empties the buffer (UI-05)
-- Presets (UI-09): stations the user saves with "Save as preset", kept in
-  the browser; none are built in
+- Presets (UI-09): stations the user saves with "Save as preset", with a
+  name if they like, kept in the browser; none are built in
 - The interpolator blends the two nearest of 512 phases of its 32 taps,
   about 3 million multiplies a second.  The target eases back 10 ms every 10 s after 30 s without an underrun.  The queue shown is the
   audio ahead when a frame comes, before it is added, which the steering

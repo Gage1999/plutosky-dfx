@@ -213,9 +213,17 @@ Shown while `fm-v1` is loaded (`src/fm.ts`); the service side is in
   [Recording the sound](#recording-the-sound)
 - Station: typed in MHz and sent by Tune or Enter, a live change with no
   new epoch.  It can also be stepped or picked on the spectrum, see
-  "Tuning".  "Save as preset" keeps the current station in local storage; a
-  preset's button tunes to it, its x removes it.  The station is also
-  remembered for the next load
+  "Tuning".  The station is also remembered for the next load
+- "Previous station" and "Next station" tune to the nearest station received
+  below or above, and go round at the end of the band.  Received is what the
+  spectrum labels: a channel 12 dB over the floor and stronger than those beside
+  it.  Only stations inside the received span count, so a narrow sample rate
+  leaves few; with none the card says so
+- Presets: "Save as preset" asks for a name, which may stay empty, and keeps the
+  station in local storage.  The button shows the frequency and the name, or the
+  name alone when that has the frequency in it; it tunes there, its x removes it.
+  While the station is a preset the button is "Rename preset".  The names are kept
+  apart from the stations, so a page without names still reads the list
 - Reduce interference sends `POST /api/v1/mode/park` and says where the center went
 - A new stream epoch, a stream end or a new connection empties the queue
 
@@ -251,19 +259,21 @@ so an AudioWorklet could replace it:
 
 ### Recording the sound
 
-Record collects the audio frames in the page (`src/wav.ts`) and "Stop recording"
-saves them through the browser's downloads (NBFM-04).  The board does nothing
+"Record audio" opens a window for a file name and a length in minutes, both
+optional.  The page then collects the audio frames (`src/wav.ts`), and "Stop
+recording" or the end of the length saves them through the browser's downloads
+(NBFM-04).  The board does nothing
 for it.  Raw IQ is recorded by another card, see
 [Recorder card](#recorder-card).
 
 | Item | Behavior |
 |---|---|
 | File | WAV, 48 kHz, mono, 16 bit: 5.8 MB per minute.  The module sends 24 bit; the lower 8 are left out |
-| Name | asked for in a window after "Stop recording".  Left empty, or closed with Escape: `plutosky-<UTC time>-<station>-fm.wav`, with the station at the start.  Characters a file system refuses become `-` |
+| Name | asked for before the start.  Left empty: `plutosky-<UTC time>-<station>-fm.wav`, with the time and station at the start.  Characters a file system refuses become `-` |
 | Source | the frames as they arrive, before the player: the volume, underruns and dropped audio do not change the file, and Play can be off |
 | Lost frames | filled with silence of the same length, found by the sequence number, also over a lost connection.  The card says how much |
 | New stream epoch | the file goes on without a gap, since the time missed is not known, and the card says so |
-| End | "Stop recording", another decoder, or 4 hours (1.4 GB): the browser holds the file until it is saved.  The last two save under the general name without asking, as nobody may be there |
+| End | "Stop recording", the length typed, another decoder, or 4 hours (1.4 GB), the longest length taken: the browser holds the file until it is saved |
 | Leaving the page | the browser asks first; the recording is lost if the user leaves |
 
 ## Recorder card
@@ -274,9 +284,8 @@ button "Record raw signal", so it is not taken for "Record audio" on the FM
 card, which saves the sound ([Recording the sound](#recording-the-sound)).
 
 - "Record raw signal" opens a window for a file name, a length and a note, all
-  optional.  The name is asked before the recording, not after as for FM: the
-  browser names the file when the download begins.  Cancel or Escape records
-  nothing
+  optional.  The name is asked before the recording, since the browser names the
+  file when the download begins.  Cancel or Escape records nothing
 - "Start recording" sends `POST /api/v1/captures` with the laptop's clock as
   `client_time`, the length in seconds times the radio's sample rate as
   `max_samples`, the note as `description` and the name as `file_name`.
@@ -312,9 +321,21 @@ card, which saves the sound ([Recording the sound](#recording-the-sound)).
 - When the recording is done the card says how long and how large the file is,
   or why it ended early: green for a stop or its length, amber for a full
   buffer, red for lost samples, an interrupted download, no download, or a fault
-- The window states the data rate to save, 4 bytes per sample, and when the
-  link is known to be slower, after how long the recording will end.  It compares with the highest send rate that recording reached, which the browser keeps in local storage: no link
-  speed is built in (NET-08)
+- The window states the data rate to save, 4 bytes per sample.  When the link is
+  known to be slower, and the buffer would fill before the typed length or none is
+  typed, it says after how long the recording would end.  A box then offers the
+  highest sample rate that fits; ticked, it is set at "Start recording"
+- Once a recording at the rate offered is done, or did not start, the page gives the
+  radio its sample rate, RF bandwidth and center from before, and the card says
+  "Back to 30.72 MSPS."  With a station tuned to meanwhile that the old center cannot
+  reach, the center stays near the station.  Nothing is put back when the rate was
+  changed since, or when the page was closed or reloaded during the recording
+
+| Value | Worked out as |
+|---|---|
+| Link rate | the highest send rate of a recording that used a tenth of the buffer or more; a faster one raises it.  A recording the link keeps up with sends only what the radio makes, so it does not count.  Kept in local storage; until it is known nothing is said, as no link speed is built in (NET-08) |
+| End | 90 % of the buffer over the data rate less the link rate: a recording ends with about a tenth of the buffer free |
+| Rate offered | 90 % of the link rate, plus 80 % of the buffer over the length when there is one; down to a multiple of 480 kHz, which `fm-v1` needs |
 
 ## Spectrum view
 
@@ -359,7 +380,15 @@ out of it.  Readings repeated during a switch are not used.  It reads
 | Waterfall source | "Waterfall shows": the peak at first, or the average.  The peak shows a short burst at its full level; the average shows how often a signal is there.  A change repaints the rows already shown from the kept values of the other kind and fits the colors again; the canvas attribute `data-source` names the one shown |
 | Waterfall color | dark blue for the weakest level through blue, green, yellow and orange to dark red for the strongest, in eleven evenly spaced steps blended between; the same in the light and dark page themes |
 | Waterfall color range | the levels of the weakest and strongest color, shown in two fields under the waterfall.  A fit puts the weakest color at the noise floor and the strongest a span above it, 50 dB at first.  A level outside the range takes the color of the nearer end.  The line plot's scale does not change |
-| Readouts | above the plot, the frequency in large type: the strongest bin of the peak with its level, named by the nearest station while `fm-v1` is loaded; and the bin under the pointer with both levels, its label saying what a click does.  Levels in whole dB |
+| Readouts | above the plot, the frequency in large type: the strongest bin of the peak with its level, named by the nearest station while `fm-v1` is loaded; and the bin under the pointer with its levels, its label saying what a click does.  Levels in whole dB |
+
+Buttons beside the card's title:
+
+| Button | Does |
+|---|---|
+| Max hold | adds a thin line, magenta, with the highest peak of each bin since it was turned on, and its level to the pointer reading.  "Clear" starts it again.  It also starts again by itself when the center, sample rate or FFT size changes, as its bins no longer match; a new row time or gain leaves it |
+| Pause | keeps the line, waterfall, labels and held levels as they are, through a retune or a new decoder too, while the radio and the sound go on.  Colors and "Waterfall shows" still work on the paused picture.  "Resume" shows what arrives now, with the rows that came meanwhile; Max hold and Clear are off until then |
+| Save picture | asks for a file name and saves what is shown as a PNG: the center, the sample rate, the time of the newest row in UTC, a key, the lines, the waterfall with the tuned station marked, and the color scale.  The picture is taken when the button is pressed.  Left empty, the name is `plutosky-<UTC time>-<center>-spectrum.png` |
 
 - The line and the waterfall are cleared at every `spectrum_epoch` event,
   so rows of two FFT sizes or two tunings never share a picture (UI-05).

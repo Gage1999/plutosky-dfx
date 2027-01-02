@@ -362,6 +362,9 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | the eight spectrum counters are shown | |
 | live numbers change at most twice a second while audio plays | |
 | the waterfall keeps its picture when its height changes | |
+| Max hold adds its line and its level, never under the peak, and turns off again; Pause keeps the rows, the lines and the reading; Resume counts on with the rows that came meanwhile | UI-11 |
+| Save picture, while paused: the PNG has the name typed, the size of the plot with its heading and color scale, and the waterfall's colors, on the mock with its tone in red | UI-11 |
+| mock only, on a service of its own, with a burst put into single rows on their way to the page: Max hold keeps its -10 dBFS after the row is gone and through a new row time; Clear and a new FFT size start it again; a paused picture stays through a retune and a new decoder, at the frequencies it was taken at; after Resume the burst that came meanwhile is in the waterfall | UI-11 |
 | a tooltip shows and goes; every setting beside the spectrum has one; none is longer than 70 characters | |
 | with `fm-v1` loaded the spectrum shows only 88 to 108 MHz, with the station mark at its frequency and the axis labelled at station frequencies; the full span is back once another decoder is loaded | |
 | the decoder card is titled Decoder and lists every installed decoder and no test module; `null-v1` reads "No decoder" in the list and the header | UI-08 |
@@ -373,14 +376,19 @@ board, and `make ui-test URL=<base-url>` against a dev server.
 | suspending the page's audio context for 1 s, which stops its clock while frames keep coming: the backlog is dropped and shown, no underrun is counted and the level meter reads on | NBFM-03 |
 | a new `frame_samples` while playing restarts the stream under a new epoch: the level meter clears, no underrun is counted and the audio plays on | UI-05 |
 | the spectrum marks the station; a click on the spectrum tunes the nearest 100 kHz and the mark follows; + beside the station steps it 100 kHz and tunes; Enter in the field tunes | |
+| Next station skips to a station received, on the mock to its tone at 101.3 MHz, and Previous station the other way; mock only, with the spectrum's rows held back: with no station received the card says so and nothing is tuned | |
+| a preset is saved under a name, renamed, and shown by its frequency alone once the name is taken away | UI-09 |
 | Tune sets the station with no new epoch; a saved preset tunes back; Reduce interference moves the center, on the mock to its quietest spot; Stop ends playback | UI-09 |
 | "Record audio" on the FM card: the recording goes on when playback stops and is saved as a WAV file, named after the station, when another decoder loads | NBFM-04 |
 | mock only, on a service of its own, with Play off and the volume at 0: the card shows the length and size; a reload of the page asks first; the file holds the fake's tone at -4.1 dBFS | NBFM-04 |
 | mock only, same page: five audio frames lost on the way are 200 ms of silence in the file, every sample after them is at its place in the tone, and the card says so; a recording goes on through a closed WebSocket and a new stream epoch | NBFM-04 |
-| mock only, same page: the recording is saved under the name typed in the window, with characters a file system refuses replaced, and under the general name when the window is closed with Escape | NBFM-04 |
+| mock only, same page: the window refuses a length that is no number, 0 or over 240 minutes, and records nothing when cancelled; a recording of 0.02 minutes ends by itself with 57600 samples, under the general name; one under a typed name is saved at Stop, with characters a file system refuses replaced | NBFM-04 |
 | at 95.1 MHz, 3.84 MSPS typed on the radio card is applied: the center moves into range of the station, the RF bandwidth narrows to 3.84 MHz, the station stays, and the card says so; the rate from before brings the bandwidth back | |
 | loading another decoder hides the card; choosing `fm-v1` again fills in the last station used | |
 | Record raw signal opens a window that states the radio's data rate and refuses a length below 0; closed with Escape, nothing is recorded | NET-08 |
+| with a link said to carry 12 MB/s, at 4 MSPS: with no length, and with 130 s, the window says the recording ends early and offers a rate that fits; with 1 s it does not.  With the box ticked the recording runs at that rate for 130 s, and is stopped; then the rate, bandwidth and center are those from before, and the card says so | UI-10, NET-08 |
+| mock only, with `fm-v1` at 95.1 MHz and 30.72 MSPS: a recording at 5.28 MSPS moves the center to keep the station, and both go back after it; when the service refuses that center, the rate and bandwidth still go back | UI-10 |
+| board only: a recording the link keeps up with leaves no link rate behind | NET-08 |
 | mock only: a 1 s recording meets the fault before the third block; the card says in red that samples were lost, the diagnostics how many and why; the saved file ends before the gap and the metadata places the gap | UI-10, IQ-08 |
 | a recording of 0.25 s: the browser saves the data under the capture's file name; it ends at its length and the card says so; the file holds every sample.  Both files have the name typed, with characters refused in a name replaced | UI-10, IQ-02 |
 | the metadata is saved by itself under its file name, with the note, the rate and the sample count; a Save metadata link stays in the diagnostics | IQ-03 |

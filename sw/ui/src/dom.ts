@@ -3,7 +3,9 @@
 type Child = Node | string;
 
 // the longest name the service takes for a recording
-export const FILE_NAME_MAX = 120;
+const FILE_NAME_MAX = 120;
+// long enough for the browser to have opened the file it saves
+const FILE_URL_KEPT_MS = 60000;
 
 /* Creates an element with a class list and children */
 export function el<K extends keyof HTMLElementTagNameMap>(
@@ -33,21 +35,25 @@ export function download(url: string, name = ''): void {
   link.remove();
 }
 
+/* Saves data made in the page as a file, through the browser's downloads */
+export function saveBlob(data: Blob, name: string): void {
+  const url = URL.createObjectURL(data);
+  download(url, name);
+  window.setTimeout(() => URL.revokeObjectURL(url), FILE_URL_KEPT_MS);
+}
+
 /*
  * Opens a window over the page with a form in it; resolves true when it is submitted, false when it is closed
- * With a cancel text it has a button for that; check can refuse a submit, which keeps the window open
+ * check can refuse a submit, which keeps the window open
  */
-export function openForm(heading: string, content: Child[], texts: { submit: string; cancel?: string }, check = () => true): Promise<boolean> {
-  const actions = el('div', 'actions', el('button', 'primary', texts.submit));
+export function openForm(heading: string, content: Child[], submit: string, check = () => true): Promise<boolean> {
+  const cancel = el('button', '', 'Cancel');
+  cancel.type = 'button';
+  const actions = el('div', 'actions', cancel, el('button', 'primary', submit));
   const form = el('form', '', el('h2', '', heading), ...content, actions);
   const dialog = el('dialog', 'card', form);
   dialog.setAttribute('aria-label', heading);
-  if (texts.cancel) {
-    const cancel = el('button', '', texts.cancel);
-    cancel.type = 'button';
-    cancel.addEventListener('click', () => dialog.close());
-    actions.prepend(cancel);
-  }
+  cancel.addEventListener('click', () => dialog.close());
   let submitted = false;
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -71,29 +77,41 @@ export function cleanFileName(name: string): string {
 }
 
 /*
- * Asks for a file name in a window over the page; resolves with the name given, or the suggested one when the
- * window is closed without any
+ * The name for a file from what was typed, which may have the extension already; the general name, whose extension
+ * it takes, when nothing usable was typed
  */
-export async function askFileName(heading: string, detail: string, suggested: string): Promise<string> {
-  const extension = suggested.slice(suggested.lastIndexOf('.'));
+export function fileNameFrom(typed: string, general: string): string {
+  const extension = general.slice(general.lastIndexOf('.'));
+  const text = typed.trim();
+  const name = cleanFileName(text.toLowerCase().endsWith(extension) ? text.slice(0, -extension.length) : text);
+  return name ? name + extension : general;
+}
+
+export interface InputRow {
+  row: HTMLElement;
+  input: HTMLInputElement;
+  error: HTMLElement;
+}
+
+/* One labelled text input laid out like the other forms, its hint shown while it is empty */
+export function inputRow(label: string, hint: string, unit = ''): InputRow {
   const input = el('input');
   input.type = 'text';
-  input.id = 'file-name';
-  input.maxLength = FILE_NAME_MAX;
   input.autocomplete = 'off';
-  input.placeholder = suggested.slice(0, -extension.length);
-  const label = el('label', '', 'File name');
-  label.htmlFor = input.id;
-  const content = [
-    el('p', 'summary', detail),
-    label,
-    el('div', 'name', input, el('span', 'unit', extension)),
-    el('p', 'hint', 'Leave it empty to use the name shown.'),
-  ];
-  await openForm(heading, content, { submit: 'Save' });
-  const typed = input.value.trim();
-  const name = cleanFileName(typed.toLowerCase().endsWith(extension) ? typed.slice(0, -extension.length) : typed);
-  return name ? name + extension : suggested;
+  input.id = `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  input.placeholder = hint;
+  const caption = el('label', '', label);
+  caption.htmlFor = input.id;
+  const error = el('span', 'field-error');
+  const row = el('div', 'field', caption, el('div', 'control', input, el('span', 'unit', unit)), el('div', 'notes', error));
+  return { row, input, error };
+}
+
+/* The row that asks for a file name; left empty, the file gets its general name */
+export function fileNameRow(): InputRow {
+  const name = inputRow('File name', 'automatic');
+  name.input.maxLength = FILE_NAME_MAX;
+  return name;
 }
 
 // slow enough to read a number before it changes

@@ -8,7 +8,7 @@ const HEADER_BYTES = 44;
 const SAMPLE_BYTES = 2;
 const PIECE_SAMPLES = 10 * WAV_RATE;
 // 1.4 GB: the browser holds the whole file until it is saved
-const MAX_SAMPLES = 4 * 3600 * WAV_RATE;
+export const WAV_MAX_SAMPLES = 4 * 3600 * WAV_RATE;
 
 export class WavFile {
   private readonly pieces: Blob[] = [];
@@ -18,9 +18,12 @@ export class WavFile {
   /* samples of silence put in for audio that never came */
   silent = 0;
 
+  /* A file of at most this many samples */
+  constructor(private readonly limit = WAV_MAX_SAMPLES) {}
+
   /* True once the file is as long as it may get; what is added after that is left out */
   get full(): boolean {
-    return this.samples >= MAX_SAMPLES;
+    return this.samples >= this.limit;
   }
 
   get bytes(): number {
@@ -43,7 +46,7 @@ export class WavFile {
   }
 
   private write(count: number, fill: (piece: Int16Array, at: number, from: number, count: number) => void): void {
-    const total = Math.min(count, MAX_SAMPLES - this.samples);
+    const total = Math.min(count, this.limit - this.samples);
     for (let from = 0; from < total; ) {
       const part = Math.min(total - from, PIECE_SAMPLES - this.filled);
       fill(this.piece, this.filled, from, part);

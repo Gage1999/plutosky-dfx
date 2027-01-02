@@ -1,18 +1,19 @@
 /*
- * The FM card, shown while fm-v1 is loaded: playback, recording to a WAV file, the station with presets
- * kept in this browser, the park of the center, and three meters, each shown when the audio it describes plays
+ * The FM card, shown while fm-v1 is loaded: playback, recording to a WAV file, the station, the skip to the
+ * next one received, presets with their names kept in this browser, the park of the center, and three meters, each shown when the audio it describes plays
  */
 import { ApiError, getStatus, postPark, putParameters } from './api';
-import { askFileName, card, download, el, setReading, setText } from './dom';
+import { card, el, fileNameFrom, fileNameRow, inputRow, openForm, saveBlob, setReading, setText } from './dom';
 import { Field } from './field';
-import { formatHz, formatMB, formatSeconds, tidyHz, trimmed } from './format';
+import { fileTime, formatHz, formatMB, formatSeconds, tidyHz, trimmed } from './format';
 import { Player } from './player';
 import { rememberValue } from './remember';
+import { receivedStations } from './spectrum';
 import type { FrequencyBand, PickAction } from './spectrum';
 import { changed, loadedProfile, setStatus, state } from './state';
 import { addStepper } from './stepper';
 import type { FrameHeader } from './types';
-import { WAV_RATE, WavFile } from './wav';
+import { WAV_MAX_SAMPLES, WAV_RATE, WavFile } from './wav';
 
 const PROFILE = 'fm-v1';
 const RECORD_TEXT = 'Record audio';
@@ -25,6 +26,8 @@ const RMS_WINDOW_S = 0.3;
 const PEAK_WINDOW_S = 1;
 const HISTORY_S = 2;
 const PRESETS_KEY = 'plutosky.fm.presets';
+const PRESET_NAMES_KEY = 'plutosky.fm.presetNames';
+const PRESET_NAME_MAX = 24;
 const VOLUME_KEY = 'plutosky.fm.volume';
 const DEFAULT_VOLUME = 80;
 // stations in the Americas are 200 kHz apart, on odd tenths of a MHz
@@ -34,8 +37,7 @@ const CHANNEL_ORIGIN_HZ = 100000;
 const SIGNAL_RANGE = [-100, 0] as const;
 const SWING_RANGE_KHZ = [0, 100] as const;
 const LEVEL_RANGE = [-60, 0] as const;
-// long enough for the browser to have opened the file it saves
-const FILE_URL_KEPT_MS = 60000;
+const RECORD_MINUTES_MAX = WAV_MAX_SAMPLES / WAV_RATE / 60;
 
 /* One frame as it was heard: its play time in the player's time base, or its arrival while stopped */
 interface Heard {
@@ -50,10 +52,11 @@ interface Heard {
   settling: boolean;
 }
 
-/* A recording under way: its file, the latest frame in it, and how often the stream started again */
+/* A recording under way: its file, whether the user gave its length, the latest frame in it, and how often the stream started again */
 interface Recording {
   file: WavFile;
   name: string;
+  timed: boolean;
   latest: FrameHeader | null;
   restarts: number;
 }
@@ -68,31 +71,26 @@ const clock = () => player.now ?? performance.now() / 1000;
 
 const warnBeforeClosing = (event: BeforeUnloadEvent) => event.preventDefault();
 
-function startRecording(stationHz: number): void {
-  const time = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
-  const name = `plutosky-${time}-${formatHz(stationHz).replace(' ', '')}-fm.wav`;
-  recording = { file: new WavFile(), name, latest: null, restarts: 0 };
+/* Starts a recording under the name typed, or its general one; with no samples given it is as long as it can be */
+function startRecording(stationHz: number, typedName: string, samples: number): void {
+  const general = `plutosky-${fileTime(new Date())}-${formatHz(stationHz).replace(' ', '')}-fm.wav`;
+  recording = { file: new WavFile(samples || WAV_MAX_SAMPLES), name: fileNameFrom(typedName, general), timed: samples > 0, latest: null, restarts: 0 };
   recorded = '';
   window.addEventListener('beforeunload', warnBeforeClosing);
 }
 
-/* Ends the recording and saves its file, under a name asked for when the user ended it, else under its own */
-async function endRecording(byUser = false): Promise<void> {
+/* Ends the recording and saves its file */
+function endRecording(): void {
   if (!recording) return;
-  const { file, name, restarts } = recording;
-  const length = formatSeconds(file.samples / WAV_RATE);
+  const { file, name, timed, restarts } = recording;
   recording = null;
+  window.removeEventListener('beforeunload', warnBeforeClosing);
   if (file.samples === 0) {
-    window.removeEventListener('beforeunload', warnBeforeClosing);
     recorded = 'Nothing saved: no sound arrived.';
     return;
   }
-  const chosen = byUser ? await askFileName('Save recording', `${length}, ${formatMB(file.bytes)}`, name) : name;
-  window.removeEventListener('beforeunload', warnBeforeClosing);
-  const url = URL.createObjectURL(file.blob());
-  download(url, chosen);
-  window.setTimeout(() => URL.revokeObjectURL(url), FILE_URL_KEPT_MS);
-  recorded = `Saved ${length}${file.full ? ', the longest possible' : ''}.`;
+  saveBlob(file.blob(), name);
+  recorded = `Saved ${formatSeconds(file.samples / WAV_RATE)}${file.full && !timed ? ', the longest possible' : ''}.`;
   if (restarts > 0) recorded += ' Some sound is missing: the stream restarted.';
   else if (file.silent > 0) recorded += ` ${trimmed(file.silent / WAV_RATE, 2)} s is missing.`;
   changed();
@@ -109,7 +107,7 @@ function recordFrame(current: Recording, header: FrameHeader, samples: Float32Ar
   }
   current.latest = header;
   file.add(samples);
-  if (file.full) void endRecording();
+  if (file.full) endRecording();
 }
 
 /* Takes one AUDIO_S32 frame of the current epoch: records it, plays it and keeps what the meters need */
@@ -166,6 +164,30 @@ function loadPresets(): number[] {
 
 function savePresets(list: number[]): void {
   localStorage.setItem(PRESETS_KEY, JSON.stringify([...new Set(list)].sort((a, b) => a - b)));
+}
+
+/* The names given to presets, by station in Hz; kept apart from the list, which older pages read */
+function loadPresetNames(): Record<string, string> {
+  try {
+    const names = JSON.parse(localStorage.getItem(PRESET_NAMES_KEY) ?? '{}') as unknown;
+    const entries = names !== null && typeof names === 'object' ? Object.entries(names) : [];
+    return Object.fromEntries(entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  } catch {
+    return {};
+  }
+}
+
+/* Names a preset, or takes its name away when it is empty */
+function savePresetName(hz: number, name: string): void {
+  const { [String(hz)]: _, ...others } = loadPresetNames();
+  localStorage.setItem(PRESET_NAMES_KEY, JSON.stringify(name ? { ...others, [hz]: name } : others));
+}
+
+/* What a preset's button says: its frequency and name, or the name alone when that has the frequency in it */
+function presetText(hz: number, name = ''): string {
+  const megahertz = trimmed(hz / 1e6, 6);
+  if (!name) return formatHz(hz);
+  return name.includes(megahertz) ? name : `${megahertz} ${name}`;
 }
 
 const dbfs = (ratio: number) => (ratio > 0 ? 20 * Math.log10(ratio) : -Infinity);
@@ -237,8 +259,21 @@ export function fmView(): FmView {
   stationInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') tune.click();
   });
+  const skipButton = (id: string, label: string) => {
+    const button = el('button', '', label);
+    button.id = id;
+    button.type = 'button';
+    return button;
+  };
+  const previous = skipButton('fm-previous', 'Previous station');
+  const next = skipButton('fm-next', 'Next station');
   const savePreset = el('button', '', 'Save as preset');
   savePreset.type = 'button';
+  const presetName = inputRow('Name', 'optional');
+  presetName.input.maxLength = PRESET_NAME_MAX;
+  const fileName = fileNameRow();
+  const length = inputRow('Length', 'until stopped', 'min');
+  length.input.inputMode = 'decimal';
   const presets = el('div', 'presets');
   const park = el('button', '', 'Reduce interference');
   park.id = 'fm-park';
@@ -275,6 +310,7 @@ export function fmView(): FmView {
     el('div', 'transport', play, volumeLabel, volume),
     el('div', 'transport', record, recordState),
     station.row,
+    el('div', 'skip', previous, next),
     el('div', 'preset-bar', presets, savePreset),
     result,
     meters,
@@ -286,7 +322,7 @@ export function fmView(): FmView {
   let shownPresets = '';
   player.setVolume(Number(volume.value) / 100);
 
-  const report = (kind: 'ok' | 'error', text: string) => {
+  const report = (kind: 'ok' | 'note' | 'error', text: string) => {
     setText(result, text);
     result.className = `result ${kind}`;
   };
@@ -312,6 +348,29 @@ export function fmView(): FmView {
     }
   };
 
+  /* Tunes to the nearest station received above or below the current one, going round at the end of the band */
+  const skip = (direction: 1 | -1) => {
+    const current = tuned();
+    if (current === null || busy) return;
+    const distance = (hz: number) => (hz - current) * direction;
+    const others = receivedStations().filter((hz) => hz !== current).sort((a, b) => distance(a) - distance(b));
+    const target = others.find((hz) => distance(hz) > 0) ?? others[0];
+    if (target === undefined) report('note', 'No other station received.');
+    else void tuneTo(target);
+  };
+  previous.addEventListener('click', () => skip(-1));
+  next.addEventListener('click', () => skip(1));
+
+  /* The typed length in samples, 0 when there is none; null with the error shown when it cannot be recorded */
+  const typedSamples = (): number | null => {
+    const minutes = length.input.value.trim();
+    const samples = Math.round(Number(minutes) * 60 * WAV_RATE);
+    const valid = minutes === '' || (samples >= 1 && samples <= WAV_MAX_SAMPLES);
+    setText(length.error, valid ? '' : `enter up to ${RECORD_MINUTES_MAX} minutes`);
+    length.row.classList.toggle('invalid', !valid);
+    return valid ? samples : null;
+  };
+
   const typedStation = (): number | null => {
     const megahertz = Number(station.value);
     if (station.value.trim() === '' || !Number.isFinite(megahertz)) {
@@ -335,10 +394,17 @@ export function fmView(): FmView {
     changed();
   });
 
-  record.addEventListener('click', () => {
-    const current = state.status?.module?.parameters.station_hz;
-    if (recording) void endRecording(true);
-    else if (typeof current === 'number') startRecording(current);
+  record.addEventListener('click', async () => {
+    const current = tuned();
+    if (recording) {
+      endRecording();
+    } else if (current !== null) {
+      fileName.input.value = '';
+      const content = [fileName.row, length.row, el('p', 'hint', `Records ${formatMB(2 * WAV_RATE * 60)} per minute.`)];
+      if (await openForm(RECORD_TEXT, content, 'Start recording', () => typedSamples() !== null)) {
+        startRecording(current, fileName.input.value, typedSamples() ?? 0);
+      }
+    }
     changed();
   });
 
@@ -352,9 +418,13 @@ export function fmView(): FmView {
     if (hz !== null && !busy) void tuneTo(hz);
   });
 
-  savePreset.addEventListener('click', () => {
-    const current = state.status?.module?.parameters.station_hz;
-    if (typeof current === 'number') savePresets([...loadPresets(), current]);
+  savePreset.addEventListener('click', async () => {
+    const current = tuned();
+    if (current === null) return;
+    presetName.input.value = loadPresetNames()[current] ?? '';
+    if (!(await openForm(`Preset ${formatHz(current)}`, [presetName.row], 'Save'))) return;
+    savePresets([...loadPresets(), current]);
+    savePresetName(current, presetName.input.value.trim());
     changed();
   });
 
@@ -376,12 +446,14 @@ export function fmView(): FmView {
 
   const drawPresets = (current: unknown) => {
     const list = loadPresets();
-    const signature = `${list.join(',')}:${String(current)}:${busy}`;
+    const names = loadPresetNames();
+    setText(savePreset, list.some((hz) => hz === current) ? 'Rename preset' : 'Save as preset');
+    const signature = `${list.join(',')}:${JSON.stringify(names)}:${String(current)}:${busy}`;
     if (signature === shownPresets) return;
     shownPresets = signature;
     presets.replaceChildren(
       ...list.map((hz) => {
-        const choose = el('button', `preset${hz === current ? ' current' : ''}`, formatHz(hz));
+        const choose = el('button', `preset${hz === current ? ' current' : ''}`, presetText(hz, names[hz]));
         choose.type = 'button';
         choose.disabled = busy;
         choose.addEventListener('click', () => void tuneTo(hz));
@@ -390,6 +462,7 @@ export function fmView(): FmView {
         remove.title = `Remove ${formatHz(hz)} from the presets`;
         remove.addEventListener('click', () => {
           savePresets(loadPresets().filter((entry) => entry !== hz));
+          savePresetName(hz, '');
           changed();
         });
         return el('span', 'preset-entry', choose, remove);
@@ -405,7 +478,7 @@ export function fmView(): FmView {
       // during a switch fm-v1 may still come back, as after a service restart: Play and the recording stay on
       if (status?.dfx.state !== 'SWITCHING') {
         if (player.playing) player.stop();
-        void endRecording();
+        endRecording();
       }
       return;
     }
@@ -423,7 +496,7 @@ export function fmView(): FmView {
     } else {
       setReading(recordState, recorded, 'ended');
     }
-    tune.disabled = savePreset.disabled = park.disabled = busy || !running;
+    tune.disabled = previous.disabled = next.disabled = savePreset.disabled = park.disabled = busy || !running;
     setText(summary, running ? '' : 'The stream is stopped. Start it under Diagnostics.');
     summary.hidden = running;
 

@@ -3,12 +3,13 @@
  * lines, average and peak, and a waterfall of the rows before it, on a frequency axis from the spectrum epoch
  * The waterfall shows the average or the peak; that choice and the span of its color range, which is fitted to
  * the noise floor or typed on the page, are kept in the browser
+ * A third line can hold the highest level seen; the picture can be paused, and saved as a PNG file
  */
 import { ApiError, putSpectrum } from './api';
-import { card, el, setReading, setText } from './dom';
-import { formatHz, trimmed } from './format';
+import { card, el, fileNameFrom, fileNameRow, openForm, saveBlob, setReading, setText } from './dom';
+import { fileTime, formatHz, formatUnixTime, tidyHz, trimmed } from './format';
 import { changed, state } from './state';
-import type { FrameHeader, SpectrumStatus } from './types';
+import type { FrameHeader, SpectrumEpochEvent, SpectrumStatus } from './types';
 
 const PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 = 5;
 const ROW_TIMES_MS = [50, 100, 200, 500, 1000];
@@ -50,6 +51,9 @@ const COLOR_RANGE_STORAGE_KEY = 'plutosky.waterfall.range';
 const SOURCE_STORAGE_KEY = 'plutosky.waterfall.source';
 const MARGIN = { left: 46, right: 10, top: 8, bottom: 22 };
 const FREQUENCY_TICKS_WANTED = 8;
+// a saved picture's own rows: the heading and the key over the plot, the color scale under it
+const PICTURE_HEAD = 52;
+const PICTURE_FOOT = 30;
 // weakest to strongest: dark blue, blue, green, yellow, orange, red, dark red, evenly spaced
 const RAMP_STOPS: [number, number, number][] = [
   [0, 0, 72],
@@ -84,6 +88,25 @@ interface Readout {
 
 type Source = 'average' | 'peak';
 
+/* One spectrum row in dBFS and display order, lowest frequency first */
+type Row = Record<Source, Float32Array>;
+
+/* What the plot shows: the rows of one spectrum epoch and what was found in them */
+interface Picture {
+  /* the epoch and the decoder's band at a pause; what arrives is under the current ones */
+  epoch: SpectrumEpochEvent | null;
+  band: FrequencyBand | null;
+  /* the rows the waterfall has room for, newest first, kept so that a new color range or source can repaint them */
+  history: Row[];
+  /* all the rows that came in the epoch, and when the newest did */
+  rows: number;
+  at: Date;
+  /* the highest peak of each bin since the hold began, and the center, rate and size it is for */
+  hold: { axis: string; levels: Float32Array } | null;
+  /* the received stations, strongest first, renewed at most once a second */
+  stations: { hz: number; peak: number }[];
+}
+
 /* A band and the channels in it: the first one's frequency and the spacing between them */
 export interface FrequencyBand {
   lowHz: number;
@@ -109,23 +132,19 @@ export interface SpectrumTuning {
 }
 
 let view: View | null = null;
-/* the newest row in display order, lowest frequency first: its average and its peak */
-let row: Float32Array | null = null;
-let peakRow: Float32Array | null = null;
+/* what arrives, and what is shown: the same object, or a copy from the moment of a pause */
+let live = emptyPicture();
+let shown = live;
+let holding = false;
 /* the bins the waterfall was last laid out for, end exclusive */
 let laidOut = { first: 0, end: 0 };
 /* the smoothed level over the floor and peak of each channel in the band, by channel number */
 let channels: { overFloor: number; peak: number }[] = [];
 let channelsAtMs = 0;
-/* the received stations labelled on the plot, strongest first, renewed at most once a second */
-let stations: { hz: number; peak: number }[] = [];
 let stationsAtMs = 0;
-let rowsDrawn = 0;
 /* what the waterfall shows; the line always shows both */
 let source: Source = 'peak';
-/* the rows the waterfall can show, newest first, kept so that a new color range or source can repaint them */
-let history: { average: Float32Array; peak: Float32Array }[] = [];
-/* for each kept row, the number of the color range it was last painted with */
+/* for each row shown, the number of the color range it was last painted with */
 let paintedWith: number[] = [];
 let rangeNumber = 0;
 let repaintQueued = false;
@@ -139,6 +158,19 @@ let hoverFraction: number | null = null;
 let tuning: SpectrumTuning | null = null;
 let waterfallRows = WATERFALL_ROWS;
 const ramp = buildRamp();
+
+/* A picture with no rows; the hold is carried over, as the next epoch may have the same axis */
+function emptyPicture(hold: Picture['hold'] = null): Picture {
+  return { epoch: null, band: null, history: [], rows: 0, at: new Date(), hold, stations: [] };
+}
+
+const paused = () => shown !== live;
+
+/* The spectrum epoch of the picture shown; null when there is none */
+const shownEpoch = () => (paused() ? shown.epoch : state.spectrumEpoch);
+
+/* The band the picture is limited to; null for all that is received */
+const shownBand = () => (paused() ? shown.band : (tuning?.band() ?? null));
 
 function buildRamp(): Uint8ClampedArray {
   const colors = new Uint8ClampedArray(256 * 3);
@@ -156,9 +188,7 @@ function buildRamp(): Uint8ClampedArray {
 }
 
 /* The bins of a row that are shown, end exclusive: those in the decoder's band, or all when none of it is received */
-function shownBins(size: number): { first: number; end: number } {
-  const epoch = state.spectrumEpoch;
-  const band = tuning?.band() ?? null;
+function shownBins(size: number, epoch = shownEpoch(), band = shownBand()): { first: number; end: number } {
   if (!epoch || !band) return { first: 0, end: size };
   const binOf = (hz: number) => ((hz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5) * size;
   const first = Math.max(0, Math.floor(binOf(band.lowHz)));
@@ -168,9 +198,9 @@ function shownBins(size: number): { first: number; end: number } {
 
 /* The frequencies at the left and right edges of the plot; null while there is no spectrum */
 function shownSpan(): { low: number; high: number } | null {
-  const epoch = state.spectrumEpoch;
+  const epoch = shownEpoch();
   if (!epoch) return null;
-  const size = row?.length ?? 2 ** Number(state.status?.spectrum.parameters.fft_log2 ?? 10);
+  const size = shown.history[0]?.average.length ?? 2 ** Number(state.status?.spectrum.parameters.fft_log2 ?? 10);
   const { first, end } = shownBins(size);
   const hzAt = (bin: number) => epoch.center_frequency_hz + (bin / size - 0.5) * epoch.sample_rate_sps;
   return { low: hzAt(first), high: hzAt(end) };
@@ -197,15 +227,16 @@ function tickStep(span: number): number {
 function trackStations(): void {
   const epoch = state.spectrumEpoch;
   const band = tuning?.band() ?? null;
-  if (!band || !epoch || !row || !peakRow) {
+  const newest = live.history[0];
+  if (!band || !epoch || !newest) {
     channels = [];
-    stations = [];
+    live.stations = [];
     return;
   }
   const now = performance.now();
-  const size = row.length;
-  const { first, end } = shownBins(size);
-  const floor = row.slice(first, end).sort()[(end - first) >> 1]!;
+  const size = newest.average.length;
+  const { first, end } = shownBins(size, epoch, band);
+  const floor = newest.average.slice(first, end).sort()[(end - first) >> 1]!;
   const binOf = (hz: number) => ((hz - epoch.center_frequency_hz) / epoch.sample_rate_sps + 0.5) * size;
   const count = Math.floor((band.highHz - band.firstChannelHz) / band.channelStepHz) + 1;
   const weight = 1 - Math.exp((channelsAtMs - now) / STATION_SMOOTHING_MS);
@@ -218,8 +249,8 @@ function trackStations(): void {
     let peak = -Infinity;
     if (from >= first && to <= end) {
       for (let bin = from; bin < to; bin++) {
-        level = Math.max(level, row[bin]!);
-        peak = Math.max(peak, peakRow[bin]!);
+        level = Math.max(level, newest.average[bin]!);
+        peak = Math.max(peak, newest.peak[bin]!);
       }
     }
     const before = channels[index];
@@ -230,16 +261,29 @@ function trackStations(): void {
   }
   if (now - stationsAtMs < STATION_LABELS_MS) return;
   stationsAtMs = now;
-  const shown = new Set(stations.map((station) => station.hz));
-  stations = channels
+  const listed = new Set(live.stations.map((station) => station.hz));
+  live.stations = channels
     .map((channel, index) => ({ ...channel, index, hz: band.firstChannelHz + index * band.channelStepHz }))
     .filter(({ overFloor, index, hz }) => {
       // the sidebands of a strong station fill the channels beside it
       const beside = Math.max(channels[index - 1]?.overFloor ?? -Infinity, channels[index + 1]?.overFloor ?? -Infinity);
-      return overFloor >= (shown.has(hz) ? STATION_HIDDEN_DB : STATION_SHOWN_DB) && overFloor > beside;
+      return overFloor >= (listed.has(hz) ? STATION_HIDDEN_DB : STATION_SHOWN_DB) && overFloor > beside;
     })
     .sort((a, b) => b.peak - a.peak)
     .map(({ hz, peak }) => ({ hz, peak }));
+}
+
+/* The stations received now, also while the picture is paused; empty while no band is shown */
+export function receivedStations(): number[] {
+  return live.stations.map(({ hz }) => hz);
+}
+
+/* Where the tuned frequency is across the plot, 0 to 1; null when there is none or it is not shown */
+function tunedAt(): number | null {
+  const tuned = tuning?.tuned() ?? null;
+  const span = shownSpan();
+  const at = tuned !== null && span ? (tuned - span.low) / (span.high - span.low) : null;
+  return at !== null && at >= 0 && at <= 1 ? at : null;
 }
 
 function drawLine(): void {
@@ -280,7 +324,7 @@ function drawLine(): void {
   const low = frequencyAt(0);
   const high = frequencyAt(1);
   if (low !== null && high !== null) {
-    const band = tuning?.band() ?? null;
+    const band = shownBand();
     const xOf = (hz: number) => Math.round(MARGIN.left + ((hz - low) / (high - low)) * plotWidth) + 0.5;
     let step = tickStep(high - low);
     let origin = 0;
@@ -339,9 +383,14 @@ function drawLine(): void {
     }
     context.stroke();
   };
-  // the peak first, so the average stays readable where the two meet
-  if (peakRow) trace(peakRow, color('--peak'), 1);
-  if (row) trace(row, color('--accent'), 2);
+  const newest = shown.history[0];
+  if (newest) {
+    // the average last, so it stays readable where the lines meet
+    if (shown.hold) trace(shown.hold.levels, color('--hold'), 1);
+    trace(newest.peak, color('--peak'), 1);
+    trace(newest.average, color('--accent'), 2);
+  }
+  canvas.dataset.hold = String(newest !== undefined && shown.hold !== null);
 
   // the strongest stations first; one with no room beside those is left out, and the tuned one has its own mark
   const placed: { x: number; text: string }[] = [];
@@ -354,7 +403,7 @@ function drawLine(): void {
     context.lineWidth = 3;
     context.strokeStyle = color('--surface');
     context.fillStyle = color('--text');
-    for (const station of stations) {
+    for (const station of shown.stations) {
       const x = MARGIN.left + ((station.hz - low) / (high - low)) * plotWidth;
       if (station.hz === tuned || placed.some((other) => Math.abs(other.x - x) < room)) continue;
       const text = trimmed(station.hz / 1e6, 1);
@@ -388,21 +437,21 @@ function showReadout(target: Readout, title: string, frequency: string, level: s
 
 /* The frequency of the channel nearest to this one, or the frequency itself while no band is shown */
 function nearestChannel(hz: number): number {
-  const band = tuning?.band() ?? null;
+  const band = shownBand();
   if (!band) return hz;
   return band.firstChannelHz + Math.round((hz - band.firstChannelHz) / band.channelStepHz) * band.channelStepHz;
 }
 
 function drawReadout(): void {
   if (!view) return;
-  const epoch = state.spectrumEpoch;
-  if (!row || !peakRow || !epoch) {
+  const epoch = shownEpoch();
+  const newest = shown.history[0];
+  if (!newest || !epoch) {
     showReadout(view.strongest, 'Strongest', NO_READING, '');
     showReadout(view.pointer, 'Pointer', NO_READING, '');
     return;
   }
-  const average = row;
-  const peak = peakRow;
+  const { average, peak } = newest;
   const { first, end } = shownBins(peak.length);
   let strongest = first;
   for (let bin = first + 1; bin < end; bin++) if (peak[bin]! > peak[strongest]!) strongest = bin;
@@ -415,7 +464,8 @@ function drawReadout(): void {
     showReadout(view.pointer, 'Pointer', NO_READING, '');
   } else {
     const bin = Math.min(end - 1, first + Math.floor(hoverFraction * (end - first)));
-    const level = `peak ${peak[bin]!.toFixed(0)}, average ${average[bin]!.toFixed(0)} dBFS`;
+    const held = shown.hold ? `max ${shown.hold.levels[bin]!.toFixed(0)}, ` : '';
+    const level = `${held}peak ${peak[bin]!.toFixed(0)}, average ${average[bin]!.toFixed(0)} dBFS`;
     showReadout(view.pointer, action?.text ?? 'Pointer', formatMhz(frequencyOf(bin)), level, String(bin));
   }
 }
@@ -428,7 +478,7 @@ function fitWaterfall(): void {
   const rows = Math.min(WATERFALL_ROWS_MAX, Math.max(WATERFALL_ROWS_MIN, height));
   if (rows === waterfallRows) return;
   waterfallRows = rows;
-  history = history.slice(0, rows);
+  shown.history.splice(rows);
   paintedWith = paintedWith.slice(0, rows);
   // a new height clears the canvas: without the copy it is blank until the next frame
   const canvas = view.waterfall;
@@ -442,16 +492,15 @@ function fitWaterfall(): void {
 
 /* Gives the waterfall one column per shown bin; when those change the kept rows are repainted and the colors fitted */
 function layOutBins(): void {
-  if (!view || !row || !state.spectrumEpoch) return;
-  const { first, end } = shownBins(row.length);
+  const newest = shown.history[0];
+  if (!view || !newest || !shownEpoch()) return;
+  const { first, end } = shownBins(newest.average.length);
   const canvas = view.waterfall;
   if (first === laidOut.first && end === laidOut.end && canvas.width === end - first) return;
   laidOut = { first, end };
   // a new width clears the canvas
   canvas.width = end - first;
-  paintedWith = history.map(() => -1);
-  canvas.dataset.stale = String(history.length);
-  if (history.length > 0) queueRepaint();
+  repaintAll();
   lineStale = true;
   fitPending = true;
 }
@@ -480,10 +529,10 @@ function repaintStaleRows(): void {
   const began = performance.now();
   let stale = 0;
   let inTime = true;
-  for (let y = 0; y < history.length; y++) {
+  for (let y = 0; y < shown.history.length; y++) {
     if (paintedWith[y] === rangeNumber) continue;
     if (inTime) {
-      paintRow(context, history[y]![source], y);
+      paintRow(context, shown.history[y]![source], y);
       paintedWith[y] = rangeNumber;
       inTime = performance.now() - began < REPAINT_BUDGET_MS;
     } else {
@@ -500,6 +549,14 @@ function queueRepaint(): void {
   requestAnimationFrame(repaintStaleRows);
 }
 
+/* Starts painting every row shown again */
+function repaintAll(): void {
+  paintedWith = shown.history.map(() => -1);
+  if (!view) return;
+  view.waterfall.dataset.stale = String(shown.history.length);
+  if (shown.history.length > 0) queueRepaint();
+}
+
 /* Takes a new color range and starts repainting the rows already shown; false when the range is not usable */
 function setColorRange(min: number, max: number): boolean {
   if (!Number.isFinite(min) || !Number.isFinite(max) || min < DB_MIN || max > DB_MAX || max - min < COLOR_RANGE_SPAN_MIN) {
@@ -507,10 +564,7 @@ function setColorRange(min: number, max: number): boolean {
   }
   colorRange = { min, max };
   rangeNumber++;
-  if (view && history.length > 0) {
-    view.waterfall.dataset.stale = String(history.length);
-    queueRepaint();
-  }
+  repaintAll();
   return true;
 }
 
@@ -519,8 +573,8 @@ function setColorRange(min: number, max: number): boolean {
  * The range keeps its span, cut short where it would pass the top of the scale; with no row yet the next one is used
  */
 function fitToFloor(): void {
-  const levels = source === 'peak' ? peakRow : row;
-  fitPending = levels === null;
+  const levels = shown.history[0]?.[source];
+  fitPending = levels === undefined;
   if (!levels) return;
   const { first, end } = shownBins(levels.length);
   const median = levels.slice(first, end).sort()[(end - first) >> 1]!;
@@ -532,73 +586,167 @@ function fitToFloor(): void {
 function setSource(next: Source): void {
   source = next;
   rangeNumber++;
-  if (view) {
-    view.waterfall.dataset.source = source;
-    if (history.length > 0) {
-      view.waterfall.dataset.stale = String(history.length);
-      queueRepaint();
-    }
-  }
+  if (view) view.waterfall.dataset.source = source;
+  repaintAll();
 }
 
-/* Clears the plot and the waterfall, for a new stream epoch */
+/* Shows what arrives, after a pause or for a new epoch, from the rows kept of it so far */
+function showLive(): void {
+  shown = live;
+  lineStale = true;
+  if (!view) return;
+  const canvas = view.waterfall;
+  const kept = live.history.length;
+  // the rows above are painted over one by one, so the picture does not go blank in between
+  canvas.getContext('2d')!.clearRect(0, kept, canvas.width, canvas.height - kept);
+  canvas.dataset.rows = String(live.rows);
+  repaintAll();
+  layOutBins();
+}
+
+/* Keeps the picture as it is while rows go on arriving */
+function pause(): void {
+  const { hold } = live;
+  shown = { ...live, epoch: state.spectrumEpoch, band: shownBand(), history: live.history.slice(), hold: hold && { ...hold, levels: hold.levels.slice() } };
+}
+
+/* Starts the plot and the waterfall again, for a new spectrum epoch; a paused picture stays until it is resumed */
 export function resetSpectrum(): void {
-  row = null;
-  peakRow = null;
+  const wasPaused = paused();
+  live = emptyPicture(live.hold);
   fitPending = true;
   channels = [];
-  stations = [];
   stationsAtMs = 0;
-  rowsDrawn = 0;
-  history = [];
-  paintedWith = [];
-  lineStale = true;
-  if (view) {
-    const canvas = view.waterfall;
-    canvas.getContext('2d')!.clearRect(0, 0, canvas.width, canvas.height);
-    canvas.dataset.rows = '0';
-    canvas.dataset.stale = '0';
-  }
+  if (!wasPaused) showLive();
 }
 
-/* Takes one spectrum row: the new lines and one more waterfall row; a row from another epoch is dropped */
+/* Raises the held levels to a row's peak, starting again when its center, rate or size is another */
+function holdPeak(epoch: SpectrumEpochEvent, peak: Float32Array): void {
+  const axis = `${epoch.center_frequency_hz}:${epoch.sample_rate_sps}:${peak.length}`;
+  if (live.hold?.axis !== axis) {
+    live.hold = { axis, levels: peak.slice() };
+    return;
+  }
+  const { levels } = live.hold;
+  for (let bin = 0; bin < levels.length; bin++) if (peak[bin]! > levels[bin]!) levels[bin] = peak[bin]!;
+}
+
+/*
+ * Takes one spectrum row: the new lines and one more waterfall row, kept but not shown while paused
+ * A row from another epoch is dropped
+ */
 export function addSpectrumRow(header: FrameHeader, payload: DataView): void {
   const size = payload.byteLength / 4;
   if (!view || state.spectrumEpoch === null || header.epoch !== state.spectrumEpoch.spectrum_epoch) return;
   if (header.payloadFormat !== PAYLOAD_FORMAT_SPEC_AVG_PEAK_U16 || size < 2 || !Number.isInteger(size)) return;
-  if (!row || row.length !== size) row = new Float32Array(size);
-  if (!peakRow || peakRow.length !== size) peakRow = new Float32Array(size);
+  if (live.history[0] && live.history[0].average.length !== size) resetSpectrum();
+  const row: Row = { average: new Float32Array(size), peak: new Float32Array(size) };
   // N average values, then N peak values; each half starts at the center frequency, so its upper half holds
   // the frequencies below the center
   for (let bin = 0; bin < size; bin++) {
     const offset = ((bin + size / 2) % size) * 2;
-    row[bin] = (payload.getUint16(offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
-    peakRow[bin] = (payload.getUint16(2 * size + offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
+    row.average[bin] = (payload.getUint16(offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
+    row.peak[bin] = (payload.getUint16(2 * size + offset, true) - FULL_SCALE_VALUE) * DB_PER_STEP;
   }
+  live.history.unshift(row);
+  live.history.splice(waterfallRows);
+  live.rows++;
+  live.at = new Date();
+  if (holding) holdPeak(state.spectrumEpoch, row.peak);
   trackStations();
-  const shown = source === 'peak' ? peakRow : row;
+  if (paused()) return;
 
+  // unpainted until the end of this function, so that a new layout or color range does not leave it out
+  paintedWith.unshift(-1);
+  paintedWith.splice(waterfallRows);
   const canvas = view.waterfall;
-  if (history.length > 0 && history[0]!.average.length !== size) {
-    rowsDrawn = 0;
-    history = [];
-    paintedWith = [];
-  }
   if (canvas.height !== waterfallRows) canvas.height = waterfallRows;
   layOutBins();
   if (fitPending) fitToFloor();
   const context = canvas.getContext('2d')!;
   context.drawImage(canvas, 0, 1);
-  paintRow(context, shown, 0);
-  history.unshift({ average: row.slice(), peak: peakRow.slice() });
-  paintedWith.unshift(rangeNumber);
-  if (history.length > waterfallRows) {
-    history.pop();
-    paintedWith.pop();
-  }
-  rowsDrawn++;
-  canvas.dataset.rows = String(rowsDrawn);
+  paintRow(context, row[source], 0);
+  paintedWith[0] = rangeNumber;
+  canvas.dataset.rows = String(live.rows);
   lineStale = true;
+}
+
+/*
+ * The plot as it is shown, on one canvas: a heading with the tuning and the time, a key, the lines, the waterfall
+ * with the tuned frequency marked, and the color scale; null while there is nothing to show
+ */
+function composePicture(): HTMLCanvasElement | null {
+  const epoch = shownEpoch();
+  if (!view || !epoch || shown.history.length === 0) return null;
+  const scale = window.devicePixelRatio || 1;
+  const width = view.line.clientWidth;
+  const waterfallHeight = view.waterfall.clientHeight;
+  const plotWidth = width - MARGIN.left - MARGIN.right;
+  const waterfallTop = PICTURE_HEAD + LINE_HEIGHT;
+  const height = waterfallTop + waterfallHeight + PICTURE_FOOT;
+  const canvas = el('canvas');
+  canvas.width = Math.round(width * scale);
+  canvas.height = Math.round(height * scale);
+  const context = canvas.getContext('2d')!;
+  const style = getComputedStyle(view.line);
+  const color = (name: string) => style.getPropertyValue(name).trim();
+  const write = (text: string, x: number, y: number, align: CanvasTextAlign = 'left') => {
+    context.textAlign = align;
+    context.fillText(text, x, y);
+  };
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.fillStyle = color('--surface');
+  context.fillRect(0, 0, width, height);
+  context.textBaseline = 'middle';
+
+  const rate = formatHz(epoch.sample_rate_sps).replace('Hz', 'SPS');
+  context.font = '600 14px system-ui, sans-serif';
+  context.fillStyle = color('--text');
+  write(`Center ${formatHz(tidyHz(epoch.center_frequency_hz))}, ${rate}`, MARGIN.left, 16);
+  context.font = '12px system-ui, sans-serif';
+  context.fillStyle = color('--muted');
+  write(formatUnixTime(shown.at.getTime() / 1000), width - MARGIN.right, 16, 'right');
+  let x = MARGIN.left;
+  for (const [name, stroke] of [['Average', '--accent'], ['Peak', '--peak'], ...(shown.hold ? [['Max hold', '--hold']] : [])]) {
+    context.fillStyle = color(stroke!);
+    context.fillRect(x, 37, 16, 3);
+    context.fillStyle = color('--muted');
+    write(name!, x + 22, 39);
+    x += 22 + context.measureText(name!).width + 18;
+  }
+
+  drawLine();
+  context.drawImage(view.line, 0, PICTURE_HEAD, width, LINE_HEIGHT);
+  context.fillStyle = `rgb(${RAMP_STOPS[0]!.join(',')})`;
+  context.fillRect(MARGIN.left, waterfallTop, plotWidth, waterfallHeight);
+  context.drawImage(view.waterfall, MARGIN.left, waterfallTop, plotWidth, waterfallHeight);
+
+  const at = tunedAt();
+  if (at !== null) {
+    const markX = MARGIN.left + at * plotWidth;
+    const text = formatMhz(tuning!.tuned()!);
+    context.font = '600 11px system-ui, sans-serif';
+    const labelWidth = context.measureText(text).width + 12;
+    const labelX = at > LABEL_FLIP_FRACTION ? markX - labelWidth - 4 : markX + 4;
+    context.fillStyle = color('--accent');
+    context.fillRect(markX - 1, PICTURE_HEAD + MARGIN.top, 2, waterfallTop + waterfallHeight - PICTURE_HEAD - MARGIN.top);
+    context.fillRect(labelX, PICTURE_HEAD + MARGIN.top, labelWidth, 17);
+    context.fillStyle = color('--accent-text');
+    write(text, labelX + 6, PICTURE_HEAD + MARGIN.top + 9);
+  }
+
+  const footY = height - PICTURE_FOOT / 2;
+  context.font = '12px system-ui, sans-serif';
+  context.fillStyle = color('--muted');
+  const weakest = String(colorRange.min);
+  write(weakest, MARGIN.left, footY);
+  const from = MARGIN.left + context.measureText(weakest).width + 8;
+  const gradient = context.createLinearGradient(from, 0, from + 200, 0);
+  RAMP_STOPS.forEach((stop, index) => gradient.addColorStop(index / (RAMP_STOPS.length - 1), `rgb(${stop.join(',')})`));
+  write(`${colorRange.max} dBFS`, from + 208, footY);
+  context.fillStyle = gradient;
+  context.fillRect(from, footY - 5, 200, 10);
+  return canvas;
 }
 
 interface UsageSample {
@@ -690,6 +838,16 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
   const strongestReadout = buildReadout('spectrum-readout', 'Strongest');
   const pointerReadout = buildReadout('spectrum-pointer', 'Pointer');
   const readouts = el('div', 'readouts', strongestReadout.block, pointerReadout.block);
+  const toolButton = (id: string, label: string) => {
+    const button = el('button', '', label);
+    button.id = id;
+    button.type = 'button';
+    return button;
+  };
+  const hold = toolButton('spectrum-hold', 'Max hold');
+  const clearHold = toolButton('spectrum-hold-clear', 'Clear');
+  const pauseButton = toolButton('spectrum-pause', 'Pause');
+  const save = toolButton('spectrum-save', 'Save picture');
   const settings = el(
     'div',
     'toolbar spectrum-settings',
@@ -697,6 +855,11 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
     rowTime.row,
     readouts,
   );
+  const tools = el('div', 'tool-buttons', hold, clearHold, pauseButton, save);
+  const title = panel.querySelector('h2')!;
+  const head = el('div', 'card-head');
+  title.replaceWith(head);
+  head.append(title, tools);
   const stateLine = el('p', 'summary');
   stateLine.id = 'spectrum-state';
   const line = el('canvas', 'spectrum-line');
@@ -752,6 +915,35 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
   let busy = false;
   let fftOptionsFor = '';
   let rowOptionsFor = '';
+
+  hold.addEventListener('click', () => {
+    holding = !holding;
+    live.hold = null;
+    lineStale = true;
+    changed();
+  });
+  clearHold.addEventListener('click', () => {
+    live.hold = null;
+  });
+  pauseButton.addEventListener('click', () => {
+    if (paused()) showLive();
+    else pause();
+    changed();
+  });
+  const pictureName = fileNameRow();
+  save.addEventListener('click', async () => {
+    // drawn before the window opens: the picture is the one the user saw
+    const picture = composePicture();
+    const epoch = shownEpoch();
+    if (!picture || !epoch) return;
+    const center = formatHz(tidyHz(epoch.center_frequency_hz)).replace(' ', '');
+    const general = `plutosky-${fileTime(shown.at)}-${center}-spectrum.png`;
+    pictureName.input.value = '';
+    if (!(await openForm('Save picture', [pictureName.row], 'Save'))) return;
+    picture.toBlob((data) => {
+      if (data) saveBlob(data, fileNameFrom(pictureName.input.value, general));
+    });
+  });
 
   const applySetting = async () => {
     if (busy) return;
@@ -894,15 +1086,15 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
 
   const update = () => {
     const status = state.status;
-    const shown = status !== null;
-    if (panel.hidden === shown) {
-      panel.hidden = !shown;
+    const known = status !== null;
+    if (panel.hidden === known) {
+      panel.hidden = !known;
       lineStale = true;
     }
     if (!status) return;
     const spectrum = status.spectrum;
     const available = spectrum.state !== 'FAILED';
-    settings.hidden = plot.hidden = range.hidden = readouts.hidden = details.hidden = !available;
+    settings.hidden = tools.hidden = plot.hidden = range.hidden = readouts.hidden = details.hidden = !available;
     if (!available) {
       setText(stateLine, 'The spectrum is off.');
       return;
@@ -926,6 +1118,16 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
         : `automatic: ${count} FFTs per row`,
     );
     const measured = spectrum.state === 'RUNNING' ? measuredUsage(state.spectrumEpoch?.sample_rate_sps ?? status.radio.sample_rate_sps) : null;
+    setText(pauseButton, paused() ? 'Resume' : 'Pause');
+    pauseButton.classList.toggle('on', paused());
+    hold.classList.toggle('on', holding);
+    hold.setAttribute('aria-pressed', String(holding));
+    clearHold.hidden = !holding;
+    readouts.classList.toggle('with-hold', holding);
+    // the picture shown is a copy while it is paused, which neither would change
+    hold.disabled = clearHold.disabled = paused();
+    save.disabled = shown.history.length === 0 || shownEpoch() === null;
+    pauseButton.disabled = save.disabled && !paused();
     const unmeasured = spectrum.state === 'RUNNING' ? 'measuring' : 'none while stopped';
     setText(used, measured ? formatShare(measured.share) : unmeasured);
     setText(
@@ -944,14 +1146,12 @@ export function spectrumView(given: SpectrumTuning): { panel: HTMLElement; detai
     }
     drawReadout();
 
-    const tunedHz = tuning?.tuned() ?? null;
-    const span = shownSpan();
-    const at = tunedHz !== null && span ? (tunedHz - span.low) / (span.high - span.low) : null;
-    tunedMarker.hidden = at === null || at < 0 || at > 1;
-    if (at !== null && tunedHz !== null && !tunedMarker.hidden) {
+    const at = tunedAt();
+    tunedMarker.hidden = at === null;
+    if (at !== null) {
       tunedMarker.style.left = `${MARGIN.left + at * (line.clientWidth - MARGIN.left - MARGIN.right)}px`;
       tunedMarker.classList.toggle('flip', at > LABEL_FLIP_FRACTION);
-      setText(tunedLabel, formatMhz(tunedHz));
+      setText(tunedLabel, formatMhz(tuning!.tuned()!));
     }
   };
   panel.hidden = true;

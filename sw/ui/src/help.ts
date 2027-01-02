@@ -17,6 +17,8 @@ const HELP: [selector: string, text: string][] = [
   ['label[for="spectrum-row-time"]', 'The time each waterfall line covers.'],
   ['#spectrum-readout', 'The strongest signal in view.'],
   ['#spectrum-pointer', 'The signal under your pointer. Click to tune there.'],
+  ['#spectrum-hold', 'Keeps the strongest level seen at each frequency.'],
+  ['#spectrum-pause', 'Freezes the picture. The radio and the sound go on.'],
   ['label[for="waterfall-source"]', 'Peak catches short bursts. Average shows steady signals.'],
   ['.tool.colors .tool-label', 'The signal levels drawn dark blue and dark red.'],
   ['#waterfall-fit', 'Sets the colors so signals stand out from the noise.'],
@@ -25,6 +27,7 @@ const HELP: [selector: string, text: string][] = [
   ['label[for="mode-field-station"]', 'The station to start on.'],
 
   ['label[for="fm-station"]', 'Type a frequency, or click a station on the spectrum.'],
+  ['#fm-previous, #fm-next', 'Skips to a station that is on the air.'],
   ['.meter-row:has(#fm-signal-now)', 'How strong the station is. Closer to 0 is stronger.'],
   ['.meter-row:has(#fm-swing-now)', 'How far the signal swings. Around 75 kHz is normal.'],
   ['.meter-row:has(#fm-level-now)', 'Loudness before the volume control. Closer to 0 is louder.'],

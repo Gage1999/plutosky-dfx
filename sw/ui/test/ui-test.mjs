@@ -2,7 +2,7 @@
  * Browser test of the built UI against a running service
  * Loads the page in headless Chromium, compares what it shows with the API,
  * and drives the radio form, the stream button, the parameter form,
- * the spectrum view and its settings, the decoder card, the FM card and the recorder
+ * the spectrum view, its settings and tools, the decoder card, the FM card and the recorder
  * Usage: ui-test.mjs --url <base-url>
  *        ui-test.mjs --spawn <service-binary> --dfx-manifest <file> --ui-dir <dir> [--port <port>]
  * Settings it changes are put back before it ends
@@ -57,6 +57,27 @@ async function readWav(download) {
     && bytes.readUInt16LE(20) === 1 && bytes.readUInt16LE(22) === 1 && bytes.readUInt32LE(24) === 48000 && bytes.readUInt16LE(34) === 16
     && bytes.readUInt32LE(40) === bytes.length - 44;
   return valid ? new Int16Array(bytes.buffer.slice(bytes.byteOffset + 44, bytes.byteOffset + bytes.length)) : null;
+}
+
+/*
+ * Opens a saved PNG in the page: its size, how many colors its waterfall has, and the red of two places in the
+ * waterfall's newest row, given across the plot; the layout is that of the page's own picture
+ */
+async function readPicture(page, download, places = []) {
+  const bytes = await readFile(await download.path());
+  return page.evaluate(async ([data, at]) => {
+    const image = await createImageBitmap(await (await fetch(data)).blob());
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const top = 52 + 240;
+    const plotWidth = image.width - 56;
+    const pixels = new Uint32Array(context.getImageData(46, top, plotWidth, 20).data.buffer);
+    return {
+      width: image.width, height: image.height, colors: new Set(pixels).size,
+      reds: at.map((place) => context.getImageData(46 + Math.floor(place * plotWidth), top + 1, 1, 1).data[0]),
+    };
+  }, [`data:image/png;base64,${bytes.toString('base64')}`, places]);
 }
 
 /* Starts the service and waits until its first load has ended; returns the process and its base URL */
@@ -566,6 +587,49 @@ async function run(base) {
       / \d+(\.\d+)? MHz peak -?\d+, average -?\d+ dBFS$/.test(await readoutText(pointer)),
       await pointer.innerText());
 
+    // pressed with the keyboard: the pointer stays on the plot, where it reads the levels
+    const hold = page.locator('#spectrum-hold');
+    const pauseButton = page.locator('#spectrum-pause');
+    const savePicture = page.locator('#spectrum-save');
+    const heldLevels = async () => /max (-?\d+), peak (-?\d+), average -?\d+ dBFS$/.exec(await readoutText(pointer));
+    const clearShown = await page.locator('#spectrum-hold-clear').isVisible();
+    await hold.press('Enter');
+    await pointer.filter({ hasText: 'max' }).waitFor();
+    await sleep(1000);
+    const held = await heldLevels();
+    check('Max hold adds a line, and its level to the pointer reading, never under the peak; Clear comes with it',
+      !clearShown && (await page.locator('#spectrum-hold-clear').isVisible()) && held !== null && Number(held[1]) >= Number(held[2])
+        && (await page.locator('canvas.spectrum-line').getAttribute('data-hold')) === 'true', await readoutText(pointer));
+
+    await pauseButton.press('Enter');
+    // a reading changes at most twice a second, so the last one before the pause may still come
+    await sleep(600);
+    const pausedRows = await waterfallRows();
+    const pausedReading = await readoutText(pointer);
+    await sleep(1000);
+    check('Pause keeps the picture as it is, and offers to resume',
+      (await waterfallRows()) === pausedRows && (await readoutText(pointer)) === pausedReading && (await pauseButton.innerText()) === 'Resume'
+        && (await hold.isDisabled()), `rows ${pausedRows} then ${await waterfallRows()}`);
+    await savePicture.click();
+    await page.locator('#field-file-name').fill('Roof 7/8');
+    const [picture] = await Promise.all([page.waitForEvent('download'), page.locator('dialog button.primary').click()]);
+    const shot = await readPicture(page, picture, [5 / 8 + 0.5 / size, 3 / 4]);
+    const [lineWidth, waterfallHeight] = await page.evaluate(() =>
+      [document.querySelector('canvas.spectrum-line').clientWidth, document.querySelector('canvas.waterfall').clientHeight]);
+    check('Save picture saves the lines and the waterfall as a PNG file under the name typed',
+      picture.suggestedFilename() === 'Roof 7-8.png' && shot.width === lineWidth && shot.height === 52 + 240 + waterfallHeight + 30
+        && shot.colors > 10 && (!mock || shot.reds[0] > shot.reds[1] + 80), `${picture.suggestedFilename()}, ${JSON.stringify(shot)}`);
+    await pauseButton.press('Enter');
+    await pauseButton.filter({ hasText: 'Pause' }).waitFor();
+    const resumedRows = await waterfallRows();
+    await rowsAtLeast(resumedRows + 5);
+    check('Resume goes back to what arrives now', resumedRows > pausedRows + 10 && (await hold.isEnabled()), `rows ${pausedRows} then ${resumedRows}`);
+    await hold.press('Enter');
+    await page.locator('canvas.spectrum-line').hover({ position: { x: 400, y: 100 } });
+    await pointer.filter({ hasText: /peak/ }).filter({ hasNotText: 'max' }).waitFor();
+    check('Max hold turns off again', (await page.locator('canvas.spectrum-line').getAttribute('data-hold')) === 'false'
+      && !(await page.locator('#spectrum-hold-clear').isVisible()));
+
     await fftSize.selectOption('11');
     status = await statusWhen((latest) => latest.spectrum.parameters.fft_log2 === 11);
     await averaging.filter({ hasText: /^automatic/ }).waitFor();
@@ -835,9 +899,38 @@ async function run(base) {
     status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
     check('Enter in the station field tunes', status.module?.parameters.station_hz === 99900000);
 
-    await page.locator('.card.fm button', { hasText: 'Save as preset' }).click();
-    const preset = page.locator('.card.fm .preset', { hasText: '99.9 MHz' });
-    await preset.waitFor();
+    /* Presses a skip button; returns the station tuned to, or the one before when none was */
+    const skipTo = async (id, from) => {
+      await page.locator(`#${id}`).click();
+      const hz = (await statusWhen((latest) => latest.module?.parameters.station_hz !== from, 3000)).module?.parameters.station_hz;
+      await page.locator('.card.fm .result.ok', { hasText: `Tuned to ${mega(hz)} MHz` }).waitFor();
+      // off until the tune is over, and a station typed before that is not sent
+      await page.locator('#fm-next:enabled').waitFor();
+      return hz;
+    };
+    const isStation = (hz) => Number.isInteger((hz - 100000) / 200000);
+    const above = await skipTo('fm-next', 99900000);
+    check('Next station skips to one that is received', mock ? above === 101300000 : above !== 99900000 && isStation(above), String(above));
+    const below = await skipTo('fm-previous', above);
+    check('Previous station skips the other way', below !== above && isStation(below) && (!mock || below < above), String(below));
+    await page.locator('#fm-station').fill('99.9');
+    await page.locator('#fm-station').press('Enter');
+    await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
+
+    const preset = page.locator('.card.fm .preset', { hasText: '99.9' });
+    /* Saves or renames the station's preset under a name; returns what its button says then */
+    const namePreset = async (button, name) => {
+      await page.locator('.card.fm .preset-bar > button', { hasText: button }).click();
+      await page.locator('#field-name').fill(name);
+      await page.locator('#field-name').press('Enter');
+      await page.locator('dialog').waitFor({ state: 'detached' });
+      await preset.waitFor();
+      await sleep(100);
+      return preset.innerText();
+    };
+    const named = [await namePreset('Save as preset', 'Rock'), await namePreset('Rename preset', '99.9 The Rock'), await namePreset('Rename preset', '')];
+    check('a preset is saved under a name, renamed, and shown by its frequency when it has none',
+      named.join(', ') === '99.9 Rock, 99.9 The Rock, 99.9 MHz', named.join(', '));
     await page.locator('#fm-station').fill('99.7');
     await page.locator('.card.fm button', { hasText: 'Tune' }).click();
     status = await statusWhen((latest) => latest.module?.parameters.station_hz === 99700000);
@@ -888,6 +981,7 @@ async function run(base) {
     await statusWhen((latest) => latest.module?.parameters.station_hz === 99900000);
 
     await page.locator('#fm-record', { hasText: 'Record audio' }).click();
+    await page.locator('dialog button.primary').click();
     await sleep(1000);
     await page.locator('#fm-play').click();
     await page.locator('#fm-underruns', { hasText: 'not playing' }).waitFor();
@@ -1042,6 +1136,10 @@ async function run(base) {
         capture.end_reason === 'stopped' && (await recorder('.result').innerText()).startsWith('Saved'), capture.end_reason);
       check('the saved data holds every captured sample', (await fileSize(data)) === capture.samples * 4,
         `${await fileSize(data)} bytes, ${capture.samples} samples`);
+      if (!mock) {
+        check('a recording the link kept up with does not count as the link\'s speed',
+          (await page.evaluate(() => localStorage.getItem('plutosky.recorder.linkRate'))) === null);
+      }
       check('after the recording the radio card is free again and Record is offered',
         !(await radioHeld.isVisible()) && (await recordButton.isEnabled()));
     }
@@ -1055,6 +1153,45 @@ async function run(base) {
       check('a page says nothing of a recording it did not start; its diagnostics do',
         said === 'Record raw signal' && /Ended\s*stopped/.test(await other.locator('.card.recorder-details').textContent()), said);
       await other.close();
+    }
+    {
+      // a link said to carry 12 MB/s is too slow for 4 MSPS, 16 MB/s, once the buffer is full
+      const linkRateKey = 'plutosky.recorder.linkRate';
+      await page.evaluate((key) => localStorage.setItem(key, '12000000'), linkRateKey);
+      const expected = (text) => page.locator('#recorder-outlook', { hasText: text }).waitFor().then(() => true, () => false);
+      const offer = page.locator('dialog .offer');
+      const settings = async () => {
+        const { radio } = await getStatus();
+        return `${radio.sample_rate_sps}, ${radio.rf_bandwidth_hz}, ${radio.center_frequency_hz}`;
+      };
+      const settingsBefore = await settings();
+      await recordButton.click();
+      const endless = (await expected('too fast for the link')) && (await offer.isVisible());
+      await page.locator('#field-length').fill('1');
+      const fitting = (await expected(/^Records 16 MB\/s\.$/)) && !(await offer.isVisible());
+      await page.locator('#field-length').fill('130');
+      const warned = await expected(/^Records 16 MB\/s, too fast for the link: ends after about [\d.]+ (s|min \d+ s)\.$/);
+      const offered = Number(/^Record at ([\d.]+) MSPS instead, which fits$/.exec(await offer.innerText())?.[1]) * 1e6;
+      await page.locator('#recorder-lower-rate').check();
+      const settled = await expected(`Records ${Number(((offered * 4) / 1e6).toFixed(1))} MB/s.`);
+      check('the window warns of a length the link cannot carry and offers a sample rate that fits; a length that fits has no warning',
+        endless && fitting && warned && settled && offered >= 2400000 && offered < 4000000 && offered % 480000 === 0,
+        `${endless} ${fitting} ${warned} ${settled}; ${offered}`);
+      await startWindow.locator('button.primary').click();
+      await nextDownload('.sigmf-data');
+      const { capture } = await captureWhen((latest) => latest.state === 'recording', 15000);
+      check('the recording then runs at the rate offered, for the length typed',
+        Math.abs(capture.sample_rate_sps - offered) <= 10 && capture.max_samples === 130 * capture.sample_rate_sps,
+        `${capture.sample_rate_sps} SPS, ${capture.max_samples} samples`);
+      await stopButton.click();
+      await captureWhen((latest) => latest.capture_id === capture.capture_id && latest.state === 'done');
+      await nextDownload('.sigmf-meta');
+      const endedWith = page.locator('.card.recorder .result', { hasText: 'Back to' });
+      await endedWith.waitFor();
+      check('after it the radio has its rate, bandwidth and center back, and the card says so',
+        /^Saved [\d.]+ s, [\d.]+ MB\. Back to 4 MSPS\.$/.test(await endedWith.innerText()) && (await settings()) === settingsBefore,
+        `${await endedWith.innerText()}; ${settingsBefore} then ${await settings()}`);
+      await page.evaluate((key) => localStorage.removeItem(key), linkRateKey);
     }
     await putRate(rateBefore);
   }
@@ -1211,12 +1348,14 @@ async function runFmRecording() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
     page.setDefaultTimeout(8000);
     let losing = 0;
+    let withRows = false;
     let socket = null;
     await page.routeWebSocket(/.*/, (route) => {
       socket = route;
       route.connectToServer().onMessage((message) => {
-        // byte 2 is the frame type: 1 is a frame of the decoder
+        // byte 2 is the frame type: 1 is a frame of the decoder, 2 a row of the spectrum
         if (losing > 0 && typeof message !== 'string' && message[2] === 1) losing--;
+        else if (!withRows && typeof message !== 'string' && message[2] === 2) return;
         else route.send(message);
       });
     });
@@ -1226,17 +1365,23 @@ async function runFmRecording() {
     const live = page.locator('header .badge[data-link="live"]');
     const record = page.locator('#fm-record');
     const shown = page.locator('#fm-record-state');
-    const nameInput = page.locator('#file-name');
-    let savedAs = '';
-    /* Stops the recording and closes the name window with this name, or with Escape when there is none */
-    const stop = async (name) => {
+    const window = page.locator('dialog');
+    const lengthInput = page.locator('#field-length');
+    /* Starts a recording under this name and of this length in minutes, both as typed */
+    const start = async (name = '', minutes = '') => {
       await record.click();
-      await nameInput.waitFor();
-      if (name) await nameInput.fill(name);
-      const [saved] = await Promise.all([page.waitForEvent('download'), nameInput.press(name ? 'Enter' : 'Escape')]);
+      await page.locator('#field-file-name').fill(name);
+      await lengthInput.fill(minutes);
+      await window.locator('button.primary').click();
+      await window.waitFor({ state: 'detached' });
+    };
+    let savedAs = '';
+    /* Waits for the file of a recording that ends by itself, or of one it stops */
+    const saved = async (ending = () => record.click()) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), ending()]);
       await shown.filter({ hasText: 'Saved' }).waitFor();
-      savedAs = saved.suggestedFilename();
-      return readWav(saved);
+      savedAs = file.suggestedFilename();
+      return readWav(file);
     };
     // the mock repeats one tone every 48 samples, so each sample tells where in the stream it belongs
     const keepsTime = (sound) => {
@@ -1255,7 +1400,33 @@ async function runFmRecording() {
     await live.waitFor();
     await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify({ profile: 'fm-v1', parameters: { station_hz: 95100000 } }) });
     await page.locator('#fm-volume').fill('0');
+    await page.locator('#fm-next').click();
+    const nothing = page.locator('.card.fm .result.note');
+    await nothing.waitFor();
+    check('with no other station received Next station says so and tunes nowhere',
+      (await nothing.innerText()) === 'No other station received.' && (await page.locator('#fm-station').inputValue()) === '95.1',
+      await nothing.innerText());
+    withRows = true;
+
     await record.click();
+    const refusals = [];
+    for (const minutes of ['abc', '0', '241']) {
+      await lengthInput.fill(minutes);
+      await window.locator('button.primary').click();
+      refusals.push(await window.locator('.field-error').filter({ hasText: 'minutes' }).innerText());
+    }
+    await lengthInput.fill('');
+    await window.locator('button', { hasText: 'Cancel' }).click();
+    await window.waitFor({ state: 'detached' });
+    check('Record audio asks in a window, which refuses a bad length; cancelled, it records nothing',
+      refusals.every((text) => text === 'enter up to 240 minutes') && (await record.innerText()) === 'Record audio' && (await shown.innerText()) === '',
+      refusals.join('; '));
+    const timed = await saved(() => start('', '0.02'));
+    check('a recording with a length ends there and is saved by itself, under the general name',
+      timed?.length === 57600 && (await shown.innerText()) === 'Saved 1.2 s.' && (await record.innerText()) === 'Record audio'
+        && /^plutosky-\d{8}T\d{6}Z-95\.1MHz-fm\.wav$/.test(savedAs), `${timed?.length} samples; ${await shown.innerText()}; ${savedAs}`);
+
+    await start('Morning show 7/8.wav');
     await sleep(1500);
     const progress = await shown.innerText();
     check('while recording the card shows its length and size, and offers to stop',
@@ -1270,8 +1441,8 @@ async function runFmRecording() {
     // Playwright's close() shows no dialog here; a reload refused in the dialog never ends, so it times out
     await page.reload({ timeout: 1000 }).catch(() => {});
     check('leaving the page while it records asks first', dialog === 'beforeunload', dialog);
-    let sound = await stop('Morning show 7/8.wav');
-    check('a recording the user stops is saved under the name typed in the window, made safe for a file',
+    let sound = await saved();
+    check('Stop saves at once under the name typed before the start, made safe for a file',
       savedAs === 'Morning show 7-8.wav', savedAs);
     const peak = sound ? 20 * Math.log10(Math.max(...sound.subarray(0, 4800)) / 32768) : NaN;
     check('with the sound off and the volume at 0 the file holds the sound at the decoder\'s level (NBFM-04)',
@@ -1281,7 +1452,7 @@ async function runFmRecording() {
         && /^Saved \d\.\d s\. 0\.2 s is missing\.$/.test(await shown.innerText()),
       `${sound && silentSamples(sound)} silent samples; in time ${sound && keepsTime(sound)}; ${await shown.innerText()}`);
 
-    await record.click();
+    await start();
     await sleep(500);
     await socket.close();
     await page.locator('header .badge:not([data-link="live"])').waitFor();
@@ -1289,16 +1460,150 @@ async function runFmRecording() {
     await sleep(500);
     await put({ frame_samples: 960 });
     await sleep(1000);
-    sound = await stop();
-    check('closing the name window with no name saves under the general name',
-      /^plutosky-\d{8}T\d{6}Z-95\.1MHz-fm\.wav$/.test(savedAs), savedAs);
+    sound = await saved();
     const ending = await shown.innerText();
     check('a recording goes on through a lost connection, silent for that time, and through a new stream epoch',
       sound !== null && sound.length > 48000 && silentSamples(sound) > 1920
         && /^Saved [\d.]+ s\. Some sound is missing: the stream restarted\.$/.test(ending), `${sound?.length} samples; ${ending}`);
+
+    // a raw recording at the rate offered for a slow link, which moves the center to keep the station
+    const radioNow = async () => {
+      const { radio, module } = await (await fetch(`${base}/api/v1/status`)).json();
+      return { rate: radio.sample_rate_sps, width: radio.rf_bandwidth_hz, center: radio.center_frequency_hz, station: module.parameters.station_hz };
+    };
+    await page.evaluate(() => localStorage.setItem('plutosky.recorder.linkRate', '24500000'));
+    await page.locator('.card.recorder button.fold').click();
+    const recordLowered = async () => {
+      await page.locator('#recorder-record').click();
+      await page.locator('#recorder-lower-rate').check();
+      await window.locator('button.primary').click();
+      await page.locator('#recorder-state', { hasText: 'MB' }).waitFor();
+      const during = await radioNow();
+      await page.locator('#recorder-record', { hasText: 'Stop recording' }).click();
+      const result = page.locator('.card.recorder .result', { hasText: 'Back to' });
+      await result.waitFor();
+      return { during, after: await radioNow(), text: await result.innerText() };
+    };
+    // 4.9 MHz from the station: in range at 30.72 MSPS, out of it at the 5.28 MSPS offered
+    await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: 100000000 }) });
+    const first = await radioNow();
+    const moved = await recordLowered();
+    check('a raw recording at the lower rate offered moves the center for the station, and both go back after it',
+      moved.during.rate === 5280000 && moved.during.center !== first.center && moved.during.station === first.station
+        && JSON.stringify(moved.after) === JSON.stringify(first) && moved.text.endsWith('Back to 30.72 MSPS.'), JSON.stringify([first, moved]));
+    await page.route('**/api/v1/radio', (route) =>
+      route.request().postData()?.includes('center_frequency_hz')
+        ? route.fulfill({ status: 409, contentType: 'application/json', body: '{"error":{"code":"wrong_state","message":"out of range"}}' })
+        : route.continue());
+    const kept = await recordLowered();
+    check('when the center from before is refused, the rate and bandwidth still go back',
+      kept.after.rate === first.rate && kept.after.width === first.width && kept.after.station === first.station, JSON.stringify(kept));
     return true;
   } catch (error) {
     console.error(`ui-test: the recording checks stopped early: ${error.message.split('\n')[0]}`);
+    return false;
+  } finally {
+    await browser.close();
+    child.kill();
+  }
+}
+
+/* The spectrum's hold and pause, with a burst put into single rows on their way; true when the checks ran to the end */
+async function runSpectrumTools() {
+  const { child, base } = await spawnService({}, Number(options.port) + 7);
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+    page.setDefaultTimeout(8000);
+    // a bin of 1024 where the mock has only noise, and a peak of -10 dBFS for it
+    const BURST_BIN = 700;
+    const BURST_VALUE = Math.round(11263 - (10 * 256) / 3.0103);
+    let bursts = 0;
+    await page.routeWebSocket(/.*/, (route) => {
+      route.connectToServer().onMessage((message) => {
+        if (bursts > 0 && typeof message !== 'string' && message[2] === 2 && message.length === message[1] + 4096) {
+          bursts--;
+          message.writeUInt16LE(BURST_VALUE, message[1] + 2 * (1024 + ((BURST_BIN + 512) % 1024)));
+        }
+        route.send(message);
+      });
+    });
+    // the buttons are pressed with the keyboard, so the pointer stays on the burst's bin
+    const putSpectrum = (parameters) => fetch(`${base}/api/v1/spectrum`, { method: 'PUT', body: JSON.stringify({ parameters }) });
+    const pointer = page.locator('#spectrum-pointer');
+    const reading = async () => {
+      const [, max, peak] = /max (-?\d+), peak (-?\d+)/.exec(await pointer.innerText()) ?? [];
+      return { max: Number(max), peak: Number(peak) };
+    };
+    const rows = () => page.evaluate(() => Number(document.querySelector('canvas.waterfall').dataset.rows));
+    const rowsOf = (columns, count) => page.waitForFunction(([width, wanted]) => {
+      const canvas = document.querySelector('canvas.waterfall');
+      return canvas.width === width && Number(canvas.dataset.rows) >= wanted;
+    }, [columns, count]);
+    /* Puts a burst into the next row and waits until that row is long past */
+    const burst = async () => {
+      bursts = 1;
+      await sleep(1200);
+    };
+    await page.goto(`${base}/`);
+    await rowsOf(1024, 3);
+    const box = await page.locator('canvas.spectrum-line').boundingBox();
+    await page.mouse.move(box.x + 46 + ((BURST_BIN + 0.5) / 1024) * (box.width - 56), box.y + 100);
+    await page.locator('#spectrum-hold').press('Enter');
+    await pointer.filter({ hasText: 'max' }).waitFor();
+    await burst();
+    let levels = await reading();
+    check('Max hold keeps the level of a burst that lasted one row', levels.max === -10 && levels.peak < -60, JSON.stringify(levels));
+    await putSpectrum({ row_period_us: 50000 });
+    await rowsOf(1024, 3);
+    await sleep(600);
+    levels = await reading();
+    check('the held levels stay through a new row time, which has the same axis', levels.max === -10, JSON.stringify(levels));
+    await page.locator('#spectrum-hold-clear').press('Enter');
+    await sleep(1200);
+    levels = await reading();
+    check('Clear starts the hold again', levels.max < -60, JSON.stringify(levels));
+    await burst();
+    await putSpectrum({ fft_log2: 11 });
+    await rowsOf(2048, 10);
+    await sleep(600);
+    levels = await reading();
+    check('a new FFT size starts the hold again', levels.max < -60, JSON.stringify(levels));
+    await putSpectrum({ fft_log2: 10 });
+    await rowsOf(1024, 20);
+
+    await page.locator('#spectrum-pause').press('Enter');
+    await sleep(600);
+    // the frequency and the levels under the pointer; the line before them says what a click does, which may change
+    const underPointer = async () => (await pointer.innerText()).split('\n').slice(1).join(' ');
+    const picture = async () => `${await rows()} rows of ${await page.evaluate(() => document.querySelector('canvas.waterfall').width)}, ${await underPointer()}`;
+    const before = await picture();
+    const { radio } = await (await fetch(`${base}/api/v1/status`)).json();
+    await fetch(`${base}/api/v1/radio`, { method: 'PUT', body: JSON.stringify({ center_frequency_hz: radio.center_frequency_hz + 1e6 }) });
+    await sleep(1000);
+    const retuned = await picture();
+    for (const profile of ['fm-v1', 'null-v1']) {
+      await fetch(`${base}/api/v1/mode`, { method: 'POST', body: JSON.stringify(profile === 'fm-v1' ? { profile, parameters: { station_hz: 95100000 } } : { profile }) });
+      await page.locator('.card.fm').waitFor({ state: profile === 'fm-v1' ? 'visible' : 'hidden' });
+      await sleep(600);
+      if (profile === 'fm-v1') check('a paused picture stays through a retune and a new decoder, at the frequencies it was taken at',
+        retuned === before && (await picture()) === before, `${before}; ${retuned}; ${await picture()}`);
+    }
+    await burst();
+    await page.locator('#spectrum-pause').press('Enter');
+    await page.waitForFunction(() => document.querySelector('canvas.waterfall').dataset.stale === '0');
+    await pointer.filter({ hasNotText: before.split(', ')[1].split(' MHz')[0] }).waitFor();
+    // a row with the burst has a red pixel in its column, which noise, drawn dark blue, never has
+    const reds = await page.evaluate((bin) => {
+      const canvas = document.querySelector('canvas.waterfall');
+      const { data } = canvas.getContext('2d').getImageData(bin, 0, 1, Number(canvas.dataset.rows));
+      return Array.from({ length: data.length / 4 }, (_, y) => data[4 * y]).filter((red) => red > 100).length;
+    }, BURST_BIN);
+    check('Resume shows the rows that came meanwhile, a burst among them, at the new frequencies', reds === 1 && (await reading()).max === -10,
+      `${reds} rows with the burst; ${await pointer.innerText()}`);
+    return true;
+  } catch (error) {
+    console.error(`ui-test: the spectrum tool checks stopped early: ${error.message.split('\n')[0]}`);
     return false;
   } finally {
     await browser.close();
@@ -1320,7 +1625,7 @@ let completed = false;
 try {
   completed = await run(base);
   // only the mock can be brought into DEGRADED from here; after the main run, whose audio checks need the machine quiet
-  if (service) completed = (await Promise.all([runDegraded(), runFmRecording()])).every(Boolean) && completed;
+  if (service) completed = (await Promise.all([runDegraded(), runFmRecording(), runSpectrumTools()])).every(Boolean) && completed;
   if (service) completed = (await runRestart()) && completed;
 } catch (error) {
   console.error(`ui-test: stopped early: ${error.message.split('\n')[0]}`);

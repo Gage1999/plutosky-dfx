@@ -37,9 +37,14 @@ export function formatDuration(seconds: number): string {
   return parts.join(' ');
 }
 
-/* Unix seconds as a UTC date and time */
+/* Unix seconds, or a part of one, as a UTC date and time */
 export function formatUnixTime(seconds: number): string {
   return `${new Date(seconds * 1000).toISOString().slice(0, 19).replace('T', ' ')} UTC`;
+}
+
+/* A time as file names carry it: UTC, to the second, without the characters a file system refuses */
+export function fileTime(time: Date): string {
+  return time.toISOString().replace(/[-:]|\.\d+/g, '');
 }
 
 export function shortHash(hash: string): string {
