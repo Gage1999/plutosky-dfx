@@ -92,9 +92,8 @@ Every target and setting is in [`docs/build.md`](docs/build.md); checks are in
 
 ## Status
 
-Version 1 is receive only and works on the board.  Still to do:
-
-- the last hardening test: a module damaged on its way into the FPGA
+Version 1 is receive only and works on the board.  Its hardening tests pass:
+power cuts, damaged files and modules, and clients that vanish.
 
 Planned next, each as a module for the same partition: ADS-B, GOES HRIT and GPS
 L1.  The full plan is in

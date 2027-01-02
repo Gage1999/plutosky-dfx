@@ -733,15 +733,16 @@ order, and reports the board's CPU and memory over it.
 
 `make failed-switch-test` (`tools/failed-switch-test.py`), scenario S7 and
 DFX-09.  It deploys the service with a test manifest,
-`build/dfx/manifest-faults.json`, that adds two modules that cannot load,
+`build/dfx/manifest-faults.json`, that adds three modules that cannot load,
 and deploys the normal manifest again at the end:
 
 | Module | How it fails |
 |---|---|
 | `broken-overlay` | its overlay targets a node that does not exist, so the kernel refuses it before it loads anything |
 | `broken-partial` | `null-v1`'s partial bitstream with the XC7Z010's IDCODE in place of the XC7Z020's, cut after its first frame data packet and ended with a desync command.  The configuration logic refuses frame data after a failed ID check (UG470, `ID_ERROR`), so nothing reaches the partition; the cut leaves no multi-frame write that could copy a stale frame.  The test manifest holds the hash of this copy, so the service passes it to the kernel |
+| `broken-checksum` | `null-v1`'s partial bitstream with one bit of its last checksum changed.  Every frame is good, so nothing wrong is written, but the FPGA reports the load as damaged ([`hardware-design.md`](hardware-design.md#errors-during-a-partial-load)) |
 
-Both carry a build ID that no module reports, so a load the kernel lets
+All carry a build ID that no module reports, so a load the kernel lets
 pass in silence is still caught by the identity check.
 
 | Case | Start |
@@ -751,16 +752,19 @@ pass in silence is still caught by the identity check.
 | `broken-overlay` from `fm-v1` | 99.9 MHz, de-emphasis 50 us, playing |
 | `broken-overlay` from `null-v1` during a recording | 4 MSPS, drained by the test |
 | `broken-partial` from `null-v1`, only with `FAILED_SWITCH_ARGS=--partial` | `frame_period_us` 50000 |
+| `broken-checksum` from `null-v1`, from `fm-v1`, and from `null-v1` during a recording, only with `--partial` | as above |
 
 Pass, each case: the switch ends `rolled_back` in `ACTIVE`; the error names
 the profile asked for, the stage and a kernel log reference, and `restored`
 is the module that ran; that module runs with its parameters under a new
 stream epoch and its frames arrive; the static spectrum keeps its epoch;
 `switch_failures` counts it; the kernel logs no fault; a switch back
-succeeds; a recording ends `stopped` with no sample lost.
+succeeds; a recording ends `stopped` with no sample lost.  For
+`broken-checksum` the load itself must fail, at `APPLY_OVERLAY` with
+`load_failed`, and the kernel must log it.
 
-The wrong-device partial runs alone, with someone at the board: if the load
-leaves the kernel unable to load another module, the service reports it
+The two broken bitstreams run without the other cases, with someone at the
+board: if a load leaves the kernel unable to load another module, the service reports it
 and the board needs a power cycle (scenario S7, "If nothing can be
 restored").
 

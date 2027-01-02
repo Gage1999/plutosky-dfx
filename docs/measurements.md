@@ -145,6 +145,28 @@ Listening, on the laptop with the board connected directly:
   refused.  The identity check is what stops such a switch; reloading the
   module that already runs would not be caught, and would leave it running
 
+2027-01-01, `make failed-switch-test FAILED_SWITCH_ARGS=--partial` on release
+`38f11e5`, its service built again from `616fcbf`, with `broken-checksum` added:
+all four cases pass, in 48 s with the deploys.
+
+| Case | Failed at | Afterwards |
+|---|---|---|
+| `broken-partial` from `null-v1` | `PROBE_AND_SELF_TEST`, `identity_mismatch` | `null-v1` back |
+| `broken-checksum` from `null-v1` | `APPLY_OVERLAY`, `load_failed` | `null-v1` back |
+| `broken-checksum` from `fm-v1` | the same | `fm-v1` back at its station |
+| `broken-checksum` from `null-v1` during a recording | the same | `null-v1` back; 562 MB recorded, none lost |
+
+- The kernel does report a wrong checksum, 2.6 to 2.7 s after the load began;
+  a switch that fails this way is rolled back about 3 s after the request
+- `broken-checksum` was loaded seven times in all, with no power cycle, and
+  `make smoke` passes after them
+- The signal in a recording over one of these loads, 4.2 s at 4 MSPS: mean power
+  -11.1 dB before, -11.2 dB during and -11.0 dB after, no repeated samples, no
+  offset
+
+Not covered: frames that are really damaged.  They could harm the FPGA, so the
+test changes only the checksum.
+
 One failed switch provoked by hand on 2026-11-15, on the kernel with
 `sw/linux/patches/`: a second manifest entry whose overlay names a label that
 does not exist, so its apply fails.

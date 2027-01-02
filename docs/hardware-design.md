@@ -410,7 +410,8 @@ Checked on the board with `null-v1`:
 
 `PCFG_DONE` (devcfg `INT_STS`, 0xF800700C bit 2) cannot be cleared while the PL
 is configured: a write of 1 leaves it set.  A `PCFG_DONE` timeout therefore
-means the PL lost its configuration.
+means that the PL lost its configuration, or that a partial image failed its
+checksum (next section).
 
 Patch 0001 reverts an overlay whose apply failed.  Without it, `rmdir` of that
 overlay's directory faults the kernel.  Reset the PS instead, for example with
@@ -420,6 +421,31 @@ responds:
     devmem 0xF8000008 32 0xDF0D    # unlock SLCR
     # clear bits 27:24 of 0xF8000258, then:
     devmem 0xF8000200 32 1         # PS software reset
+
+### Errors during a partial load
+
+What the PS sees when the configuration logic refuses a partial image, read from
+devcfg every few milliseconds on the board, 2027-01-01:
+
+| Partial image | `PCFG_INIT` (`STATUS`, 0xF8007014 bit 4) | `PCFG_DONE` | Kernel |
+|---|---|---|---|
+| good | 1 | 1 | loaded |
+| another device's IDCODE | 0 until the next load | 1 | reports it as loaded |
+| wrong last checksum | 0 until the next load | 0 until the next load | `PCFG_DONE` timeout after 2.5 s, the overlay fails with `-110` and is reverted |
+
+- After a wrong checksum the static design and Linux run on, and the next
+  partial image loads: no reset is needed
+- `STATUS` bit 8 (`PSS_GTS_CFG_B`) is low for the same time, which by its name
+  puts the PL's outputs in high impedance.  Reception does not suffer
+  ([`measurements.md`](measurements.md#failed-switch-measurements)); changing the
+  radio's settings in that time is not tested
+- Our partial images are compressed and carry the last checksum after all frame
+  data, so frames are already active when an error is found.  A checksum per
+  frame cannot be combined with compression (UG909, "Partial BIT File
+  Integrity")
+- UG909 calls a full bitstream the only completely safe recovery from damaged
+  frames.  The service loads a partial one, and checks the file's hash before
+  every load, so only damage between the file and the FPGA is left
 
 ## Recovering a hung board
 
